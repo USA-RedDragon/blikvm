@@ -326,3 +326,67 @@ func TestPacedChangeNotLostToDedupe(t *testing.T) {
 		}
 	}
 }
+
+func TestSubscribeAllGetsDuplicates(t *testing.T) {
+	var closed atomic.Int32
+	a, b := jpeg(1, 50), jpeg(2, 50)
+	frames := [][]byte{a, a, a, a, b, b, b, b}
+	cap := &fakeCap{frames: frames, closed: &closed}
+	br := NewBroker(func() (Capturer, error) { return cap, nil }, 100, time.Second, quiet)
+	all := br.SubscribeAll()
+	defer all.Close()
+	if br.Viewers() != 0 {
+		t.Fatal("SubscribeAll counted as a viewer")
+	}
+	dups, fresh := 0, 0
+	for i := 0; i < 16; i++ {
+		f := <-all.C()
+		if f.Dup {
+			dups++
+		} else {
+			fresh++
+		}
+	}
+	if dups == 0 || fresh == 0 {
+		t.Fatalf("dups %d fresh %d", dups, fresh)
+	}
+	if st := br.Stats(); st.Dropped == 0 {
+		t.Fatal("viewers were sent duplicates")
+	}
+}
+
+func TestOfferKeepsChange(t *testing.T) {
+	s := &Sub{ch: make(chan *Frame, 1), all: true}
+	s.offer(&Frame{Seq: 1})
+	s.offer(&Frame{Seq: 1, Dup: true})
+	if f := <-s.C(); f.Dup {
+		t.Fatal("a duplicate hid a pending change")
+	}
+	s.offer(&Frame{Seq: 2, Dup: true})
+	s.offer(&Frame{Seq: 2, Dup: true})
+	if f := <-s.C(); !f.Dup {
+		t.Fatal("duplicate lost its mark")
+	}
+}
+
+func TestSubscribeAllIsPaced(t *testing.T) {
+	b := NewBroker(func() (Capturer, error) { return &pacedCap{period: 20 * time.Millisecond}, nil }, 30, time.Second, quiet)
+	b.SetMaxFPS(25)
+	s := b.SubscribeAll()
+	defer s.Close()
+	<-s.C()
+	n := 0
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case <-s.C():
+			n++
+			continue
+		case <-deadline:
+		}
+		break
+	}
+	if n < 40 || n > 55 {
+		t.Fatalf("%d frames in 2 s at 25 fps pacing", n)
+	}
+}

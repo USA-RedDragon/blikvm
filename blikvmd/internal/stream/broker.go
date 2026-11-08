@@ -21,11 +21,13 @@ type Capturer interface {
 type Opener func() (Capturer, error)
 
 // Frame is one JPEG image. Data must not be modified. Time is when the
-// device captured it.
+// device captured it. Dup marks a frame equal to the previous one; only
+// subscribers from SubscribeAll get the ones that viewers skip.
 type Frame struct {
 	Data []byte
 	Seq  uint64
 	Time time.Time
+	Dup  bool
 	// Dequeued is when the broker got the frame from the device.
 	Dequeued time.Time
 }
@@ -76,8 +78,9 @@ type sample struct {
 
 // Sub receives the most recent frames. Slow readers skip frames.
 type Sub struct {
-	b  *Broker
-	ch chan *Frame
+	b   *Broker
+	ch  chan *Frame
+	all bool
 }
 
 // C returns the frame channel.
@@ -109,8 +112,16 @@ func (b *Broker) SetMaxFPS(fps int) {
 }
 
 // Subscribe registers a viewer and starts the capture if needed.
-func (b *Broker) Subscribe() *Sub {
-	s := &Sub{b: b, ch: make(chan *Frame, 1)}
+func (b *Broker) Subscribe() *Sub { return b.subscribe(false) }
+
+// SubscribeAll is Subscribe for a consumer that also needs the identical
+// frames that are dropped for viewers, such as an encoder that refines a
+// still picture. It gets frames at the same pace as viewers and does not
+// count as a viewer.
+func (b *Broker) SubscribeAll() *Sub { return b.subscribe(true) }
+
+func (b *Broker) subscribe(all bool) *Sub {
+	s := &Sub{b: b, ch: make(chan *Frame, 1), all: all}
 	b.mu.Lock()
 	b.subs[s] = struct{}{}
 	if !b.running {
@@ -123,11 +134,21 @@ func (b *Broker) Subscribe() *Sub {
 	return s
 }
 
-// Viewers returns the number of subscribers.
+// Viewers returns the number of subscribers, not counting SubscribeAll.
 func (b *Broker) Viewers() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.subs)
+	return b.viewers()
+}
+
+func (b *Broker) viewers() int {
+	n := 0
+	for s := range b.subs {
+		if !s.all {
+			n++
+		}
+	}
+	return n
 }
 
 // Stats returns a copy of the current statistics.
@@ -135,7 +156,7 @@ func (b *Broker) Stats() Stats {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s := b.stats
-	s.Viewers = len(b.subs)
+	s.Viewers = b.viewers()
 	s.Running = b.running
 	var n, sent, total int
 	var first time.Time
@@ -288,7 +309,8 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 		lastCap = now
 		send := b.interval == 0 || nextPub.IsZero() || !now.Before(nextPub.Add(-capPeriod/2))
 		paced := !send
-		if send && b.dropSame > 0 && prev != nil && bytes.Equal(prev, data) {
+		equal := send && prev != nil && bytes.Equal(prev, data)
+		if equal && b.dropSame > 0 {
 			if same < b.dropSame && now.Sub(lastSent) < KeepAlive {
 				same++
 				send = false
@@ -324,34 +346,52 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 		if len(data) > b.stats.MaxFrameSize {
 			b.stats.MaxFrameSize = len(data)
 		}
+		if at.IsZero() || at.After(now) {
+			at = now
+		}
 		if !send {
 			if !paced {
 				b.stats.Dropped++
+				f := &Frame{Data: data, Seq: seq, Time: at, Dequeued: now, Dup: true}
+				for s := range b.subs {
+					if s.all {
+						s.offer(f)
+					}
+				}
 			}
 			b.mu.Unlock()
 			continue
 		}
 		seq++
-		if at.IsZero() || at.After(now) {
-			at = now
-		}
-		f := &Frame{Data: data, Seq: seq, Time: at, Dequeued: now}
+		f := &Frame{Data: data, Seq: seq, Time: at, Dequeued: now, Dup: equal}
 		b.latest = f
 		for s := range b.subs {
-			select {
-			case s.ch <- f:
-			default:
-				select {
-				case <-s.ch:
-				default:
-				}
-				select {
-				case s.ch <- f:
-				default:
-				}
-			}
+			s.offer(f)
 		}
 		b.mu.Unlock()
+	}
+}
+
+// offer hands f to the subscriber, replacing a frame it has not taken yet.
+// A duplicate that replaces a changed frame is passed on as changed, since
+// it differs from the last frame the subscriber took.
+func (s *Sub) offer(f *Frame) {
+	select {
+	case s.ch <- f:
+	default:
+		select {
+		case old := <-s.ch:
+			if f.Dup && !old.Dup {
+				c := *f
+				c.Dup = false
+				f = &c
+			}
+		default:
+		}
+		select {
+		case s.ch <- f:
+		default:
+		}
 	}
 }
 
