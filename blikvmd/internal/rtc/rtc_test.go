@@ -291,3 +291,13 @@ func drainRTCP(r *webrtc.RTPReceiver) {
 		}
 	}
 }
+
+func TestRTPTimestamp(t *testing.T) {
+	a := time.UnixMicro(1_700_000_000_000_000)
+	if d := RTPTimestamp(a.Add(time.Second)) - RTPTimestamp(a); d != 90000 {
+		t.Fatalf("one second is %d ticks", d)
+	}
+	if d := RTPTimestamp(a.Add(time.Second/30)) - RTPTimestamp(a); d < 2999 || d > 3000 {
+		t.Fatalf("one frame is %d ticks", d)
+	}
+}

@@ -238,8 +238,10 @@ func TestVideoWSWebCodecs(t *testing.T) {
 		if want := v.t0.Add(time.Duration(i) * time.Second / 30).UnixMicro(); capUs != want {
 			t.Fatalf("capture time %d, want %d", capUs, want)
 		}
-		if sent := int64(binary.BigEndian.Uint64(f[16:])); sent < capUs {
-			t.Fatal("send time before capture time")
+		sent := int64(binary.BigEndian.Uint64(f[16:]))
+		enc := int64(binary.BigEndian.Uint64(f[32:]))
+		if sent < capUs || enc == 0 || enc > sent || binary.BigEndian.Uint64(f[24:]) != 0 {
+			t.Fatalf("times: capture %d sent %d encoded %d read %d", capUs, sent, enc, binary.BigEndian.Uint64(f[24:]))
 		}
 		stream = append(stream, data...)
 	}

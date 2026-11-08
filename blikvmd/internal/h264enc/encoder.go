@@ -163,7 +163,7 @@ func (e *encoder) frame(f *stream.Frame) {
 		return
 	}
 	e.seq++
-	au.Seq, au.Capture, au.Encoded, au.Config = e.seq, f.Time, time.Now(), e.cfg
+	au.Seq, au.Capture, au.Dequeued, au.Encoded, au.Config = e.seq, f.Time, f.Dequeued, time.Now(), e.cfg
 	e.h.publish(au, e.rc.Stats())
 }
 

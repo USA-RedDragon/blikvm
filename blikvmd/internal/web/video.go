@@ -23,18 +23,21 @@ import (
 // access unit as an Annex B byte stream (IDR frames start with SPS and
 // PPS). The split lets the browser report when the first and the last
 // bytes of a frame arrived, which gives the queue ahead of the frame and
-// the link rate. Header fields, big endian:
+// the link rate. Header fields, big endian; times are Unix microseconds
+// in the server clock, 0 if unknown:
 //
 //	0  uint8  version, VideoFrameVersion
 //	1  uint8  flags: VideoFlagKey (IDR), VideoFlagSkip (repeats the picture)
 //	2  uint8  QP
 //	3  uint8  zero
 //	4  uint32 sequence number (low 32 bits)
-//	8  int64  capture time, Unix microseconds (server clock)
-//	16 int64  send time, Unix microseconds (server clock)
+//	8  int64  capture time
+//	16 int64  send time
+//	24 int64  time the frame was read from the capture device
+//	32 int64  time the encoder finished the frame
 const (
 	VideoFrameVersion = 2
-	VideoHeaderLen    = 24
+	VideoHeaderLen    = 40
 	VideoFlagKey      = 1 << 0
 	VideoFlagSkip     = 1 << 1
 )
@@ -51,7 +54,16 @@ func AppendVideoHeader(b []byte, au *h264enc.AccessUnit, sent time.Time) []byte 
 	b = append(b, VideoFrameVersion, flags, byte(au.QP), 0)
 	b = binary.BigEndian.AppendUint32(b, uint32(au.Seq))
 	b = binary.BigEndian.AppendUint64(b, uint64(au.Capture.UnixMicro()))
-	return binary.BigEndian.AppendUint64(b, uint64(sent.UnixMicro()))
+	b = binary.BigEndian.AppendUint64(b, uint64(sent.UnixMicro()))
+	b = binary.BigEndian.AppendUint64(b, uint64(unixMicro(au.Dequeued)))
+	return binary.BigEndian.AppendUint64(b, uint64(unixMicro(au.Encoded)))
+}
+
+func unixMicro(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMicro()
 }
 
 type videoIn struct {

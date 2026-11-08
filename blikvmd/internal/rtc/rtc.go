@@ -25,9 +25,11 @@ import (
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
 	"github.com/pion/logging"
+	"github.com/pion/randutil"
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
+	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 // Config sets up the WebRTC server.
@@ -173,7 +175,7 @@ func offersProfile(offer, profileLevelID string) bool {
 type Session struct {
 	s       *Server
 	pc      *webrtc.PeerConnection
-	track   *webrtc.TrackLocalStaticSample
+	track   *webrtc.TrackLocalStaticRTP
 	hub     *h264enc.Hub
 	done    chan struct{}
 	once    sync.Once
@@ -237,7 +239,7 @@ func (s *Server) Answer(ctx context.Context, offer string, hub *h264enc.Hub, r R
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer}); err != nil {
 		return fail(fmt.Errorf("offer: %w", err))
 	}
-	sess.track, err = webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: s.fmtp()}, "video", "blikvmd")
+	sess.track, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: s.fmtp()}, "video", "blikvmd")
 	if err != nil {
 		return fail(err)
 	}
@@ -360,26 +362,39 @@ func (c *Session) join() {
 	go c.control(v)
 }
 
+// RTPTimestamp returns the RTP timestamp of a frame captured at t: the
+// capture time in the server clock at 90 kHz, modulo 2^32. A browser can
+// take the capture time back from it (requestVideoFrameCallback gives the
+// rtpTimestamp) for the capture-to-display latency.
+func RTPTimestamp(t time.Time) uint32 { return uint32(t.UnixMicro() * 9 / 100) }
+
+// rtpMTU is the largest RTP payload; it leaves room for the header,
+// extensions and SRTP on a 1500 byte path.
+const rtpMTU = 1200
+
 func (c *Session) send(v *h264enc.Viewer) {
-	var last time.Time
+	var pay codecs.H264Payloader
+	seq := uint16(randutil.NewMathRandomGenerator().Intn(1 << 16))
 	for {
 		select {
 		case <-c.done:
 			return
 		case au := <-v.C():
-			d := time.Second / 30
-			if !last.IsZero() {
-				d = max(time.Millisecond, min(time.Second, au.Capture.Sub(last)))
-			}
-			last = au.Capture
 			c.sent.Add(int64(len(au.Data)))
 			if au.Key {
 				c.mu.Lock()
 				c.keyAt, c.keySize = time.Now(), len(au.Data)
 				c.mu.Unlock()
 			}
-			if err := c.track.WriteSample(media.Sample{Data: au.Data, Duration: d, Timestamp: au.Capture}); err != nil {
-				c.s.log.Debug("webrtc write", "err", err)
+			ts := RTPTimestamp(au.Capture)
+			payloads := pay.Payload(rtpMTU, au.Data)
+			for i, p := range payloads {
+				pkt := &rtp.Packet{Header: rtp.Header{Version: 2, Marker: i == len(payloads)-1, SequenceNumber: seq, Timestamp: ts}, Payload: p}
+				seq++
+				if err := c.track.WriteRTP(pkt); err != nil {
+					c.s.log.Debug("webrtc write", "err", err)
+					break
+				}
 			}
 		}
 	}

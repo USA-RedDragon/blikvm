@@ -116,6 +116,8 @@ type AccessUnit struct {
 	Seq uint64
 	// Capture is when the device captured the frame.
 	Capture time.Time
+	// Dequeued is when the capture broker read the frame from the device.
+	Dequeued time.Time
 	// Encoded is when the access unit was ready.
 	Encoded time.Time
 	QP      int
