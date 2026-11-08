@@ -1,0 +1,76 @@
+.settings {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  overflow: auto;
+  background: var(--bg);
+}
+.s-head {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  z-index: 1;
+}
+.s-head h2 { margin: 0; font-size: 18px; }
+.s-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(460px, 100%), 1fr));
+  gap: 16px;
+  padding: 16px 20px 40px;
+  align-items: start;
+}
+.s-sec {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.s-sec h3 { margin: 0; font-size: 16px; }
+.s-sec h4 { margin: 10px 0 0; font-size: 14px; }
+.s-sec .hint { margin: 0; }
+.s-field { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+.s-field input, .s-field select, .s-field textarea { color: var(--text); }
+.s-field small { font-size: 12px; }
+.s-check { display: flex; gap: 8px; align-items: flex-start; }
+.s-check input { margin-top: 3px; }
+select {
+  background: #0c0f14;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+}
+.s-msg { margin: 0; min-height: 1.2em; white-space: pre-wrap; }
+.s-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.s-table th, .s-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.s-table .mono { font-family: ui-monospace, monospace; word-break: break-all; }
+.s-danger {
+  border: 1px solid #6b2a25;
+  border-radius: 8px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.s-danger[open] { display: flex; }
+.s-danger > summary { cursor: pointer; color: #ff9d94; }
+.s-danger > * + * { margin-top: 10px; }
+.s-banner {
+  margin: 16px 20px 0;
+  padding: 12px 16px;
+  border: 1px solid #a37a1d;
+  background: #2b2310;
+  border-radius: 10px;
+}
+.s-banner p { margin: 0 0 8px; }
+.s-banner a { color: #8ab4ff; }
+.s-sec a { color: #8ab4ff; }
