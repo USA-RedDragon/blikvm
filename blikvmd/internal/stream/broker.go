@@ -1,0 +1,311 @@
+// Package stream shares one MJPEG capture among many HTTP viewers.
+package stream
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"time"
+)
+
+// Capturer is an open capture device.
+type Capturer interface {
+	Read(dst []byte, timeoutMs int) ([]byte, error)
+	Close() error
+}
+
+// Opener opens the capture device on demand.
+type Opener func() (Capturer, error)
+
+// Frame is one JPEG image. Data must not be modified.
+type Frame struct {
+	Data []byte
+	Seq  uint64
+	Time time.Time
+}
+
+// Stats describes the capture as seen by the broker.
+type Stats struct {
+	Running      bool    `json:"running"`
+	Viewers      int     `json:"viewers"`
+	CapturedFPS  float64 `json:"captured_fps"`
+	SentFPS      float64 `json:"sent_fps"`
+	AvgFrameSize int     `json:"avg_frame_size"`
+	MaxFrameSize int     `json:"max_frame_size"`
+	Dropped      uint64  `json:"dropped_same"`
+	Broken       uint64  `json:"broken"`
+	Error        string  `json:"error,omitempty"`
+}
+
+// Broker runs the capture while at least one subscriber exists.
+type Broker struct {
+	open     Opener
+	dropSame int
+	idleStop time.Duration
+	log      *slog.Logger
+
+	mu      sync.Mutex
+	subs    map[*Sub]struct{}
+	running bool
+	wake    chan struct{}
+	latest  *Frame
+	stats   Stats
+	window  []sample
+}
+
+type sample struct {
+	t    time.Time
+	size int
+	sent bool
+}
+
+// Sub receives the most recent frames. Slow readers skip frames.
+type Sub struct {
+	b  *Broker
+	ch chan *Frame
+}
+
+// C returns the frame channel.
+func (s *Sub) C() <-chan *Frame { return s.ch }
+
+// Close unsubscribes.
+func (s *Sub) Close() {
+	s.b.mu.Lock()
+	delete(s.b.subs, s)
+	s.b.mu.Unlock()
+}
+
+// NewBroker returns a broker. dropSame is the number of identical
+// consecutive frames to drop before sending one anyway (0 disables).
+func NewBroker(open Opener, dropSame int, idleStop time.Duration, log *slog.Logger) *Broker {
+	return &Broker{open: open, dropSame: dropSame, idleStop: idleStop, log: log, subs: map[*Sub]struct{}{}}
+}
+
+// Subscribe registers a viewer and starts the capture if needed.
+func (b *Broker) Subscribe() *Sub {
+	s := &Sub{b: b, ch: make(chan *Frame, 1)}
+	b.mu.Lock()
+	b.subs[s] = struct{}{}
+	if !b.running {
+		b.running = true
+		b.stats = Stats{Running: true}
+		b.window = nil
+		go b.run()
+	}
+	b.mu.Unlock()
+	return s
+}
+
+// Viewers returns the number of subscribers.
+func (b *Broker) Viewers() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.subs)
+}
+
+// Stats returns a copy of the current statistics.
+func (b *Broker) Stats() Stats {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.stats
+	s.Viewers = len(b.subs)
+	s.Running = b.running
+	var n, sent, total int
+	var first time.Time
+	for _, w := range b.window {
+		if first.IsZero() {
+			first = w.t
+		}
+		n++
+		total += w.size
+		if w.sent {
+			sent++
+		}
+	}
+	if n > 1 && s.Running {
+		span := b.window[n-1].t.Sub(first).Seconds()
+		if span > 0 {
+			s.CapturedFPS = float64(n-1) / span
+			s.SentFPS = s.CapturedFPS * float64(sent) / float64(n)
+		}
+	}
+	if n > 0 {
+		s.AvgFrameSize = total / n
+	}
+	return s
+}
+
+// Snapshot returns a recent frame, starting the capture if needed.
+func (b *Broker) Snapshot(ctx context.Context) ([]byte, error) {
+	b.mu.Lock()
+	if b.running && b.latest != nil && time.Since(b.latest.Time) < time.Second {
+		f := b.latest
+		b.mu.Unlock()
+		return f.Data, nil
+	}
+	b.mu.Unlock()
+	s := b.Subscribe()
+	defer s.Close()
+	select {
+	case f := <-s.C():
+		return f.Data, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (b *Broker) setErr(err error) {
+	b.mu.Lock()
+	if err == nil {
+		b.stats.Error = ""
+	} else {
+		b.stats.Error = err.Error()
+	}
+	b.mu.Unlock()
+}
+
+func (b *Broker) idle() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.subs) == 0
+}
+
+func (b *Broker) run() {
+	defer func() {
+		b.mu.Lock()
+		b.running = false
+		b.latest = nil
+		b.mu.Unlock()
+	}()
+	var idleSince time.Time
+	for {
+		dev, err := b.open()
+		if err != nil {
+			b.log.Warn("video open failed", "err", err)
+			b.setErr(err)
+			for i := 0; i < 10; i++ {
+				if b.idle() {
+					return
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			continue
+		}
+		b.log.Info("video capture started")
+		b.setErr(nil)
+		stop := b.loop(dev, &idleSince)
+		dev.Close()
+		b.log.Info("video capture stopped")
+		if stop {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
+	var prev []byte
+	same := 0
+	var seq uint64
+	timeouts := 0
+	for {
+		if b.idle() {
+			if idleSince.IsZero() {
+				*idleSince = time.Now()
+			} else if time.Since(*idleSince) >= b.idleStop {
+				return true
+			}
+		} else {
+			*idleSince = time.Time{}
+		}
+		data, err := dev.Read(nil, 500)
+		if errors.Is(err, ErrTimeout) {
+			timeouts++
+			if timeouts >= 4 {
+				b.setErr(errors.New("no signal: capture timed out"))
+			}
+			continue
+		}
+		if err != nil {
+			b.log.Warn("video read failed", "err", err)
+			b.setErr(err)
+			return false
+		}
+		if timeouts > 0 {
+			timeouts = 0
+			b.setErr(nil)
+		}
+		data, ok := Trim(data)
+		if !ok {
+			b.mu.Lock()
+			b.stats.Broken++
+			b.mu.Unlock()
+			continue
+		}
+		send := true
+		if b.dropSame > 0 && prev != nil && bytes.Equal(prev, data) {
+			if same < b.dropSame {
+				same++
+				send = false
+			} else {
+				same = 0
+			}
+		} else {
+			same = 0
+		}
+		prev = data
+		now := time.Now()
+		b.mu.Lock()
+		b.window = append(b.window, sample{t: now, size: len(data), sent: send})
+		if len(b.window) > 60 {
+			b.window = b.window[len(b.window)-60:]
+		}
+		if len(data) > b.stats.MaxFrameSize {
+			b.stats.MaxFrameSize = len(data)
+		}
+		if !send {
+			b.stats.Dropped++
+			b.mu.Unlock()
+			continue
+		}
+		seq++
+		f := &Frame{Data: data, Seq: seq, Time: now}
+		b.latest = f
+		for s := range b.subs {
+			select {
+			case s.ch <- f:
+			default:
+				select {
+				case <-s.ch:
+				default:
+				}
+				select {
+				case s.ch <- f:
+				default:
+				}
+			}
+		}
+		b.mu.Unlock()
+	}
+}
+
+// ErrTimeout may be returned by a Capturer when no frame arrived in time.
+var ErrTimeout = errors.New("capture timeout")
+
+// Trim checks that data looks like a JPEG and cuts trailing padding after
+// the last end-of-image marker. It reports false for frames to discard.
+func Trim(data []byte) ([]byte, bool) {
+	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
+		return data, false
+	}
+	tail := len(data) - 4096
+	if tail < 2 {
+		tail = 2
+	}
+	if i := bytes.LastIndex(data[tail:], []byte{0xff, 0xd9}); i >= 0 {
+		return data[:tail+i+2], true
+	}
+	return data, true
+}
