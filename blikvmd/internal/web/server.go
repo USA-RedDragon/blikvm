@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,11 +20,13 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/atx"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/helper"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysinfo"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/tlscert"
 )
 
 //go:embed ui
@@ -48,8 +49,13 @@ type VideoInfo struct {
 // Deps are the subsystems the server exposes. Nil subsystems are reported
 // as disabled.
 type Deps struct {
-	Log          *slog.Logger
-	PasswdFile   string
+	Log *slog.Logger
+	// Helper is the root settings helper. It checks and sets the admin
+	// password and applies system settings.
+	Helper       helper.Caller
+	TLS          *tlscert.Store
+	DataDir      string
+	SettingsFile string
 	Sessions     *auth.Sessions
 	Limiter      *auth.Limiter
 	SessionMax   time.Duration
@@ -86,8 +92,10 @@ type Deps struct {
 type Server struct {
 	d        Deps
 	mux      *http.ServeMux
-	hashSem  chan struct{}
-	dummy    string
+	authMu   sync.Mutex
+	authAt   time.Time
+	authSt   helper.AuthState
+	authErr  error
 	ctx      context.Context
 	cancel   context.CancelFunc
 	pasteMu  sync.Mutex
@@ -112,10 +120,22 @@ type ctxKey struct{}
 
 type connKey struct{}
 
-// ConnContext stores the client connection in the request context so the
-// stream handler can tune it. Use it as http.Server.ConnContext.
+type connInfo struct {
+	c  net.Conn
+	at time.Time
+}
+
+// ConnContext stores the client connection and the time it was accepted in
+// the request context, so the stream handler can tune it and a network
+// change can be confirmed only over a new connection. Use it as
+// http.Server.ConnContext.
 func ConnContext(ctx context.Context, c net.Conn) context.Context {
-	return context.WithValue(ctx, connKey{}, c)
+	return context.WithValue(ctx, connKey{}, connInfo{c, time.Now()})
+}
+
+func connFrom(r *http.Request) (connInfo, bool) {
+	ci, ok := r.Context().Value(connKey{}).(connInfo)
+	return ci, ok
 }
 
 // StreamSendBuffer is the socket send buffer for MJPEG streams. Linux
@@ -135,13 +155,12 @@ func setSendBuffer(c any, n int) bool {
 // New builds the server.
 func New(d Deps) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{d: d, mux: http.NewServeMux(), hashSem: make(chan struct{}, 1), ctx: ctx, cancel: cancel}
+	s := &Server{d: d, mux: http.NewServeMux(), ctx: ctx, cancel: cancel}
 	s.now = time.Now
 	s.setupIP = d.SetupLimiter
 	if s.setupIP == nil {
 		s.setupIP = auth.NewLimiter(5, 5*time.Minute, time.Minute)
 	}
-	s.dummy, _ = auth.Dummy(auth.DefaultParams)
 	s.routes()
 	return s
 }
@@ -171,6 +190,7 @@ func (s *Server) routes() {
 	s.mux.Handle("POST /api/hid/paste", s.authed(s.csrf(http.HandlerFunc(s.handlePaste))))
 	s.mux.Handle("POST /api/hid/paste/cancel", s.authed(s.csrf(http.HandlerFunc(s.handlePasteCancel))))
 	s.mux.Handle("POST /api/hid/release", s.authed(s.csrf(http.HandlerFunc(s.handleRelease))))
+	s.settingsRoutes()
 }
 
 const csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; " +
@@ -189,7 +209,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		h.Set("Cache-Control", "no-store")
 	}
-	if !s.passwordSet() {
+	st, err := s.authState()
+	if err != nil {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeErr(w, http.StatusServiceUnavailable, "the settings helper is not available: "+err.Error())
+			return
+		}
+		s.mux.ServeHTTP(w, r)
+		return
+	}
+	if !st.HasPassword {
 		s.serveSetupMode(w, r)
 		return
 	}
@@ -202,8 +231,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) passwordSet() bool {
-	users, err := auth.ReadUsers(s.d.PasswdFile)
-	return err == nil && len(users) > 0
+	st, err := s.authState()
+	return err == nil && st.HasPassword
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -256,11 +285,11 @@ func (s *Server) authed(next http.Handler) http.Handler {
 	})
 }
 
-// credValid reports whether the user still exists with the password the
-// session logged in with, so a password change ends old sessions.
+// credValid reports whether the user still has the password the session
+// logged in with, so a password change ends old sessions.
 func (s *Server) credValid(sess *auth.Session) bool {
-	users, err := auth.ReadUsers(s.d.PasswdFile)
-	return err == nil && sess.CredMatches(users[sess.User])
+	st, err := s.authState()
+	return err == nil && st.HasPassword && sess.User == st.User && sess.CredMatches(st.Cred)
 }
 
 // sameOrigin rejects requests that a browser marks as cross-site.
@@ -308,35 +337,19 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, "too many failed logins; try again later")
 		return
 	}
-	users, err := auth.ReadUsers(s.d.PasswdFile)
+	st, err := s.verify(r.Context(), req.User, req.Password)
 	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, "password file unreadable")
-		return
-	}
-	hash, known := users[req.User]
-	if !known {
-		hash = s.dummy
-	}
-	busy := time.NewTimer(5 * time.Second)
-	defer busy.Stop()
-	select {
-	case s.hashSem <- struct{}{}:
-	case <-busy.C:
-		writeErr(w, http.StatusTooManyRequests, "busy; try again")
-		return
-	case <-r.Context().Done():
-		return
-	}
-	ok, _ := auth.Verify(hash, req.Password)
-	freeOSMemory()
-	<-s.hashSem
-	if !ok || !known {
-		s.d.Log.Warn("login failed", "ip", ip, "user", req.User)
-		writeErr(w, http.StatusUnauthorized, "wrong user name or password")
+		var he *helper.Error
+		if errors.As(err, &he) && he.Code == helper.CodeDenied {
+			s.d.Log.Warn("login failed", "ip", ip, "user", req.User)
+			writeErr(w, http.StatusUnauthorized, "wrong user name or password")
+			return
+		}
+		helperErr(w, err)
 		return
 	}
 	s.d.Limiter.Success(ip)
-	tok, sess := s.d.Sessions.Create(req.User, hash)
+	tok, sess := s.d.Sessions.Create(req.User, st.Cred)
 	http.SetCookie(w, &http.Cookie{
 		Name: CookieName, Value: tok, Path: "/", MaxAge: int(s.d.SessionMax.Seconds()),
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
@@ -435,7 +448,9 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "video is disabled")
 		return
 	}
-	setSendBuffer(r.Context().Value(connKey{}), StreamSendBuffer)
+	if ci, ok := connFrom(r); ok {
+		setSendBuffer(ci.c, StreamSendBuffer)
+	}
 	stream.Serve(r.Context(), w, s.d.Video)
 }
 
@@ -636,5 +651,3 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
-
-func freeOSMemory() { debug.FreeOSMemory() }

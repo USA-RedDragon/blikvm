@@ -16,6 +16,7 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/tlscert"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve"
 )
 
@@ -75,9 +76,8 @@ func TestUIDemo(t *testing.T) {
 		t.Skip("BLIKVMD_UI_DEMO not set")
 	}
 	dir := t.TempDir()
-	passwd := filepath.Join(dir, "passwd")
-	h, _ := auth.Hash("demo-password", fastParams)
-	if err := auth.SetPassword(passwd, "admin", h); err != nil {
+	certs, _, err := tlscert.Open("", "", filepath.Join(dir, "tls"), "demo", nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	broker := stream.NewBroker(func() (stream.Capturer, error) { return &demoCap{start: time.Now()}, nil }, 30, 3*time.Second, quiet)
@@ -89,7 +89,7 @@ func TestUIDemo(t *testing.T) {
 	}
 	defer r.Close()
 	s := New(Deps{
-		Log: quiet, PasswdFile: passwd, Sessions: auth.NewSessions(time.Hour, time.Hour),
+		Log: quiet, Helper: newFakeHelper("demo-password"), TLS: certs, DataDir: dir, Sessions: auth.NewSessions(time.Hour, time.Hour),
 		Limiter: auth.NewLimiter(100, time.Minute, time.Minute), SessionMax: time.Hour,
 		Video: broker, VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 320, Height: 180, FPS: 30} },
 		Version: "demo", H264: hub, RTC: r, H264Preset: "default", H264Profile: "main", H264StartBitrate: 20_000_000,

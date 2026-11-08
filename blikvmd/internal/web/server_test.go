@@ -18,6 +18,7 @@ import (
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/atx"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/helper"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
@@ -71,22 +72,17 @@ type env struct {
 	kbd    *rec
 	power  *fakeOut
 	lun    *fakeLun
-	passwd string
+	h      *fakeHelper
 	s      *Server
 	setups chan struct{}
 }
 
-var fastParams = auth.Params{Memory: 1024, Time: 1, Threads: 1, KeyLen: 32, SaltLen: 16}
-
 func newEnv(t *testing.T, withPassword bool) *env {
 	t.Helper()
 	dir := t.TempDir()
-	e := &env{kbd: &rec{}, power: &fakeOut{}, lun: &fakeLun{}, passwd: filepath.Join(dir, "passwd")}
+	e := &env{kbd: &rec{}, power: &fakeOut{}, lun: &fakeLun{}, h: newFakeHelper("")}
 	if withPassword {
-		h, _ := auth.Hash("hunter22", fastParams)
-		if err := auth.SetPassword(e.passwd, "admin", h); err != nil {
-			t.Fatal(err)
-		}
+		e.h.pw = "hunter22"
 	}
 	store, err := msd.New(filepath.Join(dir, "msd"), e.lun)
 	if err != nil {
@@ -97,7 +93,7 @@ func newEnv(t *testing.T, withPassword bool) *env {
 	e.setups = make(chan struct{}, 100)
 	s := New(Deps{
 		SetupChanged: func() { e.setups <- struct{}{} },
-		Log:          quiet, PasswdFile: e.passwd, Sessions: auth.NewSessions(time.Hour, time.Hour),
+		Log:          quiet, Helper: e.h, DataDir: dir, Sessions: auth.NewSessions(time.Hour, time.Hour),
 		Limiter: auth.NewLimiter(3, time.Minute, time.Minute), SessionMax: time.Hour,
 		Video:     stream.NewBroker(func() (stream.Capturer, error) { return fakeCap{}, nil }, 0, 50*time.Millisecond, quiet),
 		VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 1920, Height: 1080, FPS: 30} },
@@ -106,7 +102,9 @@ func newEnv(t *testing.T, withPassword bool) *env {
 	})
 	t.Cleanup(s.Close)
 	e.s = s
-	e.srv = httptest.NewTLSServer(s)
+	e.srv = httptest.NewUnstartedServer(s)
+	e.srv.Config.ConnContext = ConnContext
+	e.srv.StartTLS()
 	t.Cleanup(e.srv.Close)
 	jar, _ := cookiejar.New(nil)
 	e.c = e.srv.Client()
@@ -224,12 +222,8 @@ func TestSetupSuccess(t *testing.T) {
 	if got, m := e.setup(t, setupReq(typed, "longenough1"), nil); got != 201 {
 		t.Fatalf("setup: %d %v", got, m)
 	}
-	users, err := auth.ReadUsers(e.passwd)
-	if err != nil || !strings.HasPrefix(users["admin"], "$argon2id$") {
-		t.Fatalf("passwd %v %v", users, err)
-	}
-	if ok, _ := auth.Verify(users["admin"], "longenough1"); !ok {
-		t.Fatal("stored hash does not verify")
+	if e.h.pw != "longenough1" || !e.h.called(helper.OpSetInitial) {
+		t.Fatalf("password not set through the helper: %q", e.h.pw)
 	}
 	if e.s.SetupCode() != "" {
 		t.Fatal("code still valid after setup")
@@ -398,30 +392,16 @@ func TestLoginAndCookie(t *testing.T) {
 	}
 }
 
-func TestRemovedUserLosesSession(t *testing.T) {
+func TestPasswordChangeEndsSessions(t *testing.T) {
 	e := newEnv(t, true)
 	e.login(t)
-	h, _ := auth.Hash("x", fastParams)
-	auth.SetPassword(e.passwd, "other", h)
 	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != 200 {
-		t.Fatal("session lost on unrelated change")
+		t.Fatal("no session")
 	}
-	users, _ := auth.ReadUsers(e.passwd)
-	delete(users, "admin")
-	writeUsers(t, e.passwd, users)
+	e.h.setPassword("changed elsewhere")
+	e.s.forgetAuth()
 	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != 401 {
-		t.Fatal("session of removed user still valid")
-	}
-}
-
-func writeUsers(t *testing.T, p string, users map[string]string) {
-	t.Helper()
-	var b strings.Builder
-	for u, h := range users {
-		b.WriteString(u + ":" + h + "\n")
-	}
-	if err := writeFile(p, b.String()); err != nil {
-		t.Fatal(err)
+		t.Fatal("session still valid after the password changed")
 	}
 }
 

@@ -6,11 +6,11 @@ import (
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/helper"
 )
 
-// MinPasswordLen is the shortest password the setup page and
-// "blikvmd passwd" accept.
-const MinPasswordLen = 8
+// MinPasswordLen is the shortest password the setup page accepts.
+const MinPasswordLen = helper.MinPassword
 
 // Wrong setup codes are limited for all clients together, because an
 // attacker on the LAN can change IP addresses:
@@ -89,7 +89,8 @@ func (s *Server) serveSetupMode(w http.ResponseWriter, r *http.Request) {
 	s.SetupCode()
 	switch {
 	case r.URL.Path == "/api/setup" && r.Method == http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"required": true, "min_password": MinPasswordLen, "code_length": auth.SetupCodeLen})
+		st, _ := s.authState()
+		writeJSON(w, http.StatusOK, map[string]any{"required": true, "min_password": MinPasswordLen, "code_length": auth.SetupCodeLen, "user": st.User})
 	case r.URL.Path == "/api/setup" && r.Method == http.MethodPost:
 		s.handleSetup(w, r)
 	case r.URL.Path == "/api/setup":
@@ -130,11 +131,15 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	case len(req.Password) < MinPasswordLen:
 		writeErr(w, http.StatusBadRequest, "the password must have at least 8 characters")
 		return
-	case len(req.Password) > 1024:
-		writeErr(w, http.StatusBadRequest, "the password is too long")
+	case helper.CheckPasswordText(req.Password) != nil:
+		writeErr(w, http.StatusBadRequest, helper.CheckPasswordText(req.Password).Error())
 		return
 	case req.Password != req.Confirm:
 		writeErr(w, http.StatusBadRequest, "the passwords do not match")
+		return
+	}
+	if st, err := s.authState(); err != nil || req.User != st.User {
+		writeErr(w, http.StatusBadRequest, "the user name must be "+st.User)
 		return
 	}
 	ip := clientIP(r)
@@ -149,6 +154,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 
 	s.setupMu.Lock()
 	defer s.setupMu.Unlock()
+	s.forgetAuth()
 	if s.passwordSet() || s.setupCode == "" {
 		writeErr(w, http.StatusNotFound, "setup is already done")
 		return
@@ -174,16 +180,11 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "wrong setup code")
 		return
 	}
-	s.hashSem <- struct{}{}
-	hash, err := auth.Hash(req.Password, auth.DefaultParams)
-	<-s.hashSem
-	freeOSMemory()
-	if err == nil {
-		err = auth.SetPassword(s.d.PasswdFile, req.User, hash)
-	}
+	err := s.call(r.Context(), helper.OpSetInitial, helper.SetInitialArgs{Password: req.Password}, nil)
+	s.forgetAuth()
 	if err != nil {
-		s.d.Log.Error("setup could not save the password", "err", err)
-		writeErr(w, http.StatusInternalServerError, "could not save the password")
+		s.d.Log.Error("setup could not set the password", "err", err)
+		helperErr(w, err)
 		return
 	}
 	s.setupIP.Success(ip)
