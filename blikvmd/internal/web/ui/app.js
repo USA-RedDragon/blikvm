@@ -72,41 +72,19 @@ $("btn-logout").addEventListener("click", async () => {
 
 /* Video */
 
-// The stream is read with fetch() and drawn on a canvas, so the page knows
-// when each frame is shown. Each part carries the capture time from the
-// device; with the clock offset from WebSocket pings that gives the
-// capture-to-display latency.
+// The video path has three parts:
+//  - a source reads the stream and hands encoded frames to the player as
+//    { decode: () => Promise<ImageBitmap|VideoFrame>, capMs } (capMs is the
+//    board's capture time in Unix ms, or null). mjpegSource is the only one
+//    today; a WebCodecs H.264 source can implement the same start(signal, onFrame).
+//  - the renderer decodes the newest frame, draws it on the canvas and
+//    records the capture-to-display latency.
+//  - the player starts the source, watches for stalls and reconnects with backoff.
 
 const video = $("video");
 const vctx = video.getContext("2d");
-let videoTimer = null;
-let videoAbort = null;
-let pendingFrame = null;
-let decoding = false;
 const latSamples = [];
 const clock = { samples: [], offset: null, rtt: null };
-
-function startVideo() {
-  stopVideo();
-  $("video-msg").textContent = "Connecting...";
-  $("video-msg").hidden = false;
-  const ctl = new AbortController();
-  videoAbort = ctl;
-  readStream(ctl.signal).catch(() => {}).finally(() => {
-    if (videoAbort !== ctl || ctl.signal.aborted) return;
-    videoAbort = null;
-    if ($("app").hidden || document.hidden) return;
-    $("video-msg").textContent = "No video. Retrying...";
-    $("video-msg").hidden = false;
-    videoTimer = setTimeout(startVideo, 2000);
-  });
-}
-
-function stopVideo() {
-  clearTimeout(videoTimer);
-  if (videoAbort) { videoAbort.abort(); videoAbort = null; }
-  pendingFrame = null;
-}
 
 function indexOf(buf, len, pat, from) {
   outer: for (let i = from; i + pat.length <= len; i++) {
@@ -118,72 +96,146 @@ function indexOf(buf, len, pat, from) {
 
 const CRLF2 = [13, 10, 13, 10];
 
-async function readStream(signal) {
-  const r = await fetch("/api/stream.mjpeg", { credentials: "same-origin", cache: "no-store", signal });
-  if (r.status === 401) { showLogin(); return; }
-  if (!r.ok || !r.body) throw new Error(r.statusText);
-  const reader = r.body.getReader();
-  let buf = new Uint8Array(1 << 20);
-  let len = 0;
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) throw new Error("stream ended");
-    if (len + value.length > buf.length) {
-      const n = new Uint8Array(Math.max(buf.length * 2, len + value.length));
-      n.set(buf.subarray(0, len));
-      buf = n;
-    }
-    buf.set(value, len);
-    len += value.length;
-    let off = 0;
+const mjpegSource = {
+  name: "mjpeg",
+  async start(signal, onFrame) {
+    const r = await fetch("/api/stream.mjpeg", { credentials: "same-origin", cache: "no-store", signal });
+    if (r.status === 401) { showLogin(); return; }
+    if (!r.ok || !r.body) throw new Error(r.statusText || "HTTP " + r.status);
+    const reader = r.body.getReader();
+    let buf = new Uint8Array(1 << 20);
+    let len = 0;
     for (;;) {
-      const h = indexOf(buf, len, CRLF2, off);
-      if (h < 0) break;
-      const head = new TextDecoder().decode(buf.subarray(off, h));
-      const m = /Content-Length:\s*(\d+)/i.exec(head);
-      if (!m) throw new Error("bad part");
-      const size = parseInt(m[1], 10);
-      const start = h + 4;
-      if (start + size > len) break;
-      const cap = /X-Capture-Time:\s*(\d+)/i.exec(head);
-      pendingFrame = { data: buf.slice(start, start + size), capMs: cap ? parseInt(cap[1], 10) / 1000 : null };
-      off = start + size;
-      if (!decoding) drawNext();
+      const { value, done } = await reader.read();
+      if (done) throw new Error("stream ended");
+      if (len + value.length > buf.length) {
+        const n = new Uint8Array(Math.max(buf.length * 2, len + value.length));
+        n.set(buf.subarray(0, len));
+        buf = n;
+      }
+      buf.set(value, len);
+      len += value.length;
+      let off = 0;
+      for (;;) {
+        const h = indexOf(buf, len, CRLF2, off);
+        if (h < 0) break;
+        const head = new TextDecoder().decode(buf.subarray(off, h));
+        const m = /Content-Length:\s*(\d+)/i.exec(head);
+        if (!m) throw new Error("bad part");
+        const size = parseInt(m[1], 10);
+        const start = h + 4;
+        if (start + size > len) break;
+        const cap = /X-Capture-Time:\s*(\d+)/i.exec(head);
+        const data = buf.slice(start, start + size);
+        onFrame({
+          decode: () => createImageBitmap(new Blob([data], { type: "image/jpeg" })),
+          capMs: cap ? parseInt(cap[1], 10) / 1000 : null,
+        });
+        off = start + size;
+      }
+      if (off > 0) {
+        buf.copyWithin(0, off, len);
+        len -= off;
+      }
     }
-    if (off > 0) {
-      buf.copyWithin(0, off, len);
-      len -= off;
-    }
-  }
-}
+  },
+};
 
-async function drawNext() {
-  const f = pendingFrame;
-  if (!f) return;
-  pendingFrame = null;
-  decoding = true;
-  try {
-    const bmp = await createImageBitmap(new Blob([f.data], { type: "image/jpeg" }));
-    if (video.width !== bmp.width || video.height !== bmp.height) {
-      video.width = bmp.width;
-      video.height = bmp.height;
+const renderer = {
+  pending: null,
+  busy: false,
+  push(frame) {
+    this.pending = frame;
+    if (!this.busy) this.next();
+  },
+  async next() {
+    const f = this.pending;
+    if (!f) return;
+    this.pending = null;
+    this.busy = true;
+    try {
+      const img = await f.decode();
+      const w = img.displayWidth || img.width;
+      const h = img.displayHeight || img.height;
+      if (video.width !== w || video.height !== h) {
+        video.width = w;
+        video.height = h;
+      }
+      vctx.drawImage(img, 0, 0);
+      img.close();
+      player.shown();
+      if (f.capMs !== null) {
+        requestAnimationFrame((ts) => {
+          if (clock.offset === null) return;
+          latSamples.push({ at: performance.now(), ms: performance.timeOrigin + ts + clock.offset - f.capMs });
+        });
+      }
+    } catch (_) {
+      /* skip a frame that does not decode */
     }
-    vctx.drawImage(bmp, 0, 0);
-    bmp.close();
-    $("video-msg").hidden = true;
-    if (f.capMs !== null) {
-      requestAnimationFrame((ts) => {
-        if (clock.offset === null) return;
-        const shown = performance.timeOrigin + ts + clock.offset;
-        latSamples.push({ at: performance.now(), ms: shown - f.capMs });
-      });
+    this.busy = false;
+    if (this.pending) this.next();
+  },
+  clear() { this.pending = null; },
+};
+
+// STALL_MS must stay well above the server's keepalive (one frame a second
+// even when the picture does not change).
+const STALL_MS = 5000;
+
+const player = {
+  source: mjpegSource,
+  abort: null,
+  timer: null,
+  lastFrame: 0,
+  delay: 1000,
+  running: false,
+  msg(text) {
+    $("video-msg").textContent = text;
+    $("video-msg").hidden = !text;
+  },
+  start(text) {
+    this.stop();
+    this.running = true;
+    this.msg(text || "Connecting...");
+    const ctl = new AbortController();
+    this.abort = ctl;
+    this.lastFrame = performance.now();
+    this.source.start(ctl.signal, (f) => renderer.push(f)).catch(() => {}).finally(() => {
+      if (this.abort !== ctl || ctl.signal.aborted) return;
+      this.retry("No video.");
+    });
+  },
+  stop() {
+    this.running = false;
+    clearTimeout(this.timer);
+    if (this.abort) { this.abort.abort(); this.abort = null; }
+    renderer.clear();
+  },
+  retry(why) {
+    const d = this.delay;
+    this.stop();
+    this.delay = Math.min(this.delay * 2, 15000);
+    if ($("app").hidden || document.hidden) return;
+    this.msg(`${why} Reconnecting in ${Math.round(d / 1000)} s...`);
+    this.timer = setTimeout(() => this.start("Reconnecting..."), d);
+  },
+  shown() {
+    this.lastFrame = performance.now();
+    this.delay = 1000;
+    if (!$("video-msg").hidden) this.msg("");
+  },
+  watch() {
+    if (this.running && this.abort && performance.now() - this.lastFrame > STALL_MS) {
+      this.retry("Video stalled.");
     }
-  } catch (_) {
-    /* skip a frame that does not decode */
-  }
-  decoding = false;
-  if (pendingFrame) drawNext();
-}
+  },
+};
+
+setInterval(() => player.watch(), 1000);
+
+function startVideo() { player.start(); }
+function stopVideo() { player.stop(); }
 
 function latencyMedian() {
   const cut = performance.now() - 1000;

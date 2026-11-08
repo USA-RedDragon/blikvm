@@ -219,6 +219,7 @@ func (b *Broker) run() {
 func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 	var prev []byte
 	same := 0
+	var lastSent time.Time
 	var seq uint64
 	timeouts := 0
 	for {
@@ -250,8 +251,9 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 			continue
 		}
 		send := true
+		now := time.Now()
 		if b.dropSame > 0 && prev != nil && bytes.Equal(prev, data) {
-			if same < b.dropSame {
+			if same < b.dropSame && now.Sub(lastSent) < KeepAlive {
 				same++
 				send = false
 			} else {
@@ -261,7 +263,9 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 			same = 0
 		}
 		prev = data
-		now := time.Now()
+		if send {
+			lastSent = now
+		}
 		b.mu.Lock()
 		b.window = append(b.window, sample{t: now, size: len(data), sent: send})
 		if len(b.window) > 60 {
@@ -298,6 +302,11 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 		b.mu.Unlock()
 	}
 }
+
+// KeepAlive is the longest time the broker goes without sending a frame
+// while the device delivers frames, even if they are all identical, so
+// clients can tell a still picture from a dead stream.
+const KeepAlive = time.Second
 
 // ErrTimeout may be returned by a Capturer when no frame arrived in time.
 var ErrTimeout = errors.New("capture timeout")

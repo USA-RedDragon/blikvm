@@ -231,3 +231,21 @@ func TestFrameTimeIsCaptureTime(t *testing.T) {
 		t.Fatalf("frame age %v, want the capture time from the device", age)
 	}
 }
+
+func TestKeepAliveWithIdenticalFrames(t *testing.T) {
+	var closes atomic.Int32
+	same := jpeg(7, 64)
+	b := NewBroker(func() (Capturer, error) { return &fakeCap{frames: [][]byte{same}, closed: &closes}, nil }, 1000000, time.Second, quiet)
+	s := b.Subscribe()
+	defer s.Close()
+	<-s.C()
+	start := time.Now()
+	select {
+	case <-s.C():
+		if d := time.Since(start); d < 800*time.Millisecond || d > 1500*time.Millisecond {
+			t.Fatalf("keepalive after %v, want about %v", d, KeepAlive)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no keepalive frame")
+	}
+}
