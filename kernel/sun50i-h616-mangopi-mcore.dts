@@ -37,8 +37,16 @@
 			gpios = <&pio 2 13 GPIO_ACTIVE_HIGH>; /* PC13 */
 			default-state = "on";
 		};
+
+	};
 	};
 	
+
+	lcd_backlight: backlight {
+		compatible = "gpio-backlight";
+		gpios = <&pio 8 4 GPIO_ACTIVE_HIGH>;	/* PI4 */
+		default-on;
+	};
 
 	reg_vcc5v: vcc5v {
 		/* board wide 5V supply directly from the USB-C socket */
@@ -184,14 +192,33 @@
 &spi1 {
 	#address-cells = <1>;
 	#size-cells = <0>;
-	status = "okay";
 	pinctrl-names = "default";
-	pinctrl-0 = <&spi1_pins>,<&spi1_cs0_pin>;
-	spidev@0 {
-		compatible = "rohm,dh2228fv";
-		status = "okay";
+	pinctrl-0 = <&spi1_pins>, <&spi1_cs0_pin>;
+	status = "okay";
+
+	display@0 {
+		compatible = "blikvm,v4-lcd", "panel-mipi-dbi-spi";
 		reg = <0>;
-		spi-max-frequency = <2000000>;
+		spi-max-frequency = <40000000>;
+		dc-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>;	/* PI3 */
+		reset-gpios = <&pio 8 6 GPIO_ACTIVE_LOW>;	/* PI6 */
+		backlight = <&lcd_backlight>;
+		write-only;
+		format = "r5g6b5";
+		width-mm = <23>;
+		height-mm = <23>;
+
+		panel-timing {
+			hactive = <240>;
+			vactive = <240>;
+			hback-porch = <0>;
+			vback-porch = <0>;
+			clock-frequency = <0>;
+			hfront-porch = <0>;
+			hsync-len = <0>;
+			vfront-porch = <0>;
+			vsync-len = <0>;
+		};
 	};
 };
 
@@ -291,3 +318,4 @@
 &usbphy {
 	status = "okay";
 };
+

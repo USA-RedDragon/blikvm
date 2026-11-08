@@ -78,6 +78,8 @@ ENV KBUILD_BUILD_HOST=linux
 
 COPY --from=linux-firmware-src /usr/src/linux-firmware/rtw88/rtw8723d_fw.bin extra-firmware/rtw88/rtw8723d_fw.bin
 COPY firmware/rtl_bt extra-firmware/rtl_bt
+COPY firmware/blikvm-v4-lcd.py /usr/src/blikvm-v4-lcd.py
+RUN python3 /usr/src/blikvm-v4-lcd.py extra-firmware/blikvm,v4-lcd.bin
 COPY --from=wireless-regdb-src /usr/src/wireless-regdb/regulatory.db /usr/src/wireless-regdb/regulatory.db.p7s extra-firmware/
 COPY kernel.config .config
 RUN make olddefconfig
