@@ -38,12 +38,15 @@ blikvmd passwd                 # set the password of user "admin"
 blikvmd passwd -user ops       # add or change another user
 blikvmd serve                  # run the daemon (the default command)
 blikvmd probe                  # list capture devices and their MJPEG modes
+blikvmd atx-release            # drive the ATX button lines low and exit
 blikvmd version
 ```
 
 All commands take `-config <path>` (default `/etc/blikvmd/config.toml`). `serve` also takes `-debug`. Logs go to stderr.
 
 `passwd` reads the password twice from a terminal, or one line from stdin when stdin is not a terminal. The password must have at least 8 characters.
+
+If blikvmd is killed (SIGKILL, out of memory, a crash) during a button press, the kernel keeps the GPIO line at its last level, so the host would see the button held. blikvmd drives both lines low when it starts, and `blikvmd atx-release` does the same without starting the daemon. Run it from the service manager after the daemon stops, for example `stop_post() { blikvmd atx-release; }` in an OpenRC service, and give the daemon a low OOM score. In the same way, if blikvmd dies after it took over another gadget, it does not rebind that gadget; the next start removes the stale blikvmd gadget.
 
 blikvmd must run as root: it writes configfs, the GPIO character device, the framebuffer, and the backlight, and it listens on port 443.
 

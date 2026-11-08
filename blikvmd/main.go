@@ -43,6 +43,8 @@ commands:
   serve    run the daemon (default)
   passwd   set the password of a user
   probe    list video capture devices and their MJPEG modes
+  atx-release
+           drive the ATX button lines low and exit (for a service stop hook)
   version  print the version
 
 Run "blikvmd <command> -h" for the flags of a command.
@@ -63,6 +65,8 @@ func main() {
 		err = passwd(args)
 	case "probe":
 		err = probe(args)
+	case "atx-release":
+		err = atxRelease(args)
 	case "version":
 		fmt.Println(version)
 	case "help":
@@ -131,6 +135,26 @@ func passwd(args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "password for %s saved to %s\n", *user, passwdPath(c))
 	return nil
+}
+
+func atxRelease(args []string) error {
+	fs := flag.NewFlagSet("atx-release", flag.ExitOnError)
+	cfgPath := fs.String("config", config.DefaultPath, "configuration file")
+	_ = fs.Parse(args)
+	c, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if c.ATX.Mode != config.ATXEnabled {
+		fmt.Fprintf(os.Stderr, "atx.mode is %q; the button lines are not touched\n", c.ATX.Mode)
+		return nil
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	lines := atx.OpenGPIO(atx.LineNames{Power: c.ATX.PowerLine, Reset: c.ATX.ResetLine}, false, logger)
+	if lines.Power == nil && lines.Reset == nil {
+		return errors.New("no ATX button line could be requested")
+	}
+	return atx.New(lines, atx.Timings{}, c.ATX.Mode, logger).Close()
 }
 
 func probe(args []string) error {
