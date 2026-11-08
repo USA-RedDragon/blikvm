@@ -1,0 +1,82 @@
+# blikvmd configuration. Copy to /etc/blikvmd/config.toml.
+# Every key is optional; the values shown are the defaults.
+
+# State directory: passwd file, TLS certificate, and disk images.
+data_dir = "/var/lib/blikvmd"
+
+[server]
+listen = ":443"
+
+[tls]
+# Leave both empty to use a self-signed certificate that blikvmd creates in
+# <data_dir>/tls on first start.
+cert = ""
+key = ""
+
+[auth]
+session_idle = "12h"
+session_max = "168h"
+# Lock out a client IP after this many failed logins within login_window.
+# Each lockout in a row doubles, up to 30 minutes.
+login_attempts = 5
+login_window = "5m"
+login_lockout = "1m"
+
+[video]
+enabled = true
+# Empty means the first V4L2 device that can stream MJPEG.
+device = ""
+width = 1920
+height = 1080
+fps = 30
+buffers = 4
+# Drop up to this many identical frames in a row, then send one anyway.
+# 0 sends every frame.
+drop_same_frames = 30
+# Stop the capture this long after the last viewer leaves.
+idle_stop = "3s"
+
+[hid]
+enabled = true
+# Empty means the first controller in /sys/class/udc.
+udc = ""
+gadget = "blikvmd"
+vendor_id = 0x1d6b
+product_id = 0x0104
+manufacturer = "blikvmd"
+product = "BliKVM Composite Device"
+# Empty means a serial derived from the SoC ID.
+serial = ""
+# A relative mouse uses the fourth IN endpoint of the musb controller.
+relative_mouse = false
+# Unbind another gadget that holds the UDC, and rebind it at exit.
+takeover = true
+paste_delay = "20ms"
+
+[msd]
+enabled = true
+# Empty means <data_dir>/msd.
+dir = ""
+
+[atx]
+# "enabled", "dry-run" (read the LEDs, log button presses, never drive the
+# button lines) or "disabled".
+mode = "enabled"
+power_line = "atx-power-button"
+reset_line = "atx-reset-button"
+power_led_line = "atx-power-led"
+hdd_led_line = "atx-hdd-led"
+power_short = "500ms"
+power_long = "5s"
+reset = "500ms"
+
+[screen]
+enabled = true
+fb = "/dev/fb0"
+backlight = "/sys/class/backlight/backlight"
+# Empty means the input device that sends KEY_DISPLAYTOGGLE.
+input = ""
+# Clockwise rotation of the image on the panel: 0, 90, 180 or 270.
+rotation = 270
+interval = "3s"
+title = "BliKVM v4"
