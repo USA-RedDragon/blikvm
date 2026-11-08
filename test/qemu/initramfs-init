@@ -1,0 +1,47 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+export PATH=/bin
+
+fail() {
+	echo "initramfs: $*, giving up"
+	exit 1
+}
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+
+for m in $(cat /modules/order); do
+	insmod "/modules/$m.ko" || echo "initramfs: insmod $m failed"
+done
+
+want=
+for arg in $(cat /proc/cmdline); do
+	case "$arg" in
+	root=PARTUUID=*) want=${arg#root=PARTUUID=} ;;
+	esac
+done
+[ -n "$want" ] || fail "no root=PARTUUID= on the command line"
+
+found=
+i=0
+while [ -z "$found" ] && [ $i -lt 50 ]; do
+	for p in /sys/class/block/*; do
+		[ -e "$p/partition" ] || continue
+		disk=$(basename "$(dirname "$(readlink -f "$p")")")
+		id=$(hexdump -s 440 -n 4 -e '1/4 "%08x"' "/dev/$disk" 2>/dev/null)
+		if [ "$id-$(printf %02x "$(cat "$p/partition")")" = "$want" ]; then
+			found=$(basename "$p")
+		fi
+	done
+	[ -n "$found" ] || sleep 0.2
+	i=$((i + 1))
+done
+[ -n "$found" ] || fail "root PARTUUID=$want not found"
+
+echo "initramfs: root PARTUUID=$want is /dev/$found"
+mount -t squashfs -o ro "/dev/$found" /newroot || fail "cannot mount /dev/$found"
+[ -x /newroot/sbin/init ] || fail "no /sbin/init on /dev/$found"
+mount --move /dev /newroot/dev
+umount /proc /sys
+exec switch_root /newroot /sbin/init
