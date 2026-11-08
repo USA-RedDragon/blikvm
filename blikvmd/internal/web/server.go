@@ -35,11 +35,12 @@ const CookieName = "__Host-blikvmd"
 
 // VideoInfo describes the configured capture.
 type VideoInfo struct {
-	Enabled bool   `json:"enabled"`
-	Device  string `json:"device"`
-	Width   int    `json:"width"`
-	Height  int    `json:"height"`
-	FPS     int    `json:"fps"`
+	Enabled    bool   `json:"enabled"`
+	Device     string `json:"device"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	FPS        int    `json:"fps"`
+	CaptureFPS int    `json:"capture_fps"`
 }
 
 // Deps are the subsystems the server exposes. Nil subsystems are reported

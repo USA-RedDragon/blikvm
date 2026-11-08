@@ -56,6 +56,8 @@ type Broker struct {
 	idleStop time.Duration
 	log      *slog.Logger
 
+	interval time.Duration
+
 	mu      sync.Mutex
 	subs    map[*Sub]struct{}
 	running bool
@@ -92,6 +94,18 @@ func (s *Sub) Close() {
 // consecutive frames to drop before sending one anyway (0 disables).
 func NewBroker(open Opener, dropSame int, idleStop time.Duration, log *slog.Logger) *Broker {
 	return &Broker{open: open, dropSame: dropSame, idleStop: idleStop, log: log, subs: map[*Sub]struct{}{}}
+}
+
+// SetMaxFPS limits the rate at which frames are published. The device may
+// capture faster; the broker then publishes the newest frame at each slot
+// and skips the others. 0 publishes every captured frame, and each viewer
+// then gets as many as its connection carries. Call it before Subscribe.
+func (b *Broker) SetMaxFPS(fps int) {
+	if fps <= 0 {
+		b.interval = 0
+		return
+	}
+	b.interval = time.Second / time.Duration(fps)
 }
 
 // Subscribe registers a viewer and starts the capture if needed.
@@ -235,7 +249,8 @@ func (b *Broker) run() {
 func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 	var prev []byte
 	same := 0
-	var lastSent time.Time
+	var lastSent, lastCap, nextPub time.Time
+	var capPeriod time.Duration
 	var seq uint64
 	timeouts := 0
 	for {
@@ -266,21 +281,33 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 			b.mu.Unlock()
 			continue
 		}
-		send := true
 		now := time.Now()
-		if b.dropSame > 0 && prev != nil && bytes.Equal(prev, data) {
+		if !lastCap.IsZero() {
+			capPeriod = (3*capPeriod + now.Sub(lastCap)) / 4
+		}
+		lastCap = now
+		send := b.interval == 0 || nextPub.IsZero() || !now.Before(nextPub.Add(-capPeriod/2))
+		paced := !send
+		if send && b.dropSame > 0 && prev != nil && bytes.Equal(prev, data) {
 			if same < b.dropSame && now.Sub(lastSent) < KeepAlive {
 				same++
 				send = false
 			} else {
 				same = 0
 			}
-		} else {
+		} else if send {
 			same = 0
 		}
-		prev = data
 		if send {
+			prev = data
 			lastSent = now
+			if b.interval > 0 {
+				if nextPub.IsZero() || now.Sub(nextPub) > b.interval {
+					nextPub = now.Add(b.interval)
+				} else {
+					nextPub = nextPub.Add(b.interval)
+				}
+			}
 		}
 		b.mu.Lock()
 		age := time.Duration(0)
@@ -298,7 +325,9 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 			b.stats.MaxFrameSize = len(data)
 		}
 		if !send {
-			b.stats.Dropped++
+			if !paced {
+				b.stats.Dropped++
+			}
 			b.mu.Unlock()
 			continue
 		}

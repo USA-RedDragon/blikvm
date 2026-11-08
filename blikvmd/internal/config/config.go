@@ -68,11 +68,17 @@ type Auth struct {
 
 // Video holds capture settings.
 type Video struct {
-	Enabled        bool     `toml:"enabled"`
-	Device         string   `toml:"device"`
-	Width          int      `toml:"width"`
-	Height         int      `toml:"height"`
-	FPS            int      `toml:"fps"`
+	Enabled bool   `toml:"enabled"`
+	Device  string `toml:"device"`
+	Width   int    `toml:"width"`
+	Height  int    `toml:"height"`
+	// FPS is the most frames a second sent to viewers; 0 sends as many
+	// as each viewer's connection carries.
+	FPS int `toml:"fps"`
+	// CaptureFPS is the rate asked of the device; 0 means the highest it
+	// offers at the size. A frame crosses USB in about one capture period,
+	// so a faster capture means fresher frames even at a lower FPS.
+	CaptureFPS     int      `toml:"capture_fps"`
 	Buffers        int      `toml:"buffers"`
 	DropSameFrames int      `toml:"drop_same_frames"`
 	IdleStop       Duration `toml:"idle_stop"`
@@ -243,8 +249,11 @@ func (c *Config) finish() error {
 	if c.Screen.Reboot == "enabled" && len(c.Screen.RebootCommand) == 0 && c.Screen.RebootRequest == "" {
 		return errors.New("screen.reboot_command or screen.reboot_request must be set when screen.reboot is enabled")
 	}
-	if c.Video.Width <= 0 || c.Video.Height <= 0 || c.Video.FPS <= 0 {
-		return errors.New("video width, height and fps must be positive")
+	if c.Video.Width <= 0 || c.Video.Height <= 0 {
+		return errors.New("video width and height must be positive")
+	}
+	if c.Video.FPS < 0 || c.Video.CaptureFPS < 0 {
+		return errors.New("video.fps and video.capture_fps must not be negative")
 	}
 	if c.Video.Buffers < 2 || c.Video.Buffers > 32 {
 		return errors.New("video.buffers must be between 2 and 32")

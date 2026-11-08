@@ -507,7 +507,7 @@ function renderInfo(s) {
     ["Uptime", s.uptime],
     ["Load", sys.load1],
     ["Memory used", sys.mem_total ? `${fmtBytes(sys.mem_total - sys.mem_available)} of ${fmtBytes(sys.mem_total)}` : "?"],
-    ["Video", v.enabled ? `${v.width}x${v.height} at ${v.fps} fps` : "disabled"],
+    ["Video", v.enabled ? `${v.width}x${v.height}, captured at ${v.capture_fps || "?"} fps, sent at ${v.fps ? "up to " + v.fps + " fps" : "the link's rate"}` : "disabled"],
     ["Viewers", st.viewers],
     ["Captured fps", st.running ? st.captured_fps.toFixed(1) : "idle"],
     ["Sent fps", st.running ? st.sent_fps.toFixed(1) : "idle"],

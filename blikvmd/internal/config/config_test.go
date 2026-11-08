@@ -67,7 +67,7 @@ func TestParseErrors(t *testing.T) {
 		"bad duration":  "[atx]\nreset = \"soon\"",
 		"half tls":      "[tls]\ncert = \"/c.pem\"",
 		"bad syntax":    "[video\n",
-		"zero fps":      "[video]\nfps = 0",
+		"negative fps":  "[video]\nfps = -1",
 		"few buffers":   "[video]\nbuffers = 1",
 		"fast screen":   "[screen]\ninterval = \"10ms\"",
 		"zero attempts": "[auth]\nlogin_attempts = 0",

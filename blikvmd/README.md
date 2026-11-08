@@ -71,7 +71,9 @@ Important keys:
 | `server.listen` | `:443` | HTTPS listen address |
 | `server.http_redirect` | `:80` | Plain HTTP address that only redirects to HTTPS; empty turns it off |
 | `tls.cert`, `tls.key` | empty | PEM certificate and key. Empty means self-signed |
-| `video.width`, `video.height`, `video.fps` | 1920, 1080, 30 | Capture mode. If the device does not offer the rate, the next lower rate is used |
+| `video.width`, `video.height` | 1920, 1080 | Capture size |
+| `video.capture_fps` | 0 | Rate asked of the device; 0 is the highest it offers at the size (50 at 1080p). A frame takes about one capture period to cross USB, so a faster capture means fresher frames |
+| `video.fps` | 30 | Most frames a second sent to a viewer; the newest frame is sent at each slot. 0 sends as many as the viewer's connection carries |
 | `video.drop_same_frames` | 30 | Drop up to N identical frames in a row; 0 sends all |
 | `hid.relative_mouse` | false | Add a relative mouse (uses the fourth IN endpoint) |
 | `hid.takeover` | true | Unbind another gadget from the UDC at start and rebind it at exit |

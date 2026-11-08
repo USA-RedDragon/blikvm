@@ -31,7 +31,14 @@ enabled = true
 device = ""
 width = 1920
 height = 1080
+# Most frames a second sent to each viewer; 0 sends as many as the
+# viewer's connection carries.
 fps = 30
+# Rate asked of the capture device; 0 means the highest it offers at the
+# size (50 at 1080p on the MS2131). A frame takes about one capture period
+# to cross USB, so capturing faster cuts latency even when fewer frames
+# are sent.
+capture_fps = 0
 buffers = 4
 # Drop up to this many identical frames in a row, then send one anyway.
 # 0 sends every frame.

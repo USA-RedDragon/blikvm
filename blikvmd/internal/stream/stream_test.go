@@ -255,3 +255,74 @@ func TestKeepAliveWithIdenticalFrames(t *testing.T) {
 		t.Fatal("no keepalive frame")
 	}
 }
+
+type pacedCap struct {
+	period time.Duration
+	next   time.Time
+	i      byte
+}
+
+func (p *pacedCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
+	if p.next.IsZero() {
+		p.next = time.Now()
+	}
+	p.next = p.next.Add(p.period)
+	time.Sleep(time.Until(p.next))
+	p.i++
+	return append(dst, jpeg(p.i, 64)...), time.Now(), nil
+}
+func (p *pacedCap) Close() error { return nil }
+
+func TestMaxFPS(t *testing.T) {
+	for _, c := range []struct{ fps, want int }{{25, 25}, {30, 30}, {0, 50}} {
+		b := NewBroker(func() (Capturer, error) { return &pacedCap{period: 20 * time.Millisecond}, nil }, 0, time.Second, quiet)
+		b.SetMaxFPS(c.fps)
+		s := b.Subscribe()
+		<-s.C()
+		n := 0
+		var gaps []time.Duration
+		last := time.Now()
+		deadline := time.After(2 * time.Second)
+	loop:
+		for {
+			select {
+			case <-s.C():
+				n++
+				gaps = append(gaps, time.Since(last))
+				last = time.Now()
+			case <-deadline:
+				break loop
+			}
+		}
+		s.Close()
+		got := n / 2
+		if got < c.want*85/100 || got > c.want*110/100 {
+			t.Errorf("max fps %d with 50 fps capture: got %d fps, want about %d", c.fps, got, c.want)
+		}
+		for _, g := range gaps {
+			if c.fps > 0 && g > 2*time.Second/time.Duration(c.fps)+10*time.Millisecond {
+				t.Errorf("max fps %d: gap %v", c.fps, g)
+			}
+		}
+	}
+}
+
+func TestPacedChangeNotLostToDedupe(t *testing.T) {
+	var closes atomic.Int32
+	a, b2 := jpeg(1, 64), jpeg(2, 64)
+	frames := [][]byte{a, b2, b2, b2, b2, b2, b2, b2}
+	br := NewBroker(func() (Capturer, error) { return &fakeCap{frames: frames, closed: &closes}, nil }, 1000, time.Second, quiet)
+	br.SetMaxFPS(100)
+	s := br.Subscribe()
+	defer s.Close()
+	seenB := false
+	timeout := time.After(2 * time.Second)
+	for !seenB {
+		select {
+		case f := <-s.C():
+			seenB = f.Data[2] == 2
+		case <-timeout:
+			t.Fatal("changed frame never published")
+		}
+	}
+}

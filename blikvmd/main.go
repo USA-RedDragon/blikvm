@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -329,6 +330,7 @@ func serve(args []string) error {
 	logger.Info("tls certificate", "self_signed_created", created, "sha256", tlscert.Fingerprint(cert))
 
 	var broker *stream.Broker
+	var vinfoMu sync.Mutex
 	vinfo := web.VideoInfo{Enabled: c.Video.Enabled, Device: c.Video.Device, Width: c.Video.Width, Height: c.Video.Height, FPS: c.Video.FPS}
 	if c.Video.Enabled {
 		open := func() (stream.Capturer, error) {
@@ -343,7 +345,11 @@ func serve(args []string) error {
 			if err != nil {
 				return nil, err
 			}
-			fps, ok := pickFPS(info, c.Video.Width, c.Video.Height, c.Video.FPS)
+			want := c.Video.CaptureFPS
+			if want == 0 {
+				want = 1000
+			}
+			fps, ok := pickFPS(info, c.Video.Width, c.Video.Height, want)
 			if !ok {
 				logger.Warn("device does not list the configured size", "width", c.Video.Width, "height", c.Video.Height)
 			}
@@ -351,10 +357,14 @@ func serve(args []string) error {
 			if err != nil {
 				return nil, err
 			}
-			logger.Info("video opened", "device", info.Path, "card", info.Card, "width", d.Width, "height", d.Height, "fps", d.FPS)
+			logger.Info("video opened", "device", info.Path, "card", info.Card, "width", d.Width, "height", d.Height, "capture_fps", d.FPS, "send_fps", c.Video.FPS)
+			vinfoMu.Lock()
+			vinfo.CaptureFPS = d.FPS
+			vinfoMu.Unlock()
 			return v4l2Capturer{d}, nil
 		}
 		broker = stream.NewBroker(open, c.Video.DropSameFrames, c.Video.IdleStop.Duration, logger.With("sub", "video"))
+		broker.SetMaxFPS(c.Video.FPS)
 	}
 
 	var g *gadget.Gadget
@@ -528,7 +538,7 @@ func serve(args []string) error {
 		},
 		Log: logger.With("sub", "web"), PasswdFile: passwdPath(c), Sessions: sessions,
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow.Duration, c.Auth.LoginLockout.Duration),
-		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { return vinfo },
+		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { vinfoMu.Lock(); defer vinfoMu.Unlock(); return vinfo },
 		HID: ctrl, USBState: usbState, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
 	})
 	defer srv.Close()
