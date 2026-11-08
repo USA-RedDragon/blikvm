@@ -39,6 +39,44 @@ type FrameLog struct {
 	tracker   DelayTracker
 	exemptEnd time.Time
 	rate      float64
+	rates     RateWindow
+}
+
+// RateWindow keeps link rate samples of the last 2 s and returns a low
+// percentile of them. A sample can come out far too high when the receiver
+// reads the header and the data of a frame together from its socket buffer
+// (it was busy), and somewhat low when the TCP window spreads a frame; the
+// 25th percentile of at least 5 samples is robust to the first and errs on
+// the safe side of the second.
+type RateWindow struct {
+	s []rateSample
+}
+
+type rateSample struct {
+	t time.Time
+	r float64
+}
+
+// Add records samples taken at now and returns the window's rate, or 0
+// while it has fewer than 5 samples.
+func (w *RateWindow) Add(now time.Time, rates ...float64) float64 {
+	for _, r := range rates {
+		w.s = append(w.s, rateSample{now, r})
+	}
+	cut := 0
+	for cut < len(w.s) && now.Sub(w.s[cut].t) > 2*time.Second {
+		cut++
+	}
+	w.s = w.s[cut:]
+	if len(w.s) < 5 {
+		return 0
+	}
+	v := make([]float64, len(w.s))
+	for i, x := range w.s {
+		v[i] = x.r
+	}
+	sort.Float64s(v)
+	return v[len(v)/4]
 }
 
 // Sent records a frame when its header is written.
@@ -62,9 +100,9 @@ func (l *FrameLog) Sent(seq uint32, at time.Time, bytes int, key bool) {
 }
 
 // Report applies a receiver report received at now. It returns the
-// standing queue delay (valid if ok) and the link rate measured in the
-// report (0 if none).
-func (l *FrameLog) Report(now time.Time, arr []Arrival) (queue time.Duration, ok bool, rate float64) {
+// standing queue delay (valid if ok), the median link rate of this report
+// and the conservative rate of the last 2 s (each 0 if unknown).
+func (l *FrameLog) Report(now time.Time, arr []Arrival) (queue time.Duration, ok bool, rate, robust float64) {
 	minDelay := int64(1 << 62)
 	var rates []float64
 	for _, a := range arr {
@@ -83,12 +121,16 @@ func (l *FrameLog) Report(now time.Time, arr []Arrival) (queue time.Duration, ok
 		ok = true
 	}
 	if len(rates) > 0 {
-		sort.Float64s(rates)
-		rate = rates[len(rates)/2]
-		l.rate = rate
+		sorted := append([]float64(nil), rates...)
+		sort.Float64s(sorted)
+		rate = sorted[len(sorted)/2]
+	}
+	if r := l.rates.Add(now, rates...); r > 0 {
+		robust = r
+		l.rate = r
 	}
 	if !ok {
-		return 0, false, rate
+		return 0, false, rate, robust
 	}
-	return l.tracker.Add(now, time.Duration(minDelay)*time.Microsecond), true, rate
+	return l.tracker.Add(now, time.Duration(minDelay)*time.Microsecond), true, rate, robust
 }

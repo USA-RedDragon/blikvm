@@ -33,10 +33,13 @@ type Config struct {
 	// and again once the estimate is well above the rate of the last
 	// congestion. 0 means FastGrowth.
 	StartGrowth float64
-	// UseLinkRate lets the estimate jump to LinkShare of a measured link
-	// rate (Feedback.Received while there is no congestion).
+	// UseLinkRate lets the estimate jump to LinkShare of the measured link
+	// rate (Feedback.LinkRate) while there is no congestion, at most
+	// doubling at once, and keeps it below LinkCap of that rate: the rate of the
+	// bottleneck is known, so probing above it would only fill its queue.
 	UseLinkRate bool
 	LinkShare   float64
+	LinkCap     float64
 }
 
 // Feedback is what the transport saw since the last update.
@@ -44,8 +47,12 @@ type Feedback struct {
 	Now time.Time
 	// Sent is the rate the sender put out since the last update.
 	Sent float64
-	// Received is the rate the receiver reported, or 0 if unknown.
+	// Received is the rate the receiver got or the link rate of the
+	// newest report, or 0 if unknown. Decreases start from it.
 	Received float64
+	// LinkRate is a conservative link rate over the last seconds (see
+	// RateWindow), or 0. Jumps and the cap use it.
+	LinkRate float64
 	// QueueDelay is the standing queue delay: the smallest one-way delay
 	// in the interval minus the smallest one-way delay seen recently.
 	// HasDelay says it is valid.
@@ -77,6 +84,7 @@ const (
 	ReasonLinkRate = "measured link rate"
 	ReasonApproach = "probing near the last congestion"
 	ReasonCeiling  = "at the ceiling"
+	ReasonLinkCap  = "at 95% of the measured link rate"
 	ReasonNoDelay  = "no delay feedback: at most the start rate"
 )
 
@@ -88,6 +96,7 @@ type Controller struct {
 	lastDown time.Time
 	mark     float64
 	reason   string
+	link     float64
 }
 
 // New returns a controller.
@@ -123,6 +132,9 @@ func New(cfg Config) *Controller {
 	if cfg.LinkShare <= 0 {
 		cfg.LinkShare = 0.85
 	}
+	if cfg.LinkCap <= 0 {
+		cfg.LinkCap = 0.95
+	}
 	return &Controller{cfg: cfg, est: float64(cfg.Start), reason: ReasonStart}
 }
 
@@ -145,13 +157,19 @@ func (c *Controller) SetMax(bps int) {
 	}
 }
 
-// Update applies one feedback report and returns the estimate.
+// Update applies one feedback report and returns the estimate. A cut with
+// a measured queue lowers the rate enough to drain that queue in about a
+// second, but not below half the measured link rate, so one bad report
+// does not make the picture collapse.
 func (c *Controller) Update(f Feedback) int {
 	dt := 0.0
 	if !c.last.IsZero() {
 		dt = max(0, min(1, f.Now.Sub(c.last).Seconds()))
 	}
 	c.last = f.Now
+	if c.cfg.UseLinkRate && f.LinkRate > 0 {
+		c.link = f.LinkRate
+	}
 	target := c.cfg.QueueTarget
 	severe := f.Backlog || (f.HasDelay && f.QueueDelay >= 4*target)
 	reason := ""
@@ -180,14 +198,18 @@ func (c *Controller) Update(f Feedback) int {
 			base = min(base, f.Sent)
 		}
 		factor := 0.85
-		if severe {
+		switch {
+		case f.HasDelay:
+			factor = max(0.5, 0.9-f.QueueDelay.Seconds())
+		case severe:
 			factor = 0.7
 		}
-		if f.HasDelay {
-			factor -= min(0.35, f.QueueDelay.Seconds())
+		floor := float64(c.cfg.Min)
+		if f.Received > 0 && f.HasDelay {
+			floor = max(floor, 0.5*f.Received)
 		}
 		c.mark = base
-		c.est = max(float64(c.cfg.Min), base*factor)
+		c.est = max(floor, base*factor)
 		c.lastDown = f.Now
 		c.reason = reason
 		return int(c.est)
@@ -207,16 +229,22 @@ func (c *Controller) Update(f Feedback) int {
 	if !f.Detector {
 		limit = min(limit, float64(c.cfg.Start))
 	}
+	if c.link > 0 {
+		limit = max(min(limit, c.cfg.LinkCap*c.link), float64(c.cfg.Min))
+	}
 	if c.est >= limit {
 		c.est = limit
 		c.reason = ReasonCeiling
+		if c.link > 0 && limit < float64(c.cfg.Max) {
+			c.reason = ReasonLinkCap
+		}
 		if !f.Detector && limit < float64(c.cfg.Max) {
 			c.reason = ReasonNoDelay
 		}
 		return int(c.est)
 	}
-	if c.cfg.UseLinkRate && f.Received > 0 && c.est < c.cfg.LinkShare*f.Received {
-		c.est = min(limit, c.cfg.LinkShare*f.Received)
+	if c.cfg.UseLinkRate && f.LinkRate > 0 && c.est < c.cfg.LinkShare*f.LinkRate {
+		c.est = min(limit, c.cfg.LinkShare*f.LinkRate, 2*c.est)
 		c.reason = ReasonLinkRate
 		return int(c.est)
 	}
@@ -269,15 +297,10 @@ func (d *DelayTracker) Add(now time.Time, minDelay time.Duration) time.Duration 
 	return minDelay - d.mins[0].d
 }
 
-// WebSocketConfig returns the settings for a transport that measures the
-// link rate of every frame (the WebSocket path): the estimate jumps to
-// 90% of the measured rate, then probes slowly.
-func WebSocketConfig(start, minRate, maxRate int) Config {
+// MeasuredConfig returns the settings for a transport that measures the
+// queue and the link rate from receiver feedback (both blikvmd
+// transports): the estimate jumps to 90% of the measured link rate, then
+// probes slowly.
+func MeasuredConfig(start, minRate, maxRate int) Config {
 	return Config{Start: start, Min: minRate, Max: maxRate, UseLinkRate: true, LinkShare: 0.9}
-}
-
-// WebRTCConfig returns the settings for GCC feedback, which gives no link
-// rate: 30% growth per second until the first congestion.
-func WebRTCConfig(start, minRate, maxRate int) Config {
-	return Config{Start: start, Min: minRate, Max: maxRate, StartGrowth: 0.3}
 }

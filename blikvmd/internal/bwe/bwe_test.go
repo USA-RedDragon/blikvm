@@ -128,7 +128,7 @@ func runCfg(t *testing.T, sc scenario, cfg Config) result {
 					}
 				}
 				arrivals = later
-				f.QueueDelay, f.HasDelay, f.Received = fl.Report(now, ready)
+				f.QueueDelay, f.HasDelay, f.Received, f.LinkRate = fl.Report(now, ready)
 			}
 			prevQ = qd
 			c.Update(f)
@@ -174,10 +174,10 @@ func always(time.Duration) bool { return true }
 // base delay that drops to 5 Mbit/s at 30 s and comes back at 60 s.
 func TestSimulatedLink(t *testing.T) {
 	for _, gcc := range []bool{false, true} {
-		name := map[bool]string{false: "websocket", true: "webrtc"}[gcc]
-		cfg := WebSocketConfig(4_000_000, 500_000, 50_000_000)
+		name := map[bool]string{false: "measured feedback", true: "overuse detector only"}[gcc]
+		cfg := MeasuredConfig(4_000_000, 500_000, 50_000_000)
 		if gcc {
-			cfg = WebRTCConfig(4_000_000, 500_000, 50_000_000)
+			cfg = Config{Start: 4_000_000, Min: 500_000, Max: 50_000_000, StartGrowth: 0.3}
 		}
 		r := runCfg(t, scenario{capacity: stepLink, moving: always, length: 90 * time.Second, gcc: gcc}, cfg)
 		up := reach(r, 0, 0.9)
