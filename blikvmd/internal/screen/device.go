@@ -20,6 +20,9 @@ import (
 const (
 	fbioGetVScreenInfo = 0x4600
 	fbioGetFScreenInfo = 0x4602
+	fbioBlank          = 0x4611
+	fbBlankUnblank     = 0
+	fbBlankPowerdown   = 4
 )
 
 // FB is a 16 bpp Linux framebuffer.
@@ -52,6 +55,14 @@ func OpenFB(path, backlight string) (*FB, error) {
 	if bpp := le.Uint32(vinfo[24:]); bpp != 16 {
 		f.Close()
 		return nil, fmt.Errorf("%s: %d bpp, want 16", path, bpp)
+	}
+	// With no framebuffer console nothing has enabled the DRM pipe yet; a
+	// powerdown then unblank cycle makes the fbdev emulation turn it on.
+	for _, mode := range []uintptr{fbBlankPowerdown, fbBlankUnblank} {
+		if _, _, e := unix.Syscall(unix.SYS_IOCTL, f.Fd(), fbioBlank, mode); e != 0 {
+			f.Close()
+			return nil, fmt.Errorf("%s: FBIOBLANK %d: %w", path, mode, e)
+		}
 	}
 	if backlight != "" {
 		fb.blMax = readTrim(filepath.Join(backlight, "max_brightness"))
