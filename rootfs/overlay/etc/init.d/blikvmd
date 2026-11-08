@@ -9,7 +9,7 @@ pidfile=/run/blikvmd.pid
 respawn_delay=2
 respawn_max=0
 output_logger="logger -t blikvmd -p daemon.info"
-error_logger="logger -t blikvmd -p daemon.err"
+error_logger="logger -t blikvmd -p daemon.info"
 
 depend() {
 	need localmount

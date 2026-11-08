@@ -116,7 +116,7 @@ Our services:
 - `blikvm-clock` sets the clock to the image build time if the clock is older (the board has no RTC battery). `blikvm-data` then moves it forward to the time of the last clean shutdown, and `ntpd` sets the real time.
 - `blikvm-data` finds partition 4 on the disk that holds the root slot, formats it on first boot, runs `e2fsck -p`, and mounts it on `/data` with `nosuid,nodev,noexec,noatime`. If `e2fsck` cannot repair it, it mounts `/data` read-only so that the system still boots.
 - `blikvm-hostkeys` keeps the SSH host key in `/data/ssh/hostkeys` and links `/run/ssh` to it. If `/data` is not writable and has no key, it creates a temporary key in `/run` so that SSH still works for recovery.
-- `blikvmd` runs `/usr/sbin/blikvmd` under `supervise-daemon` (restart on crash, output to syslog). If the binary is not installed, the service prints "not installed, skipping" and does nothing. Arguments go in `blikvmd_args` in `/etc/conf.d/blikvmd`.
+- `blikvmd` runs `/usr/sbin/blikvmd` under `supervise-daemon` (restart on crash). Its stdout and stderr both go to syslog as `daemon.info`, because blikvmd writes every message to stderr and puts the real level (`level=INFO`, `WARN`, `ERROR`) in the line itself. If the binary is not installed, the service prints "not installed, skipping" and does nothing. Arguments go in `blikvmd_args` in `/etc/conf.d/blikvmd`.
 - `blikvm-wifi` starts `wpa_supplicant` and DHCP on `wlan0` only if `/data/wifi/wpa_supplicant.conf` exists. Wi-Fi is off by default.
 - `blikvm-boot-ok` runs last. See "Updates".
 

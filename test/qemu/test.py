@@ -254,6 +254,8 @@ def first_boot(q):
     check("blikvmd service is started", "started" in out, out.strip())
     rc, out = ssh("sudo logread | grep blikvmd", check_rc=False)
     check("blikvmd waits for a password before serving the UI", "no password set" in out, out.strip()[-300:])
+    check("blikvmd output is logged as daemon.info, not daemon.err",
+          "daemon.info blikvmd" in out and "daemon.err blikvmd" not in out, "")
     rc, out = ssh("sudo id -u")
     check("sudo gives root to admin", out.strip() == "0", out.strip())
     rc, out = ssh("sudo blikvm-slot status")
