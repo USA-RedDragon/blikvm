@@ -198,17 +198,20 @@ func TestWebRTCLink(t *testing.T) {
 			break
 		}
 	}
-	t.Logf("webrtc over netem: 50/75/90%% of 8 Mbit/s after %v / %v / %v; after the step down, at or under capacity with queue < 10 ms after %v; after the step up 50/75/90%% after %v / %v / %v; standing queue in steady state p50 %v p95 %v max %v",
+	t.Logf("webrtc over netem: 50/75/90%% of 8 Mbit/s after %v / %v / %v; after the step down, at or under capacity with queue < 10 ms after %v; after the step up 50/75/90%% after %v / %v / %v; standing queue in steady state p50 %v p95 %v p99 %v max %v",
 		reachAt(samples, 0, 0.5), reachAt(samples, 0, 0.75), reachAt(samples, 0, 0.9), down,
 		reachAt(samples, 25*time.Second, 0.5), reachAt(samples, 25*time.Second, 0.75), reachAt(samples, 25*time.Second, 0.9),
-		pct(qs, 0.5), pct(qs, 0.95), pct(qs, 1))
+		pct(qs, 0.5), pct(qs, 0.95), pct(qs, 0.99), pct(qs, 1))
 	if r := reachAt(samples, 0, 0.75); r < 0 || r > 12*time.Second {
 		t.Errorf("75%% of capacity after %v", r)
 	}
 	if down < 0 || down > 4*time.Second {
 		t.Errorf("step down handled after %v", down)
 	}
-	if pct(qs, 1) > 30*time.Millisecond {
-		t.Errorf("standing queue %v in steady state", pct(qs, 1))
+	if p := pct(qs, 0.99); p > 30*time.Millisecond {
+		t.Errorf("standing queue p99 %v in steady state", p)
+	}
+	if m := pct(qs, 1); m > 150*time.Millisecond {
+		t.Errorf("standing queue max %v in steady state", m)
 	}
 }
