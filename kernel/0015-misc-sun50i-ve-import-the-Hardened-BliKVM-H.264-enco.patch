@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jacob McSwain <jacob@mcswain.dev>
 Date: Sun, 8 Nov 2026 15:45:58 -0600
-Subject: [PATCH 15/22] misc: sun50i-ve: import the Hardened BliKVM H.264
- encoder
+Subject: [PATCH] misc: sun50i-ve: import the Hardened BliKVM H.264 encoder
 
 Import kernel/hardened-blikvm-ve/ from https://github.com/woffko/Hardened-BliKVM at commit 5e0fd50d369e (driver last changed in 89ad20cb) without changes: ve_enc.c, ve_enc_abi.h, ve_enc_plan.c, ve_enc_plan.h, ve_hw.c and ve_hw.h. All files are GPL-2.0-only. The lab module and the user space are not imported. Later commits fit the encoder into the sun50i-ve driver.
 ---

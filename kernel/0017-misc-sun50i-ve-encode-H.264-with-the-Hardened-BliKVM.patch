@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jacob McSwain <jacob@mcswain.dev>
 Date: Sun, 8 Nov 2026 15:50:09 -0600
-Subject: [PATCH 17/22] misc: sun50i-ve: encode H.264 with the Hardened BliKVM
+Subject: [PATCH] misc: sun50i-ve: encode H.264 with the Hardened BliKVM
  encoder
 
 Run the imported encoder under the sun50i-ve interface. The register plan and the sets of reconstruction buffers (ve_enc_plan.c) stay as they are, except that the picture's chroma address is given (it is a surface of the session) and a frame may have four header units of up to 256 bytes. The flow of a frame from ve_enc.c moves to sun50i_ve_h264.c: the picture is not copied in, the engine is shared with the JPEG decoder through ve_run(), and passes are named by number and mapped onto the plan's AGAIN, EARLIER and STAY flags.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jacob McSwain <jacob@mcswain.dev>
 Date: Sun, 8 Nov 2026 16:06:38 -0600
-Subject: [PATCH 22/22] misc: sun50i-ve: fix review findings
+Subject: [PATCH] misc: sun50i-ve: fix review findings
 
 - Do not set an IOMMU fault handler: a DMA domain cannot take one, and the call warned at every boot.
 - Point the JPEG primary output at the surface instead of address 0.

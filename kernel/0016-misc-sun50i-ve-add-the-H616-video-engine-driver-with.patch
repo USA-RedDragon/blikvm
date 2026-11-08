@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jacob McSwain <jacob@mcswain.dev>
 Date: Sun, 8 Nov 2026 15:46:50 -0600
-Subject: [PATCH 16/22] misc: sun50i-ve: add the H616 video engine driver with
- JPEG decoding
+Subject: [PATCH] misc: sun50i-ve: add the H616 video engine driver with JPEG
+ decoding
 
 Add a driver for the video engine of the Allwinner H616 behind /dev/sun50i-ve (include/uapi/linux/sun50i-ve.h). It owns the engine, its buffers and all device addresses, uses the DMA API so that it works behind the IOMMU, and shares the engine between up to two sessions.
 

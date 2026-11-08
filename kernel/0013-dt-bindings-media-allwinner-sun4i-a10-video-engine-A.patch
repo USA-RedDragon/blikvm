@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jacob McSwain <jacob@mcswain.dev>
 Date: Sun, 8 Nov 2026 15:39:32 -0600
-Subject: [PATCH 13/22] dt-bindings: media: allwinner,sun4i-a10-video-engine:
- Add H616 compatible
+Subject: [PATCH] dt-bindings: media: allwinner,sun4i-a10-video-engine: Add
+ H616 compatible
 
 Backport from v7.4-rc1: add the H616 compatible, the second IOMMU port and the second SRAM region.
 ---

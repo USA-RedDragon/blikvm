@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jacob McSwain <jacob@mcswain.dev>
 Date: Sun, 8 Nov 2026 15:50:24 -0600
-Subject: [PATCH 18/22] misc: sun50i-ve: give the encoder the slice's
- deblocking and CABAC values
+Subject: [PATCH] misc: sun50i-ve: give the encoder the slice's deblocking and
+ CABAC values
 
 The plan wrote the frame parameters for deblocking on with zero offsets and, for P frames, the value 1 in bits 11:10, which the V3s map names cabac_init_idc. Take these values from the request, so that they can match the slice header. With the defaults (deblocking 0, offsets 0, cabac_init_idc 1) the plan writes what it wrote before.
 ---

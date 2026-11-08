@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jacob McSwain <jacob@mcswain.dev>
 Date: Sun, 8 Nov 2026 15:50:32 -0600
-Subject: [PATCH 19/22] misc: sun50i-ve: put the encoder's second chroma
- address where the vendor does
+Subject: [PATCH] misc: sun50i-ve: put the encoder's second chroma address
+ where the vendor does
 
 The vendor library writes the chroma address plus a quarter of the luma plane, rows of whole macroblocks. The plan used the visible height. NV12 does not read the second plane, so nothing changes in the output.
 ---
