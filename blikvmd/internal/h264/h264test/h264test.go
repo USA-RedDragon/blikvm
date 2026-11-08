@@ -110,8 +110,8 @@ func Probe(t testing.TB, stream []byte) map[string]string {
 
 // JPEG returns a baseline JPEG of a w x h gradient with a white box whose
 // position depends on variant.
+// t may be nil, in which case an encoding error panics.
 func JPEG(t testing.TB, w, h, variant int) []byte {
-	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -125,6 +125,9 @@ func JPEG(t testing.TB, w, h, variant int) []byte {
 	}
 	var b bytes.Buffer
 	if err := jpeg.Encode(&b, img, &jpeg.Options{Quality: 90}); err != nil {
+		if t == nil {
+			panic(err)
+		}
 		t.Fatal(err)
 	}
 	return b.Bytes()

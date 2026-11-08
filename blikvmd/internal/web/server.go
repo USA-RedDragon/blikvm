@@ -20,8 +20,10 @@ import (
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/atx"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysinfo"
 )
@@ -64,6 +66,15 @@ type Deps struct {
 	SetupChanged func()
 	// SetupLimiter limits setup attempts per client IP. A default applies when nil.
 	SetupLimiter *auth.Limiter
+	// H264 is the H.264 encoder; nil disables /api/video/ws.
+	H264 *h264enc.Hub
+	// H264Presets maps preset names to bit rates in bit/s; H264Preset is
+	// the default preset and H264Profile "main" or "baseline".
+	H264Presets map[string]int
+	H264Preset  string
+	H264Profile string
+	// RTC is the WebRTC server; nil disables WebRTC.
+	RTC *rtc.Server
 }
 
 // Server is the HTTP handler.
@@ -143,6 +154,7 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/stream.mjpeg", s.authed(http.HandlerFunc(s.handleStream)))
 	s.mux.Handle("GET /api/snapshot.jpg", s.authed(http.HandlerFunc(s.handleSnapshot)))
 	s.mux.Handle("GET /api/ws", s.authed(http.HandlerFunc(s.handleWS)))
+	s.mux.Handle("GET /api/video/ws", s.authed(http.HandlerFunc(s.handleVideoWS)))
 	s.mux.Handle("POST /api/atx/{action}", s.authed(s.csrf(http.HandlerFunc(s.handleATX))))
 	s.mux.Handle("GET /api/msd", s.authed(http.HandlerFunc(s.handleMSDList)))
 	s.mux.Handle("PUT /api/msd/images/{name}", s.authed(s.csrf(http.HandlerFunc(s.handleMSDUpload))))
@@ -353,7 +365,8 @@ type Status struct {
 
 type videoStatus struct {
 	VideoInfo
-	Stats *stream.Stats `json:"stats,omitempty"`
+	Stats *stream.Stats  `json:"stats,omitempty"`
+	H264  *h264enc.Stats `json:"h264,omitempty"`
 }
 
 type hidStatus struct {
@@ -378,6 +391,10 @@ func (s *Server) status() Status {
 	if s.d.Video != nil {
 		vs := s.d.Video.Stats()
 		st.Video.Stats = &vs
+	}
+	if s.d.H264 != nil {
+		hs := s.d.H264.Stats()
+		st.Video.H264 = &hs
 	}
 	if s.d.HID != nil {
 		st.HID = hidStatus{Enabled: true, LEDs: s.d.HID.LEDs(), Relative: s.d.HID.HasRelative()}
