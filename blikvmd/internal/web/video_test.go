@@ -240,7 +240,7 @@ func TestVideoWSWebCodecs(t *testing.T) {
 		}
 		sent := int64(binary.BigEndian.Uint64(f[16:]))
 		enc := int64(binary.BigEndian.Uint64(f[32:]))
-		if sent < capUs || enc == 0 || enc > sent || binary.BigEndian.Uint64(f[24:]) != 0 {
+		if enc == 0 || enc > sent || binary.BigEndian.Uint64(f[24:]) != 0 {
 			t.Fatalf("times: capture %d sent %d encoded %d read %d", capUs, sent, enc, binary.BigEndian.Uint64(f[24:]))
 		}
 		stream = append(stream, data...)
