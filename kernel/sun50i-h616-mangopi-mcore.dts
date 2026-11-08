@@ -68,6 +68,13 @@
 			gpios = <&pio 8 2 GPIO_ACTIVE_HIGH>;	/* PI2 */
 			debounce-interval = <20>;
 		};
+
+		key-info {
+			label = "info";
+			linux,code = <KEY_INFO>;
+			gpios = <&pio 8 1 GPIO_ACTIVE_HIGH>;	/* PI1 */
+			debounce-interval = <20>;
+		};
 	};
 	
 
