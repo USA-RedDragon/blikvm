@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,6 +79,7 @@ func New(d Deps) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{d: d, mux: http.NewServeMux(), hashSem: make(chan struct{}, 1), ctx: ctx, cancel: cancel}
 	s.dummy, _ = auth.Hash("blikvmd-timing-equalizer", auth.DefaultParams)
+	debug.FreeOSMemory()
 	s.routes()
 	return s
 }
@@ -258,6 +260,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok, _ := auth.Verify(hash, req.Password)
+	debug.FreeOSMemory()
 	<-s.hashSem
 	if !ok || !known {
 		s.d.Log.Warn("login failed", "ip", ip, "user", req.User)
@@ -483,7 +486,7 @@ func (s *Server) handleMSDAttach(w http.ResponseWriter, r *http.Request) {
 		msdErr(w, err)
 		return
 	}
-	s.d.Log.Info("image attached", "name", req.Name, "mode", req.Mode, "read_only", req.ReadOnly)
+	s.d.Log.Info("image attached", "name", req.Name, "mode", req.Mode, "read_only", req.ReadOnly || req.Mode == msd.CDROM)
 	writeJSON(w, http.StatusOK, s.d.MSD.State())
 }
 
