@@ -37,6 +37,7 @@ sudo cp -v out/boot.cmd /mnt/sdcard/boot/
 sudo cp -v out/sun50i-h616-mangopi-mcore.dtb /mnt/sdcard/boot/
 sudo mkdir -p /mnt/sdcard/lib/firmware/
 sudo cp -r -v out/firmware/* /mnt/sdcard/lib/firmware/
+sudo cp -r -v out/modules/lib/modules /mnt/sdcard/lib/
 sudo sync
 sudo umount /mnt/sdcard/boot
 sudo umount /mnt/sdcard
@@ -49,4 +50,10 @@ if [ -d "/run/media/reddragon/armbian_root" ]; then
     sudo cp -v out/boot.existing.scr /run/media/reddragon/armbian_root/boot/boot.scr
     sudo cp -v out/boot.existing.cmd /run/media/reddragon/armbian_root/boot/boot.cmd
     sudo cp -r -v out/firmware/* /run/media/reddragon/armbian_root/lib/firmware/
+    sudo cp -r -v out/modules/lib/modules /run/media/reddragon/armbian_root/lib/
+    # The module index must come from the rootfs's own kmod: Jammy's kmod 29
+    # cannot read modules.builtin.alias.bin written by the builder's newer kmod.
+    KVER="$(ls out/modules/lib/modules)"
+    docker run --rm -v /run/media/reddragon/armbian_root:/rootfs ubuntu:22.04 \
+        sh -c "apt-get -qq update && apt-get -qq install -y kmod >/dev/null && depmod -b /rootfs ${KVER}"
 fi

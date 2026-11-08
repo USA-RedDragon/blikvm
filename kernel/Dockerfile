@@ -46,7 +46,8 @@ RUN apk add --no-cache \
     rsync \
     patch \
     gcc \
-    musl-dev
+    musl-dev \
+    kmod
 
 COPY --from=src /usr/src/linux /usr/src/linux
 COPY 0001-arm64-dts-sun50i-h616-add-emac1-node.patch /usr/src/linux/0001-arm64-dts-sun50i-h616-add-emac1-node.patch
@@ -71,9 +72,11 @@ COPY kernel.config .config
 RUN make olddefconfig
 
 RUN export KBUILD_BUILD_TIMESTAMP=$(cat .kernel-version) \
-    && make -j$(nproc) Image dtbs \
+    && make -j$(nproc) Image dtbs modules \
     && mkdir -p /out/headers \
     && make -j$(nproc) INSTALL_HDR_PATH=/out/headers headers_install \
+    && make -j$(nproc) INSTALL_MOD_PATH=/out/modules modules_install \
+    && rm -f /out/modules/lib/modules/*/build \
     && cp arch/arm64/boot/Image /out/Image \
     && cp .config /out/config \
     && cp arch/arm64/boot/dts/allwinner/sun50i-h616-mangopi-mcore.dtb /out/sun50i-h616-mangopi-mcore.dtb
