@@ -24,13 +24,22 @@ func (sess *Session) CredMatches(hash string) bool {
 	return hash != "" && subtle.ConstantTimeCompare(h[:], sess.cred[:]) == 1
 }
 
-// Sessions keeps sessions in memory. They do not survive a restart.
+// Sessions keeps sessions in memory, and in a file after Persist.
 type Sessions struct {
 	idle, max time.Duration
 	now       func() time.Time
 
-	mu sync.Mutex
-	m  map[[32]byte]*Session
+	mu    sync.Mutex
+	m     map[[32]byte]*Session
+	path  string
+	dirty bool
+}
+
+// changedLocked marks the store changed and saves it. Save errors leave
+// it dirty for the next Flush.
+func (s *Sessions) changedLocked() {
+	s.dirty = true
+	_ = s.saveLocked()
 }
 
 // NewSessions returns a store with the given idle and absolute lifetimes.
@@ -56,6 +65,7 @@ func (s *Sessions) Create(user, passwordHash string) (string, *Session) {
 	sess := &Session{User: user, CSRF: randToken(), Created: now, seen: now, cred: sha256.Sum256([]byte(passwordHash))}
 	s.mu.Lock()
 	s.m[key(tok)] = sess
+	s.changedLocked()
 	s.mu.Unlock()
 	return tok, sess
 }
@@ -79,16 +89,21 @@ func (s *Sessions) Get(token string) (*Session, bool) {
 	}
 	if s.expired(sess, now) {
 		delete(s.m, k)
+		s.changedLocked()
 		return nil, false
 	}
 	sess.seen = now
+	s.dirty = true
 	return sess, true
 }
 
 // Delete ends the session for token.
 func (s *Sessions) Delete(token string) {
 	s.mu.Lock()
-	delete(s.m, key(token))
+	if _, ok := s.m[key(token)]; ok {
+		delete(s.m, key(token))
+		s.changedLocked()
+	}
 	s.mu.Unlock()
 }
 
@@ -98,7 +113,11 @@ func (s *Sessions) DeleteUser(user string) {
 	for k, v := range s.m {
 		if v.User == user {
 			delete(s.m, k)
+			s.dirty = true
 		}
+	}
+	if s.dirty {
+		s.changedLocked()
 	}
 	s.mu.Unlock()
 }
@@ -110,7 +129,11 @@ func (s *Sessions) Sweep() {
 	for k, v := range s.m {
 		if s.expired(v, now) {
 			delete(s.m, k)
+			s.dirty = true
 		}
+	}
+	if s.dirty {
+		s.changedLocked()
 	}
 	s.mu.Unlock()
 }

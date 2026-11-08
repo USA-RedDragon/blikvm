@@ -79,6 +79,7 @@ Important keys:
 ```
 /var/lib/blikvmd/
   passwd          user:argon2id-hash lines, mode 0600
+  sessions.json   login sessions (token hashes only), mode 0600
   tls/cert.pem    self-signed certificate, created on first start
   tls/key.pem     its private key, mode 0600
   msd/            disk images (msd.dir)
@@ -131,7 +132,7 @@ WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, 
 - There is no default password. Until a password is set (on the setup page with the code from the front screen, or with `blikvmd passwd`), only the setup page works.
 - Passwords are stored as argon2id hashes (64 MiB, 3 passes, 4 lanes, RFC 9106). Only one hash runs at a time, so login attempts cannot exhaust the 1 GiB of RAM. Unknown users take the same time as known users.
 - Failed logins are limited per client IP: after `auth.login_attempts` failures within `auth.login_window`, the IP is locked out for `auth.login_lockout`, doubling for each lockout in a row, up to 30 minutes.
-- Sessions are random 256-bit tokens kept in memory (they do not survive a restart). The cookie `__Host-blikvmd` is Secure, HttpOnly, SameSite=Strict and Path=/. Sessions expire after `auth.session_idle` without use and after `auth.session_max` in total. Removing a user from the passwd file ends that user's sessions at their next request.
+- Sessions are random 256-bit tokens. They are kept in `<data_dir>/sessions.json` (mode 0600) so a restart or update does not log users out; the file holds only SHA-256 hashes of the tokens, never the tokens. The cookie `__Host-blikvmd` is Secure, HttpOnly, SameSite=Strict and Path=/. Sessions expire after `auth.session_idle` without use and after `auth.session_max` in total. Removing a user from the passwd file ends that user's sessions at their next request.
 - CSRF: every state-changing request must carry the per-session token in `X-CSRF-Token` (the WebSocket carries it in the URL), and requests with a cross-site `Origin` or `Sec-Fetch-Site` are refused. Login also refuses cross-origin requests.
 - Headers: a strict Content-Security-Policy (no inline script or style, no framing), `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on the API.
 - Image names are restricted to `[A-Za-z0-9][A-Za-z0-9._+-]*` (up to 200 characters), so uploads cannot leave the image directory. Uploads go to a temporary file and are renamed when complete.
@@ -145,5 +146,5 @@ WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, 
 - EDID control (UVC has none).
 - Keyboard layouts other than US for paste. Live typing does not depend on the layout.
 - Waking the host from USB suspend (remote wakeup).
-- Roles, two-factor login, or persistent sessions.
+- Roles or two-factor login.
 - Wi-Fi or network configuration.

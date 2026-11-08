@@ -366,8 +366,12 @@ func serve(args []string) error {
 	}
 
 	sessions := auth.NewSessions(c.Auth.SessionIdle.Duration, c.Auth.SessionMax.Duration)
+	if err := sessions.Persist(filepath.Join(c.DataDir, "sessions.json")); err != nil {
+		logger.Warn("could not load saved sessions; starting without them", "err", err)
+	}
+	defer sessions.Flush()
 	go func() {
-		t := time.NewTicker(10 * time.Minute)
+		t := time.NewTicker(time.Minute)
 		defer t.Stop()
 		for {
 			select {
@@ -375,6 +379,9 @@ func serve(args []string) error {
 				return
 			case <-t.C:
 				sessions.Sweep()
+				if err := sessions.Flush(); err != nil {
+					logger.Warn("could not save sessions", "err", err)
+				}
 			}
 		}
 	}()

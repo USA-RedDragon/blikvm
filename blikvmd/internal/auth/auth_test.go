@@ -226,3 +226,57 @@ func TestLimiterAttemptAtomic(t *testing.T) {
 		l2.Success("ip")
 	}
 }
+
+func TestSessionsPersist(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "sessions.json")
+	now := time.Unix(1000, 0)
+	a := NewSessions(time.Hour, 3*time.Hour)
+	a.now = func() time.Time { return now }
+	if err := a.Persist(p); err != nil {
+		t.Fatal(err)
+	}
+	tok, sess := a.Create("admin", "hash1")
+	old, _ := a.Create("admin", "hash1")
+	gone, _ := a.Create("ops", "hash2")
+	a.Delete(gone)
+	raw, _ := os.ReadFile(p)
+	if strings.Contains(string(raw), tok) || strings.Contains(string(raw), "hash1") {
+		t.Fatal("token or password hash stored in the clear")
+	}
+	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+	now = now.Add(50 * time.Minute)
+	a.Get(tok)
+	if err := a.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	now = now.Add(20 * time.Minute)
+	b := NewSessions(time.Hour, 3*time.Hour)
+	b.now = func() time.Time { return now }
+	if err := b.Persist(p); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := b.Get(tok)
+	if !ok || got.User != "admin" || got.CSRF != sess.CSRF || !got.CredMatches("hash1") || got.CredMatches("hash2") {
+		t.Fatalf("restored session %+v %v", got, ok)
+	}
+	if _, ok := b.Get(old); ok {
+		t.Fatal("idle-expired session restored")
+	}
+	if _, ok := b.Get(gone); ok {
+		t.Fatal("deleted session restored")
+	}
+	now = now.Add(3 * time.Hour)
+	c := NewSessions(time.Hour, 3*time.Hour)
+	c.now = func() time.Time { return now }
+	c.Persist(p)
+	if c.Len() != 0 {
+		t.Fatal("expired sessions loaded")
+	}
+	os.WriteFile(p, []byte("not json"), 0o600)
+	if err := NewSessions(time.Hour, time.Hour).Persist(p); err == nil {
+		t.Fatal("corrupt file accepted")
+	}
+}
