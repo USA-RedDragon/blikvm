@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 15:39:32 -0600
+Subject: [PATCH 13/22] dt-bindings: media: allwinner,sun4i-a10-video-engine:
+ Add H616 compatible
+
+Backport from v7.4-rc1: add the H616 compatible, the second IOMMU port and the second SRAM region.
+---
+ .../allwinner,sun4i-a10-video-engine.yaml     | 45 ++++++++++++++++++-
+ 1 file changed, 43 insertions(+), 2 deletions(-)
+
+diff --git a/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-video-engine.yaml b/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-video-engine.yaml
+index 01f2afa02..20c430795 100644
+--- a/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-video-engine.yaml
++++ b/Documentation/devicetree/bindings/media/allwinner,sun4i-a10-video-engine.yaml
+@@ -24,6 +24,7 @@ properties:
+       - allwinner,sun50i-a64-video-engine
+       - allwinner,sun50i-h5-video-engine
+       - allwinner,sun50i-h6-video-engine
++      - allwinner,sun50i-h616-video-engine
+ 
+   reg:
+     maxItems: 1
+@@ -48,14 +49,21 @@ properties:
+ 
+   allwinner,sram:
+     $ref: /schemas/types.yaml#/definitions/phandle-array
++    minItems: 1
+     items:
+       - items:
+           - description: phandle to SRAM
+           - description: register value for device
+-    description: Phandle to the device SRAM
++      - items:
++          - description: phandle to SRAM alias
++          - description: register value for device
++    description: Phandle to the device SRAM(s)
+ 
+   iommus:
+-    maxItems: 1
++    minItems: 1
++    items:
++      - description: VE port on IOMMU
++      - description: VE_R port on IOMMU
+ 
+   memory-region:
+     maxItems: 1
+@@ -82,6 +90,39 @@ required:
+   - resets
+   - allwinner,sram
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            enum:
++              - allwinner,sun50i-h6-video-engine
++              - allwinner,sun50i-h616-video-engine
++    then:
++      properties:
++        iommus:
++          minItems: 2
++    else:
++      properties:
++        iommus:
++          maxItems: 1
++
++  - if:
++      properties:
++        compatible:
++          contains:
++            enum:
++              - allwinner,sun50i-h6-video-engine
++              - allwinner,sun50i-h616-video-engine
++    then:
++      properties:
++        allwinner,sram:
++          minItems: 2
++    else:
++      properties:
++        allwinner,sram:
++          maxItems: 1
++
+ additionalProperties: false
+ 
+ examples:
+-- 
+2.56.0
+
