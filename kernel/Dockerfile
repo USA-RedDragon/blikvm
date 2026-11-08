@@ -78,8 +78,10 @@ ENV KBUILD_BUILD_HOST=linux
 
 COPY --from=linux-firmware-src /usr/src/linux-firmware/rtw88/rtw8723d_fw.bin extra-firmware/rtw88/rtw8723d_fw.bin
 COPY firmware/rtl_bt extra-firmware/rtl_bt
-COPY firmware/blikvm-v4-lcd.py /usr/src/blikvm-v4-lcd.py
-RUN python3 /usr/src/blikvm-v4-lcd.py extra-firmware/blikvm,v4-lcd.bin
+ADD --checksum=sha256:e3f98ddc0b15dae65c5661d6c8403a007f30e2f04bcb6170526da609e3fcfd05 \
+    https://raw.githubusercontent.com/notro/panel-mipi-dbi/1cbd40135a8c7f25d7b444a7fac77fd3c3ad471e/mipi-dbi-cmd /usr/src/mipi-dbi-cmd
+COPY firmware/blikvm,v4-lcd.txt /usr/src/blikvm,v4-lcd.txt
+RUN python3 /usr/src/mipi-dbi-cmd extra-firmware/blikvm,v4-lcd.bin /usr/src/blikvm,v4-lcd.txt
 COPY --from=wireless-regdb-src /usr/src/wireless-regdb/regulatory.db /usr/src/wireless-regdb/regulatory.db.p7s extra-firmware/
 COPY kernel.config .config
 RUN make olddefconfig
