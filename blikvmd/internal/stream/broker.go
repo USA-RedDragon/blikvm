@@ -270,7 +270,7 @@ func (b *Broker) run() {
 func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 	var prev []byte
 	same := 0
-	var lastSent, lastCap, nextPub time.Time
+	var lastSent, lastCap, nextPub, nextAll time.Time
 	var capPeriod time.Duration
 	var seq uint64
 	timeouts := 0
@@ -349,19 +349,37 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 		if at.IsZero() || at.After(now) {
 			at = now
 		}
+		// A dropped identical frame does not use up the viewers' slot, so
+		// that a change right after it is sent at once. SubscribeAll
+		// subscribers get those frames on their own slots, at most at the
+		// configured rate.
+		allSlot := b.interval == 0 || nextAll.IsZero() || !now.Before(nextAll.Add(-capPeriod/2))
+		advanceAll := func() {
+			if b.interval > 0 {
+				if nextAll.IsZero() || now.Sub(nextAll) > b.interval {
+					nextAll = now.Add(b.interval)
+				} else {
+					nextAll = nextAll.Add(b.interval)
+				}
+			}
+		}
 		if !send {
 			if !paced {
 				b.stats.Dropped++
-				f := &Frame{Data: data, Seq: seq, Time: at, Dequeued: now, Dup: true}
-				for s := range b.subs {
-					if s.all {
-						s.offer(f)
+				if allSlot {
+					advanceAll()
+					f := &Frame{Data: data, Seq: seq, Time: at, Dequeued: now, Dup: true}
+					for s := range b.subs {
+						if s.all {
+							s.offer(f)
+						}
 					}
 				}
 			}
 			b.mu.Unlock()
 			continue
 		}
+		advanceAll()
 		seq++
 		f := &Frame{Data: data, Seq: seq, Time: at, Dequeued: now, Dup: equal}
 		b.latest = f

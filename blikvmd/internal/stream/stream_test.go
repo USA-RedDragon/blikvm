@@ -390,3 +390,40 @@ func TestSubscribeAllIsPaced(t *testing.T) {
 		t.Fatalf("%d frames in 2 s at 25 fps pacing", n)
 	}
 }
+
+// sameCap delivers the same JPEG at a fixed period.
+type sameCap struct{ pacedCap }
+
+func (p *sameCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
+	if p.next.IsZero() {
+		p.next = time.Now()
+	}
+	p.next = p.next.Add(p.period)
+	time.Sleep(time.Until(p.next))
+	return append(dst, jpeg(7, 64)...), time.Now(), nil
+}
+
+// TestSubscribeAllDuplicatesArePaced: on a still picture captured at 50
+// fps with 25 fps pacing, SubscribeAll gets about 25 frames a second, not
+// every captured duplicate.
+func TestSubscribeAllDuplicatesArePaced(t *testing.T) {
+	b := NewBroker(func() (Capturer, error) { return &sameCap{pacedCap{period: 20 * time.Millisecond}}, nil }, 1000, time.Second, quiet)
+	b.SetMaxFPS(25)
+	s := b.SubscribeAll()
+	defer s.Close()
+	<-s.C()
+	n := 0
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case <-s.C():
+			n++
+			continue
+		case <-deadline:
+		}
+		break
+	}
+	if n < 40 || n > 55 {
+		t.Fatalf("%d frames in 2 s at 25 fps pacing", n)
+	}
+}
