@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"time"
 )
 
 func sample() Status {
@@ -144,5 +145,66 @@ func TestScreenSkipsUnchanged(t *testing.T) {
 	s.Draw()
 	if len(p.frames) != 2 {
 		t.Fatal("change not written")
+	}
+}
+
+func TestRenderSetupShowsCode(t *testing.T) {
+	v := SetupView{URL: "https://192.0.2.7/", Code: "K7RWD", Left: 90 * time.Second, Life: 3 * time.Minute}
+	a := RenderSetup(v, 240, 240)
+	v.Code = "K7RWE"
+	if string(RenderSetup(v, 240, 240).Pix) == string(a.Pix) {
+		t.Fatal("code not drawn")
+	}
+	v.Code = "K7RWD"
+	v.Left = 60 * time.Second
+	b := RenderSetup(v, 240, 240)
+	if string(b.Pix) == string(a.Pix) {
+		t.Fatal("timer bar not drawn")
+	}
+	count := func(img *image.RGBA) int {
+		n := 0
+		for x := 0; x < 240; x++ {
+			if img.RGBAAt(x, 195) == colAccent {
+				n++
+			}
+		}
+		return n
+	}
+	if ca, cb := count(a), count(b); ca != 90 || cb != 60 {
+		t.Fatalf("bar widths %d and %d, want 90 and 60", ca, cb)
+	}
+	if a.RGBAAt(2, 2) != colHeader {
+		t.Fatal("no header")
+	}
+}
+
+func TestRenderOtherViews(t *testing.T) {
+	for name, img := range map[string]*image.RGBA{
+		"info":      RenderInfo("192.0.2.7", "https://192.0.2.7/", 240, 240),
+		"hold":      RenderHold(0.4, 240, 240),
+		"countdown": RenderCountdown(3, 240, 240),
+		"rebooting": RenderRebooting(true, 240, 240),
+	} {
+		if img.Bounds().Dx() != 240 || img.Bounds().Dy() != 240 {
+			t.Errorf("%s: size %v", name, img.Bounds())
+		}
+	}
+	if string(RenderHold(0.4, 240, 240).Pix) == string(RenderHold(0.6, 240, 240).Pix) {
+		t.Fatal("hold progress not drawn")
+	}
+	if string(RenderCountdown(3, 240, 240).Pix) == string(RenderCountdown(2, 240, 240).Pix) {
+		t.Fatal("countdown number not drawn")
+	}
+	white := 0
+	img := RenderInfo("192.0.2.7", "https://192.0.2.7/", 240, 240)
+	for y := 0; y < 180; y++ {
+		for x := 0; x < 240; x++ {
+			if img.RGBAAt(x, y) == colWhite {
+				white++
+			}
+		}
+	}
+	if white < 5000 {
+		t.Fatalf("QR code missing (%d white pixels)", white)
 	}
 }

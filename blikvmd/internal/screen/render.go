@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gobold"
+	"golang.org/x/image/font/gofont/gomonobold"
 	"golang.org/x/image/font/gofont/goregular"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
@@ -46,6 +47,8 @@ var (
 	faceOnce           sync.Once
 	titleFace, rowFace font.Face
 	labelFace          font.Face
+	codeFace, hugeFace font.Face
+	bigFace, midFace   font.Face
 )
 
 func loadFaces() {
@@ -64,9 +67,17 @@ func loadFaces() {
 		}
 		return face
 	}
+	mono, err := opentype.Parse(gomonobold.TTF)
+	if err != nil {
+		panic(err)
+	}
 	titleFace = mk(bold, 21)
 	rowFace = mk(bold, 17)
 	labelFace = mk(reg, 15)
+	codeFace = mk(mono, 48)
+	hugeFace = mk(bold, 80)
+	bigFace = mk(bold, 28)
+	midFace = mk(bold, 20)
 }
 
 func text(dst draw.Image, face font.Face, c color.Color, x, y int, s string) int {
