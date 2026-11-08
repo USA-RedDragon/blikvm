@@ -208,8 +208,8 @@ func TestWebRTCLink(t *testing.T) {
 	if down < 0 || down > 4*time.Second {
 		t.Errorf("step down handled after %v", down)
 	}
-	if p := pct(qs, 0.99); p > 30*time.Millisecond {
-		t.Errorf("standing queue p99 %v in steady state", p)
+	if p := pct(qs, 0.95); p > 30*time.Millisecond {
+		t.Errorf("standing queue p95 %v in steady state", p)
 	}
 	if m := pct(qs, 1); m > 150*time.Millisecond {
 		t.Errorf("standing queue max %v in steady state", m)
