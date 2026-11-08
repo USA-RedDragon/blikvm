@@ -57,6 +57,9 @@ mksquashfs "$ROOT" "$OUT/update/root.sqfs" -noappend -quiet -no-progress \
 cp "$OUT/Image" "$OUT/update/Image"
 cp "$OUT/sun50i-h616-mangopi-mcore.dtb" "$OUT/update/board.dtb"
 (cd "$OUT/update" && sha256sum root.sqfs Image board.dtb >SHA256SUMS)
+rm -f "$OUT/update.tar"
+tar -C "$OUT/update" --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" \
+	-cf "$OUT/update.tar" root.sqfs Image board.dtb SHA256SUMS
 
 SQFS_SIZE=$(stat -c %s "$OUT/update/root.sqfs")
 [ "$SQFS_SIZE" -le $((SLOT_MIB * 1024 * 1024)) ] || { echo "root.sqfs does not fit a ${SLOT_MIB} MiB slot" >&2; exit 1; }
@@ -106,10 +109,10 @@ printf '%s\n' "$DATA_MAGIC" | dd of="$IMG" bs=1M seek="$P4" conv=notrunc status=
 
 zstd -q -T"$JOBS" -10 "$IMG" -o "$IMG.zst"
 
-chown -R "$HOST_UID:$HOST_GID" "$OUT/update" "$OUT/boot.scr" \
+chown -R "$HOST_UID:$HOST_GID" "$OUT/update" "$OUT/update.tar" "$OUT/boot.scr" \
 	"$OUT/boot.cmd" "$IMG" "$IMG.zst"
 rm -rf "$WORK"
 
 echo "disk id:   0x$DISK_ID"
 echo "root.sqfs: $SQFS_SIZE bytes"
-ls -l "$IMG" "$IMG.zst" "$OUT/update"
+ls -l "$IMG" "$IMG.zst" "$OUT/update.tar" "$OUT/update"
