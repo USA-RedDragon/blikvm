@@ -94,7 +94,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		if _, ok := s.d.Sessions.Get(cookieValue(r)); !ok {
+		if cur, ok := s.d.Sessions.Get(cookieValue(r)); !ok || cur != sess || !s.credValid(sess) {
 			c.Close(websocket.StatusPolicyViolation, "session expired")
 			return
 		}

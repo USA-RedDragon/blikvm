@@ -58,7 +58,7 @@ func Verify(hash, password string) (bool, error) {
 	}
 	var m, t uint32
 	var th uint8
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &m, &t, &th); err != nil || m == 0 || t == 0 || th == 0 || m > 1<<20 {
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &m, &t, &th); err != nil || m == 0 || t == 0 || th == 0 || m > 256*1024 {
 		return false, ErrBadHash
 	}
 	salt, err := b64.DecodeString(parts[4])

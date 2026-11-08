@@ -44,11 +44,29 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 	return true, 0
 }
 
+// Attempt atomically checks key and, if allowed, counts the attempt as a
+// failure up front, so parallel requests cannot pass the check together.
+// Call Success when the attempt succeeds.
+func (l *Limiter) Attempt(key string) (bool, time.Duration) {
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e := l.m[key]; e != nil && now.Before(e.until) {
+		return false, e.until.Sub(now)
+	}
+	l.fail(key, now)
+	return true, 0
+}
+
 // Fail records a failed attempt.
 func (l *Limiter) Fail(key string) {
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.fail(key, now)
+}
+
+func (l *Limiter) fail(key string, now time.Time) {
 	e := l.m[key]
 	if e == nil {
 		e = &limitEntry{}

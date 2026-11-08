@@ -177,13 +177,20 @@ func (s *Server) authed(next http.Handler) http.Handler {
 			writeErr(w, http.StatusUnauthorized, "login required")
 			return
 		}
-		if users, err := auth.ReadUsers(s.d.PasswdFile); err != nil || users[sess.User] == "" {
+		if !s.credValid(sess) {
 			s.d.Sessions.Delete(c.Value)
 			writeErr(w, http.StatusUnauthorized, "login required")
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, sess)))
 	})
+}
+
+// credValid reports whether the user still exists with the password the
+// session logged in with, so a password change ends old sessions.
+func (s *Server) credValid(sess *auth.Session) bool {
+	users, err := auth.ReadUsers(s.d.PasswdFile)
+	return err == nil && sess.CredMatches(users[sess.User])
 }
 
 // sameOrigin rejects requests that a browser marks as cross-site.
@@ -217,17 +224,18 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r)
-	if ok, wait := s.d.Limiter.Allow(ip); !ok {
-		w.Header().Set("Retry-After", itoa(int(wait.Seconds())+1))
-		writeErr(w, http.StatusTooManyRequests, "too many failed logins; try again later")
-		return
-	}
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
 	var req struct {
 		User     string `json:"user"`
 		Password string `json:"password"`
 	}
-	if err := readJSON(r, &req); err != nil || len(req.Password) > 1024 {
+	if err := readJSON(r, &req); err != nil || len(req.Password) > 1024 || !auth.ValidUser(req.User) {
 		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if ok, wait := s.d.Limiter.Attempt(ip); !ok {
+		w.Header().Set("Retry-After", itoa(int(wait.Seconds())+1))
+		writeErr(w, http.StatusTooManyRequests, "too many failed logins; try again later")
 		return
 	}
 	users, err := auth.ReadUsers(s.d.PasswdFile)
@@ -239,21 +247,25 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !known {
 		hash = s.dummy
 	}
+	busy := time.NewTimer(5 * time.Second)
+	defer busy.Stop()
 	select {
 	case s.hashSem <- struct{}{}:
+	case <-busy.C:
+		writeErr(w, http.StatusTooManyRequests, "busy; try again")
+		return
 	case <-r.Context().Done():
 		return
 	}
 	ok, _ := auth.Verify(hash, req.Password)
 	<-s.hashSem
 	if !ok || !known {
-		s.d.Limiter.Fail(ip)
 		s.d.Log.Warn("login failed", "ip", ip, "user", req.User)
 		writeErr(w, http.StatusUnauthorized, "wrong user name or password")
 		return
 	}
 	s.d.Limiter.Success(ip)
-	tok, sess := s.d.Sessions.Create(req.User)
+	tok, sess := s.d.Sessions.Create(req.User, hash)
 	http.SetCookie(w, &http.Cookie{
 		Name: CookieName, Value: tok, Path: "/", MaxAge: int(s.d.SessionMax.Seconds()),
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,

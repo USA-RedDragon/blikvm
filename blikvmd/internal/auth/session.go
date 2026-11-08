@@ -15,6 +15,13 @@ type Session struct {
 	CSRF    string
 	Created time.Time
 	seen    time.Time
+	cred    [32]byte
+}
+
+// CredMatches reports whether hash is the password hash the session was created with.
+func (sess *Session) CredMatches(hash string) bool {
+	h := sha256.Sum256([]byte(hash))
+	return hash != "" && subtle.ConstantTimeCompare(h[:], sess.cred[:]) == 1
 }
 
 // Sessions keeps sessions in memory. They do not survive a restart.
@@ -41,11 +48,12 @@ func randToken() string {
 
 func key(token string) [32]byte { return sha256.Sum256([]byte(token)) }
 
-// Create starts a session and returns its secret token.
-func (s *Sessions) Create(user string) (string, *Session) {
+// Create starts a session bound to the user's current password hash and
+// returns its secret token.
+func (s *Sessions) Create(user, passwordHash string) (string, *Session) {
 	tok := randToken()
 	now := s.now()
-	sess := &Session{User: user, CSRF: randToken(), Created: now, seen: now}
+	sess := &Session{User: user, CSRF: randToken(), Created: now, seen: now, cred: sha256.Sum256([]byte(passwordHash))}
 	s.mu.Lock()
 	s.m[key(tok)] = sess
 	s.mu.Unlock()

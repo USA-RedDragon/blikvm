@@ -86,7 +86,7 @@ func TestSessions(t *testing.T) {
 	now := time.Unix(1000, 0)
 	s := NewSessions(time.Hour, 3*time.Hour)
 	s.now = func() time.Time { return now }
-	tok, sess := s.Create("admin")
+	tok, sess := s.Create("admin", "h")
 	if len(tok) < 40 || sess.CSRF == "" || sess.CSRF == tok {
 		t.Fatal("weak tokens")
 	}
@@ -111,7 +111,7 @@ func TestSessions(t *testing.T) {
 	if _, ok := s.Get(tok); ok {
 		t.Fatal("idle session not expired")
 	}
-	tok, _ = s.Create("admin")
+	tok, _ = s.Create("admin", "h")
 	for i := 0; i < 4; i++ {
 		now = now.Add(50 * time.Minute)
 		s.Get(tok)
@@ -119,17 +119,17 @@ func TestSessions(t *testing.T) {
 	if _, ok := s.Get(tok); ok {
 		t.Fatal("absolute lifetime not enforced")
 	}
-	tok, _ = s.Create("admin")
+	tok, _ = s.Create("admin", "h")
 	s.Delete(tok)
 	if _, ok := s.Get(tok); ok {
 		t.Fatal("deleted session alive")
 	}
-	tok, _ = s.Create("ops")
+	tok, _ = s.Create("ops", "h")
 	s.DeleteUser("ops")
 	if _, ok := s.Get(tok); ok {
 		t.Fatal("DeleteUser left session")
 	}
-	s.Create("a")
+	s.Create("a", "h")
 	now = now.Add(2 * time.Hour)
 	s.Sweep()
 	if s.Len() != 0 {
@@ -139,8 +139,11 @@ func TestSessions(t *testing.T) {
 
 func TestCSRF(t *testing.T) {
 	s := NewSessions(time.Hour, time.Hour)
-	_, a := s.Create("x")
-	_, b := s.Create("x")
+	_, a := s.Create("x", "h")
+	_, b := s.Create("x", "h")
+	if !a.CredMatches("h") || a.CredMatches("other") || a.CredMatches("") {
+		t.Fatal("cred binding")
+	}
 	if !a.CheckCSRF(a.CSRF) {
 		t.Fatal("own token rejected")
 	}
@@ -201,5 +204,25 @@ func TestLimiterCap(t *testing.T) {
 			t.Fatalf("lockout %v above cap", wait)
 		}
 		now = now.Add(wait)
+	}
+}
+
+func TestLimiterAttemptAtomic(t *testing.T) {
+	l := NewLimiter(3, time.Minute, time.Minute)
+	ok := 0
+	for i := 0; i < 10; i++ {
+		if a, _ := l.Attempt("ip"); a {
+			ok++
+		}
+	}
+	if ok != 3 {
+		t.Fatalf("%d attempts allowed, want 3", ok)
+	}
+	l2 := NewLimiter(3, time.Minute, time.Minute)
+	for i := 0; i < 10; i++ {
+		if a, _ := l2.Attempt("ip"); !a {
+			t.Fatal("successful logins locked out")
+		}
+		l2.Success("ip")
 	}
 }
