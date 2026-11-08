@@ -555,8 +555,8 @@ func serve(args []string) error {
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow.Duration, c.Auth.LoginLockout.Duration),
 		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { vinfoMu.Lock(); defer vinfoMu.Unlock(); return vinfo },
 		HID: ctrl, USBState: usbState, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
-		H264: hub, H264Presets: kbpsToBps(c.Video.H264.Presets), H264Preset: c.Video.H264.Preset,
-		H264Profile: c.Video.H264.Profile, RTC: rtcSrv,
+		H264: hub, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
+		H264Profile: c.Video.H264.Profile, H264StartBitrate: c.Video.H264.StartRate * 1000, RTC: rtcSrv,
 	})
 	defer srv.Close()
 	srvRef.Store(srv)
@@ -604,10 +604,11 @@ func serve(args []string) error {
 	return err
 }
 
-func kbpsToBps(m map[string]int) map[string]int {
-	out := make(map[string]int, len(m))
-	for k, v := range m {
-		out[k] = v * 1000
+// presetRates returns each preset's ceiling in bit/s.
+func presetRates(h config.H264) map[string]int {
+	out := make(map[string]int, len(h.Presets))
+	for k := range h.Presets {
+		out[k] = h.PresetRate(k) * 1000
 	}
 	return out
 }
@@ -629,7 +630,7 @@ func setupH264(c config.Config, broker *stream.Broker, logger *slog.Logger) (*h2
 		open = func() (ve.Engine, error) { return ve.NewSoft(), nil }
 	}
 	hub := h264enc.NewHub(h264enc.BrokerSource(broker), open, h264enc.Options{
-		Entropy: entropy, FPS: c.Video.FPS, DefaultBitrate: hc.Presets[hc.Preset] * 1000,
+		Entropy: entropy, FPS: c.Video.FPS, DefaultBitrate: hc.PresetRate(hc.Preset) * 1000,
 		MinBitrate: hc.MinBitrate * 1000, MaxBitrate: hc.MaxBitrate * 1000, QPMin: hc.QPMin, QPMax: hc.QPMax,
 		Buffer: hc.Buffer.Duration, IDRInterval: hc.IDRInterval.Duration, IdleStop: c.Video.IdleStop.Duration,
 		MaxViewers: hc.MaxViewers,

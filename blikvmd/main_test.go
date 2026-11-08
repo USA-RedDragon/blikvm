@@ -89,10 +89,10 @@ func TestSetupH264(t *testing.T) {
 	}
 	defer r.Close()
 	o := h.Options()
-	if o.DefaultBitrate != 8_000_000 || o.MaxBitrate != 20_000_000 || o.Entropy != h264.CAVLC {
+	if o.DefaultBitrate != 8_000_000 || o.MaxBitrate != 50_000_000 || o.Entropy != h264.CAVLC {
 		t.Fatalf("options %+v", o)
 	}
-	if got := kbpsToBps(c.Video.H264.Presets)["high"]; got != 20_000_000 {
+	if got := presetRates(c.Video.H264); got["high"] != 20_000_000 || got["max"] != 50_000_000 {
 		t.Fatal(got)
 	}
 	c.Video.WebRTC.Enabled = false

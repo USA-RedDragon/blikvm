@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/bwe"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
 	"github.com/coder/websocket"
@@ -17,10 +18,12 @@ import (
 
 // H.264 video WebSocket protocol, GET /api/video/ws?csrf=<token>.
 //
-// Text messages are JSON objects with a type "t". Binary messages from the
-// server are frames: a VideoHeaderLen-byte header, then the access unit
-// as an Annex B byte stream (IDR frames start with SPS and PPS). Header
-// fields, big endian:
+// Text messages are JSON objects with a type "t". Each frame from the
+// server is two binary messages: a VideoHeaderLen-byte header, then the
+// access unit as an Annex B byte stream (IDR frames start with SPS and
+// PPS). The split lets the browser report when the first and the last
+// bytes of a frame arrived, which gives the queue ahead of the frame and
+// the link rate. Header fields, big endian:
 //
 //	0  uint8  version, VideoFrameVersion
 //	1  uint8  flags: VideoFlagKey (IDR), VideoFlagSkip (repeats the picture)
@@ -30,7 +33,7 @@ import (
 //	8  int64  capture time, Unix microseconds (server clock)
 //	16 int64  send time, Unix microseconds (server clock)
 const (
-	VideoFrameVersion = 1
+	VideoFrameVersion = 2
 	VideoHeaderLen    = 24
 	VideoFlagKey      = 1 << 0
 	VideoFlagSkip     = 1 << 1
@@ -53,6 +56,7 @@ func AppendVideoHeader(b []byte, au *h264enc.AccessUnit, sent time.Time) []byte 
 
 type videoIn struct {
 	T         string                   `json:"t"`
+	F         [][3]int64               `json:"f"`
 	Preset    string                   `json:"preset"`
 	SDP       string                   `json:"sdp"`
 	Candidate *webrtc.ICECandidateInit `json:"candidate"`
@@ -71,12 +75,23 @@ type videoConn struct {
 	c      *websocket.Conn
 	ctx    context.Context
 	cancel context.CancelFunc
+	key    string
 
 	mu      sync.Mutex
 	viewer  *h264enc.Viewer
 	rtc     *rtc.Session
-	bitrate int
+	ceiling int
 	preset  string
+
+	est      *bwe.Controller
+	flog     bwe.FrameLog
+	sent     int
+	lastUp   time.Time
+	lastFB   time.Time
+	backlog  bool
+	queue    time.Duration
+	linkRate float64
+	sentRate float64
 }
 
 func (v *videoConn) send(msg any) error {
@@ -91,12 +106,51 @@ func (v *videoConn) send(msg any) error {
 
 func (v *videoConn) fail(msg string) { _ = v.send(map[string]string{"t": "error", "error": msg}) }
 
+// presetBitrate returns the preset name and its ceiling in bit/s.
 func (s *Server) presetBitrate(name string) (string, int, bool) {
 	if name == "" {
 		name = s.d.H264Preset
 	}
 	b, ok := s.d.H264Presets[name]
 	return name, b, ok
+}
+
+type linkMemory struct {
+	bps int
+	at  time.Time
+}
+
+// linkMemoryTTL is how long a viewer's last estimate is the start of its
+// next session.
+const linkMemoryTTL = 10 * time.Minute
+
+// startRate is where a new session's estimate starts: the client's last
+// estimate if recent, else the configured start rate, at most the ceiling.
+func (s *Server) startRate(key string, ceiling int) int {
+	start := s.d.H264StartBitrate
+	if start <= 0 {
+		start = ceiling
+	}
+	s.linkMu.Lock()
+	if m, ok := s.linkMem[key]; ok && time.Since(m.at) < linkMemoryTTL {
+		start = m.bps
+	}
+	s.linkMu.Unlock()
+	return min(start, ceiling)
+}
+
+func (s *Server) rememberRate(key string, bps int) {
+	s.linkMu.Lock()
+	defer s.linkMu.Unlock()
+	if s.linkMem == nil {
+		s.linkMem = map[string]linkMemory{}
+	}
+	for k, m := range s.linkMem {
+		if time.Since(m.at) > linkMemoryTTL {
+			delete(s.linkMem, k)
+		}
+	}
+	s.linkMem[key] = linkMemory{bps: bps, at: time.Now()}
 }
 
 func (s *Server) handleVideoWS(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +172,7 @@ func (s *Server) handleVideoWS(w http.ResponseWriter, r *http.Request) {
 	c.SetReadLimit(64 << 10)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	v := &videoConn{s: s, c: c, ctx: ctx, cancel: cancel}
+	v := &videoConn{s: s, c: c, ctx: ctx, cancel: cancel, key: clientIP(r) + "|" + sess.User}
 	defer v.stop()
 	s.d.Log.Info("video websocket connected", "ip", clientIP(r), "user", sess.User)
 	defer s.d.Log.Info("video websocket closed", "ip", clientIP(r))
@@ -222,12 +276,18 @@ func (v *videoConn) handle(m videoIn) bool {
 			v.fail(err.Error())
 			return true
 		}
-		v.viewer, v.bitrate, v.preset = vw, b, name
+		opt := v.s.d.H264.Options()
+		v.est = bwe.New(bwe.WebSocketConfig(v.s.startRate(v.key, b), opt.MinBitrate, b))
+		vw.SetLimit(v.est.Estimate())
+		v.viewer, v.ceiling, v.preset = vw, b, name
+		v.lastUp = time.Now()
 		v.mu.Unlock()
 		go v.pump(vw)
 		return v.send(map[string]any{"t": "started", "transport": "webcodecs", "preset": name}) == nil
 	case "offer":
 		return v.offer(m)
+	case "fb":
+		v.feedback(m.F)
 	case "candidate":
 		v.mu.Lock()
 		sess := v.rtc
@@ -244,9 +304,11 @@ func (v *videoConn) handle(m videoIn) bool {
 			return true
 		}
 		v.mu.Lock()
-		v.bitrate, v.preset = b, name
+		v.ceiling, v.preset = b, name
 		if v.viewer != nil {
 			v.viewer.SetBitrate(b)
+			v.est.SetMax(b)
+			v.viewer.SetLimit(v.est.Estimate())
 		}
 		if v.rtc != nil {
 			v.rtc.SetBitrate(b)
@@ -283,19 +345,22 @@ func (v *videoConn) offer(m videoIn) bool {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(v.ctx, 10*time.Second)
-	sess, answer, err := v.s.d.RTC.Answer(ctx, m.SDP, v.s.d.H264, b)
+	sess, answer, err := v.s.d.RTC.Answer(ctx, m.SDP, v.s.d.H264, rtc.Rates{Ceiling: b, Start: v.s.startRate(v.key, b), Preset: name})
 	cancel()
 	if err != nil {
 		v.mu.Unlock()
 		v.fail("webrtc: " + err.Error())
 		return true
 	}
-	v.rtc, v.bitrate, v.preset = sess, b, name
+	v.rtc, v.ceiling, v.preset = sess, b, name
 	v.mu.Unlock()
 	go func() {
 		select {
 		case <-v.ctx.Done():
 		case <-sess.Done():
+			if e := sess.Estimate(); e > 0 {
+				v.s.rememberRate(v.key, e)
+			}
 			msg := map[string]string{"t": "closed"}
 			if err := sess.Err(); err != nil {
 				msg["error"] = err.Error()
@@ -306,18 +371,37 @@ func (v *videoConn) offer(m videoIn) bool {
 	return v.send(map[string]any{"t": "answer", "sdp": answer, "preset": name}) == nil
 }
 
-// pump sends access units to a WebCodecs viewer. A write that takes more
-// than 5 seconds ends the connection. While the viewer's queue overflows,
-// its bit rate is capped near the rate the socket delivered.
+// pump sends access units to a WebCodecs viewer: the header and the data
+// as two messages. A write that takes more than 5 seconds ends the
+// connection. The link estimate is updated from browser feedback (see
+// feedback); without feedback for a second, it is updated every 250 ms
+// from the sender's backlog alone.
 func (v *videoConn) pump(vw *h264enc.Viewer) {
 	defer v.cancel()
+	defer func() {
+		v.mu.Lock()
+		e := v.est.Estimate()
+		v.mu.Unlock()
+		v.s.rememberRate(v.key, e)
+	}()
 	var cfgID uint32
-	var buf []byte
-	est := deliveryEstimate{start: time.Now()}
+	var hdr []byte
+	var drops uint64
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		select {
 		case <-v.ctx.Done():
 			return
+		case <-tick.C:
+			v.mu.Lock()
+			if d := vw.Drops(); d != drops {
+				drops, v.backlog = d, true
+			}
+			if time.Since(v.lastFB) > time.Second {
+				v.updateLocked(bwe.Feedback{Now: time.Now()})
+			}
+			v.mu.Unlock()
 		case au := <-vw.C():
 			if au.Config != nil && au.Config.ID != cfgID {
 				cfgID = au.Config.ID
@@ -325,56 +409,73 @@ func (v *videoConn) pump(vw *h264enc.Viewer) {
 					return
 				}
 			}
-			buf = AppendVideoHeader(buf[:0], au, time.Now())
-			buf = append(buf, au.Data...)
+			now := time.Now()
+			hdr = AppendVideoHeader(hdr[:0], au, now)
+			v.mu.Lock()
+			v.flog.Sent(uint32(au.Seq), now, len(au.Data), au.Key)
+			v.mu.Unlock()
 			ctx, cancel := context.WithTimeout(v.ctx, 5*time.Second)
-			err := v.c.Write(ctx, websocket.MessageBinary, buf)
+			err := v.c.Write(ctx, websocket.MessageBinary, hdr)
+			if err == nil {
+				err = v.c.Write(ctx, websocket.MessageBinary, au.Data)
+			}
 			cancel()
 			if err != nil {
 				return
 			}
-			est.add(len(buf))
+			blocked := time.Since(now) > 100*time.Millisecond
 			v.mu.Lock()
-			want := v.bitrate
-			v.mu.Unlock()
-			if limit, ok := est.update(time.Now(), vw.Drops(), want, v.s.d.H264.Options().MinBitrate); ok {
-				vw.SetLimit(limit)
+			v.sent += len(hdr) + len(au.Data)
+			if blocked || len(vw.C()) >= 3 {
+				v.backlog = true
 			}
+			v.mu.Unlock()
 		}
 	}
 }
 
-// deliveryEstimate caps the bit rate of a WebSocket viewer that falls
-// behind: when its queue overflowed in the last second the cap becomes 80%
-// of the rate the socket took in that second, and otherwise the cap grows
-// by 20% per second until it no longer limits.
-type deliveryEstimate struct {
-	start time.Time
-	bytes int
-	drops uint64
-	limit int
+// feedback applies a browser report: for each frame its sequence number
+// and the receiver-clock microseconds at which the header and the data
+// messages arrived.
+func (v *videoConn) feedback(f [][3]int64) {
+	arr := make([]bwe.Arrival, 0, len(f))
+	for _, x := range f {
+		arr = append(arr, bwe.Arrival{Seq: uint32(x[0]), Header: x[1], Frame: x[2]})
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.est == nil {
+		return
+	}
+	now := time.Now()
+	q, ok, rate := v.flog.Report(now, arr)
+	v.lastFB = now
+	if ok {
+		v.queue = q
+	}
+	if rate > 0 {
+		v.linkRate = rate
+	}
+	v.updateLocked(bwe.Feedback{Now: now, QueueDelay: q, HasDelay: ok, Detector: true, Received: rate})
 }
 
-func (d *deliveryEstimate) add(n int) { d.bytes += n }
-
-func (d *deliveryEstimate) update(now time.Time, drops uint64, want, floor int) (int, bool) {
-	span := now.Sub(d.start)
-	if span < time.Second {
-		return 0, false
+// updateLocked completes f with the sent rate and backlog since the last
+// update, runs the estimator and passes the result on. v.mu is held.
+func (v *videoConn) updateLocked(f bwe.Feedback) {
+	if v.est == nil || v.viewer == nil {
+		return
 	}
-	rate := int(float64(d.bytes*8) / span.Seconds())
-	switch {
-	case drops > d.drops:
-		d.limit = max(floor, rate*4/5)
-		if d.limit >= want {
-			d.limit = 0
-		}
-	case d.limit > 0:
-		d.limit = d.limit * 6 / 5
-		if d.limit >= want {
-			d.limit = 0
-		}
+	if dt := f.Now.Sub(v.lastUp).Seconds(); dt > 0 {
+		v.sentRate = float64(v.sent*8) / dt
 	}
-	d.drops, d.bytes, d.start = drops, 0, now
-	return d.limit, true
+	f.Sent = v.sentRate
+	f.Backlog = v.backlog
+	v.sent, v.backlog, v.lastUp = 0, false, f.Now
+	e := v.est.Update(f)
+	v.viewer.SetLimit(e)
+	v.viewer.Report(h264enc.LinkStats{
+		Transport: "webcodecs", Preset: v.preset, Ceiling: v.ceiling, Estimate: e, Reason: v.est.Reason(),
+		QueueMs: float64(v.queue.Microseconds()) / 1000, LinkRate: int(v.linkRate), SentRate: int(v.sentRate),
+		Feedback: !v.lastFB.IsZero() && f.Now.Sub(v.lastFB) < time.Second,
+	})
 }

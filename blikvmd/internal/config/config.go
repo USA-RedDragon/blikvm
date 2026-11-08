@@ -106,6 +106,7 @@ type H264 struct {
 	Profile     string         `toml:"profile"`
 	Preset      string         `toml:"preset"`
 	Presets     map[string]int `toml:"presets"`
+	StartRate   int            `toml:"start_bitrate"`
 	MinBitrate  int            `toml:"min_bitrate"`
 	MaxBitrate  int            `toml:"max_bitrate"`
 	Buffer      Duration       `toml:"buffer"`
@@ -204,9 +205,10 @@ func Default() Config {
 				Engine:     EngineVE,
 				Profile:    ProfileMain,
 				Preset:     "default",
-				Presets:    map[string]int{"default": 8000, "high": 20000},
+				Presets:    map[string]int{"default": 8000, "high": 20000, "max": 0},
+				StartRate:  20000,
 				MinBitrate: 500,
-				MaxBitrate: 20000,
+				MaxBitrate: 50000,
 				Buffer:     Duration{500 * time.Millisecond},
 				QPMin:      0,
 				QPMax:      51,
@@ -371,12 +373,15 @@ func (h *H264) check() error {
 		if !validPreset(name) {
 			return fmt.Errorf("video.h264.presets: bad name %q (use a-z, 0-9, - and _)", name)
 		}
-		if kbps < h.MinBitrate || kbps > h.MaxBitrate {
-			return fmt.Errorf("video.h264.presets.%s must be between min_bitrate and max_bitrate", name)
+		if kbps != 0 && (kbps < h.MinBitrate || kbps > h.MaxBitrate) {
+			return fmt.Errorf("video.h264.presets.%s must be 0 or between min_bitrate and max_bitrate", name)
 		}
 	}
 	if _, ok := h.Presets[h.Preset]; !ok {
 		return fmt.Errorf("video.h264.preset %q is not in video.h264.presets", h.Preset)
+	}
+	if h.StartRate < h.MinBitrate || h.StartRate > h.MaxBitrate {
+		return errors.New("video.h264.start_bitrate must be between min_bitrate and max_bitrate")
 	}
 	if h.QPMin < 0 || h.QPMax < 1 || h.QPMax > 51 || h.QPMin > h.QPMax {
 		return errors.New("video.h264 needs 0 <= qp_min <= qp_max <= 51 and qp_max >= 1")
@@ -391,4 +396,13 @@ func (h *H264) check() error {
 		return errors.New("video.h264.max_viewers must not be negative")
 	}
 	return nil
+}
+
+// PresetRate returns a preset's ceiling in kbit/s: its value, or
+// max_bitrate for 0.
+func (h *H264) PresetRate(name string) int {
+	if v := h.Presets[name]; v > 0 {
+		return v
+	}
+	return h.MaxBitrate
 }

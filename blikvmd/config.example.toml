@@ -61,10 +61,13 @@ device = ""
 profile = "main"
 # The preset of a viewer that does not ask for one.
 preset = "default"
-# Bit rate bounds in kbit/s. Presets, viewer requests and congestion
-# estimates are kept within them.
+# Where the link estimate of a new viewer starts, in kbit/s, unless its
+# preset is lower or the viewer's last good estimate is known.
+start_bitrate = 20000
+# Bit rate bounds in kbit/s. Presets, viewer requests and link estimates
+# are kept within them. max_bitrate is also the ceiling of a preset of 0.
 min_bitrate = 500
-max_bitrate = 20000
+max_bitrate = 50000
 # Burst allowance: a frame may exceed its share of the bit rate by up to
 # this much of the target rate. Larger values give better pictures after a
 # change and more delay on a link that is just fast enough.
@@ -80,10 +83,14 @@ idr_interval = "0s"
 max_viewers = 4
 
 [video.h264.presets]
-# Bit rate presets in kbit/s. Keys in this table are added to the defaults.
-# With several viewers the encoder uses the lowest requested rate.
+# Bit rate presets in kbit/s. A preset is the ceiling for the viewer's link
+# estimate: the estimate rises while the link carries more without delay
+# and falls when queuing delay or loss appears. 0 means max_bitrate. Keys
+# in this table are added to the defaults. With several viewers the
+# encoder uses the lowest rate.
 default = 8000
 high = 20000
+max = 0
 
 [video.webrtc]
 enabled = true

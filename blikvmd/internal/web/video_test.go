@@ -217,9 +217,10 @@ func TestVideoWSWebCodecs(t *testing.T) {
 			v.send(s, i%6)
 		}
 		_, f := next(t, ctx, c)
-		if len(f) < VideoHeaderLen || f[0] != VideoFrameVersion {
+		if len(f) != VideoHeaderLen || f[0] != VideoFrameVersion {
 			t.Fatalf("frame header % x", f[:min(len(f), 24)])
 		}
+		_, data := next(t, ctx, c)
 		key := f[1]&VideoFlagKey != 0
 		if key != (i == 0 || i == 5) {
 			t.Fatalf("frame %d key %v", i, key)
@@ -236,7 +237,7 @@ func TestVideoWSWebCodecs(t *testing.T) {
 		if sent := int64(binary.BigEndian.Uint64(f[16:])); sent < capUs {
 			t.Fatal("send time before capture time")
 		}
-		stream = append(stream, f[VideoHeaderLen:]...)
+		stream = append(stream, data...)
 	}
 	got := h264test.Decode(t, stream, 64, 48)
 	if len(got) != 8 {
@@ -340,27 +341,5 @@ func TestVideoWSWebRTC(t *testing.T) {
 	sendJSON(t, ctx, c, map[string]any{"t": "offer", "sdp": "x"})
 	if m, _ := next(t, ctx, c); m["t"] != "error" {
 		t.Fatalf("second offer: %v", m)
-	}
-}
-
-func TestDeliveryEstimate(t *testing.T) {
-	t0 := time.Unix(0, 0)
-	d := deliveryEstimate{start: t0}
-	d.add(250_000)
-	if l, ok := d.update(t0.Add(time.Second), 1, 8_000_000, 500_000); !ok || l != 1_600_000 {
-		t.Fatalf("after a drop: %d %v", l, ok)
-	}
-	if _, ok := d.update(t0.Add(1500*time.Millisecond), 1, 8_000_000, 500_000); ok {
-		t.Fatal("updated before a second passed")
-	}
-	l, _ := d.update(t0.Add(2*time.Second), 1, 8_000_000, 500_000)
-	if l != 1_920_000 {
-		t.Fatalf("recovery: %d", l)
-	}
-	for i := 3; i < 20; i++ {
-		l, _ = d.update(t0.Add(time.Duration(i)*time.Second), 1, 8_000_000, 500_000)
-	}
-	if l != 0 {
-		t.Fatalf("cap kept: %d", l)
 	}
 }

@@ -73,6 +73,9 @@ type Deps struct {
 	H264Presets map[string]int
 	H264Preset  string
 	H264Profile string
+	// H264StartBitrate is where a new viewer's link estimate starts, in
+	// bit/s, unless its preset is lower or its last estimate is known.
+	H264StartBitrate int
 	// RTC is the WebRTC server; nil disables WebRTC.
 	RTC *rtc.Server
 }
@@ -87,6 +90,9 @@ type Server struct {
 	cancel   context.CancelFunc
 	pasteMu  sync.Mutex
 	pasteEnd context.CancelFunc
+
+	linkMu  sync.Mutex
+	linkMem map[string]linkMemory
 
 	setupMu        sync.Mutex
 	setupCode      string

@@ -161,8 +161,7 @@ func levelByIdc(idc int) (level, bool) {
 }
 
 // LevelIdc returns level_idc: Level if set, else the lowest level whose
-// frame size, macroblock rate and bit rate (with 50% headroom for bursts)
-// fit. Frame width and height must each fit sqrt(8*MaxFS) (A.3.1).
+// frame size, macroblock rate and bit rate fit. Frame width and height must each fit sqrt(8*MaxFS) (A.3.1).
 func (p *Params) LevelIdc() int {
 	if p.Level != 0 {
 		return p.Level
@@ -173,7 +172,7 @@ func (p *Params) LevelIdc() int {
 	}
 	fs := p.MBs()
 	mbps := fs * fps
-	br := p.BitRate * 3 / 2
+	br := p.BitRate
 	for _, l := range levels {
 		if fs > l.maxFS || mbps > l.maxMBPS || br > l.maxBRkbs*1000 {
 			continue
