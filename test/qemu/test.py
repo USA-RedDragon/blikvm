@@ -238,13 +238,13 @@ def first_boot(q):
     listen = [l for l in out.splitlines() if "LISTEN" in l or l.startswith("udp")]
     tcp_ports = sorted({l.split()[3].rsplit(":", 1)[1] for l in listen if l.startswith("tcp")})
     udp = [l for l in listen if l.startswith("udp")]
-    check("only sshd listens on TCP", tcp_ports == ["22"], str(tcp_ports))
+    check("only sshd and blikvmd listen on TCP", tcp_ports == ["22", "443"], str(tcp_ports))
     check("no UDP sockets listen on a well-known port (ntpd is client-only)",
           all(int(l.split()[3].rsplit(':', 1)[1]) > 1023 or ":68 " in l for l in udp), str(udp))
     rc, out = ssh("rc-service blikvmd status", check_rc=False)
-    check("blikvmd service reports not installed", "not installed" in out, out.strip())
-    check("blikvmd start was skipped on the console",
-          re.search(r"blikvmd is not installed, skipping", q.buf), "")
+    check("blikvmd service is started", "started" in out, out.strip())
+    rc, out = ssh("doas logread | grep blikvmd", check_rc=False)
+    check("blikvmd waits for a password before serving the UI", "no password set" in out, out.strip()[-300:])
     rc, out = ssh("doas id -u")
     check("doas gives root to admin", out.strip() == "0", out.strip())
     rc, out = ssh("doas blikvm-slot status")

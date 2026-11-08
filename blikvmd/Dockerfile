@@ -11,6 +11,11 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
     -o /out/blikvmd . \
     && go version -m /out/blikvmd | head -n 3
 
+FROM scratch AS rootfs
+
+COPY --from=build /out/blikvmd /usr/sbin/blikvmd
+COPY config.example.toml /etc/blikvmd/config.toml
+
 FROM alpine
 
 COPY --from=build /out/blikvmd /built/blikvmd

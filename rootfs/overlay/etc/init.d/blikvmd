@@ -30,6 +30,11 @@ stop() {
 	default_stop
 }
 
+stop_post() {
+	[ -x "$command" ] || return 0
+	"$command" atx-release
+}
+
 status() {
 	if [ ! -x "$command" ]; then
 		einfo "status: not installed"
