@@ -1,0 +1,38 @@
+FROM alpine:3.24.4
+
+ARG ADMIN_USER=admin
+
+RUN apk add --no-cache \
+    openrc \
+    busybox-openrc \
+    openssh-server \
+    openssh-server-common-openrc \
+    openssh-keygen \
+    doas \
+    ifupdown-ng \
+    e2fsprogs \
+    sfdisk \
+    partx \
+    wpa_supplicant \
+    && apk del --no-cache apk-tools \
+    && rm -rf /var/cache/apk /etc/apk/cache
+
+COPY overlay/ /
+
+RUN adduser -S -D -H -h /dev/null -s /sbin/nologin klogd \
+    && adduser -D -u 1000 -h /home/${ADMIN_USER} -s /bin/sh -G wheel ${ADMIN_USER} \
+    && sed -i -e "s/^${ADMIN_USER}:[^:]*:/${ADMIN_USER}:*:/" -e 's/^root:[^:]*:/root:!:/' /etc/shadow \
+    && sed -i "s/@ADMIN_USER@/${ADMIN_USER}/g" /etc/ssh/sshd_config /etc/doas.conf /usr/libexec/blikvm/serial-login \
+    && chmod 0400 /etc/doas.conf \
+    && rm -f /etc/init.d/acpid /etc/init.d/hwdrivers /etc/init.d/machine-id /etc/init.d/watchdog /etc/conf.d/acpid /etc/conf.d/watchdog \
+    && rm -rf /etc/ssh/sshd_config.d /etc/motd.d /etc/periodic /etc/crontabs /var/spool/cron \
+    && mkdir -p /data /var/lib/misc /etc/ssh/authorized_keys \
+    && ln -s /data/blikvmd /var/lib/blikvmd \
+    && rm -rf /var/tmp && ln -s /tmp /var/tmp \
+    && for s in sysfs devfs dmesg; do rc-update add $s sysinit; done \
+    && for s in blikvm-clock hostname sysctl localmount syslog klogd networking blikvm-data blikvm-hostkeys; do rc-update add $s boot; done \
+    && for s in sshd ntpd blikvmd blikvm-wifi blikvm-boot-ok; do rc-update add $s default; done \
+    && for s in killprocs mount-ro; do rc-update add $s shutdown; done
+
+COPY --from=keys --chmod=0644 authorized_keys /etc/ssh/authorized_keys/${ADMIN_USER}
+COPY --from=blikvmd . /

@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+
+description="Set the clock to at least the image build time"
+
+depend() {
+	provide clock
+	keyword -docker -lxc -podman
+}
+
+start() {
+	. /usr/libexec/blikvm/common.sh
+	ebegin "Setting the clock to at least the image build time"
+	blikvm_clock_floor /etc/blikvm-release
+	eend $?
+}

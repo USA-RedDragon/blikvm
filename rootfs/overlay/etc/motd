@@ -1,0 +1,2 @@
+BliKVM. The root filesystem is read-only; persistent state is on /data.
+Slots and updates: doas blikvm-slot status

@@ -1,0 +1,39 @@
+#!/sbin/openrc-run
+
+description="BliKVM KVM-over-IP daemon"
+
+supervisor=supervise-daemon
+command=/usr/sbin/blikvmd
+command_args="${blikvmd_args:-}"
+pidfile=/run/blikvmd.pid
+respawn_delay=2
+respawn_max=0
+output_logger="logger -t blikvmd -p daemon.info"
+error_logger="logger -t blikvmd -p daemon.err"
+
+depend() {
+	need localmount
+	use net logger
+	after blikvm-data networking ntpd
+}
+
+start() {
+	if [ ! -x "$command" ]; then
+		einfo "$command is not installed, skipping"
+		return 0
+	fi
+	default_start
+}
+
+stop() {
+	[ -x "$command" ] || return 0
+	default_stop
+}
+
+status() {
+	if [ ! -x "$command" ]; then
+		einfo "status: not installed"
+		return 3
+	fi
+	default_status
+}

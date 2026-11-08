@@ -1,0 +1,28 @@
+Port 22
+HostKey /run/ssh/ssh_host_ed25519_key
+PidFile /run/sshd.pid
+
+AllowUsers @ADMIN_USER@
+PermitRootLogin no
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+AuthorizedKeysFile /etc/ssh/authorized_keys/%u /data/ssh/authorized_keys/%u
+StrictModes yes
+MaxAuthTries 3
+MaxSessions 4
+LoginGraceTime 30
+ClientAliveInterval 60
+ClientAliveCountMax 3
+UseDNS no
+
+AllowAgentForwarding no
+AllowTcpForwarding local
+GatewayPorts no
+X11Forwarding no
+PermitTunnel no
+PermitUserEnvironment no
+
+Subsystem sftp internal-sftp

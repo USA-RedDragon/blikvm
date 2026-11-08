@@ -1,0 +1,197 @@
+#!/bin/sh
+set -eu
+
+. /usr/libexec/blikvm/common.sh
+
+usage() {
+	cat <<EOF
+Usage: blikvm-slot status
+       blikvm-slot confirm
+       blikvm-slot activate A|B
+       blikvm-slot install DIR
+
+status    Show the booted slot and the A/B boot state.
+confirm   Mark the booted slot good: boot it first, with 3 attempts.
+activate  Boot the given slot first on the next boot, with 3 attempts.
+install   Write the update in DIR (root.sqfs, Image, board.dtb, SHA256SUMS)
+          into the inactive slot and activate it for the next boot.
+EOF
+	exit 2
+}
+
+die() {
+	echo "blikvm-slot: $*" >&2
+	exit 1
+}
+
+DISK=
+BOOT_MOUNTED=
+
+find_disk() {
+	DISK=$(blikvm_disk) || die "cannot find the boot disk"
+}
+
+mount_boot() {
+	local part
+	part=$(blikvm_part "$DISK" 1) || die "cannot find the boot partition"
+	mkdir -p "$BLIKVM_BOOT_MNT"
+	if ! grep -q " $BLIKVM_BOOT_MNT " /proc/mounts; then
+		mount -t vfat -o rw,noatime,nosuid,nodev,noexec,iocharset=ascii,flush "/dev/$part" "$BLIKVM_BOOT_MNT"
+		BOOT_MOUNTED=1
+	fi
+}
+
+umount_boot() {
+	sync
+	if [ -n "$BOOT_MOUNTED" ]; then
+		umount "$BLIKVM_BOOT_MNT"
+		BOOT_MOUNTED=
+	fi
+}
+
+read_state() {
+	BOOT_ORDER="A B"
+	BOOT_A_LEFT=3
+	BOOT_B_LEFT=3
+	[ -f "$BLIKVM_BOOT_MNT/ab.env" ] || return 0
+	local key value
+	while IFS='=' read -r key value; do
+		case "$key=$value" in
+		"BOOT_ORDER=A B" | "BOOT_ORDER=B A") BOOT_ORDER=$value ;;
+		BOOT_A_LEFT=[0-3]) BOOT_A_LEFT=$value ;;
+		BOOT_B_LEFT=[0-3]) BOOT_B_LEFT=$value ;;
+		esac
+	done <<EOF
+$(tr -d '\0\r' <"$BLIKVM_BOOT_MNT/ab.env")
+EOF
+}
+
+write_state() {
+	local f="$BLIKVM_BOOT_MNT/ab.env"
+	printf 'BOOT_A_LEFT=%s\nBOOT_B_LEFT=%s\nBOOT_ORDER=%s\n' \
+		"$BOOT_A_LEFT" "$BOOT_B_LEFT" "$BOOT_ORDER" >"$f.new"
+	sync
+	mv -f "$f.new" "$f"
+	sync
+}
+
+set_left() {
+	case "$1" in
+	A) BOOT_A_LEFT=$2 ;;
+	B) BOOT_B_LEFT=$2 ;;
+	esac
+}
+
+want_sum() {
+	awk -v f="$2" '$2 == f || $2 == "*" f { print $1 }' "$1/SHA256SUMS"
+}
+
+current_slot() {
+	local slot booted
+	slot=$(blikvm_current_slot) || die "the root filesystem is not on slot A or B"
+	booted=$(blikvm_cmdline blikvm.slot) || booted=$slot
+	[ "$slot" = "$booted" ] || die "U-Boot booted slot $booted but the root filesystem is slot $slot"
+	echo "$slot"
+}
+
+cmd_status() {
+	find_disk
+	mount_boot
+	read_state
+	umount_boot
+	echo "booted slot:   $(blikvm_current_slot || echo unknown)"
+	echo "kernel slot:   $(blikvm_cmdline blikvm.slot || echo none)"
+	if blikvm_cmdline blikvm.lastresort >/dev/null; then
+		echo "last resort:   yes (no slot had attempts left)"
+	fi
+	echo "boot order:    $BOOT_ORDER"
+	echo "A attempts:    $BOOT_A_LEFT"
+	echo "B attempts:    $BOOT_B_LEFT"
+}
+
+cmd_activate() {
+	local slot="$1"
+	blikvm_slot_partnum "$slot" >/dev/null || usage
+	find_disk
+	mount_boot
+	read_state
+	BOOT_ORDER="$slot $(blikvm_other_slot "$slot")"
+	set_left "$slot" 3
+	write_state
+	umount_boot
+}
+
+cmd_confirm() {
+	local slot
+	slot=$(current_slot)
+	cmd_activate "$slot"
+	echo "blikvm-slot: slot $slot confirmed"
+}
+
+cmd_install() {
+	local dir="$1" cur target part dev size bytes want got
+	[ -d "$dir" ] || die "$dir is not a directory"
+	for f in root.sqfs Image board.dtb SHA256SUMS; do
+		[ -f "$dir/$f" ] || die "$dir/$f is missing"
+	done
+	for f in root.sqfs Image board.dtb; do
+		grep -Eq "^[0-9a-f]{64}  \*?$f\$" "$dir/SHA256SUMS" || die "$f is not listed in SHA256SUMS"
+	done
+	(cd "$dir" && sha256sum -c -s SHA256SUMS) || die "checksum mismatch in $dir"
+
+	cur=$(current_slot)
+	target=$(blikvm_other_slot "$cur")
+	find_disk
+	part=$(blikvm_part "$DISK" "$(blikvm_slot_partnum "$target")") || die "cannot find slot $target"
+	dev="/dev/$part"
+	size=$(stat -c %s "$dir/root.sqfs")
+	bytes=$(($(cat "/sys/class/block/$part/size") * 512))
+	[ "$size" -le "$bytes" ] || die "root.sqfs ($size bytes) does not fit slot $target ($bytes bytes)"
+	grep -qs "^$dev " /proc/mounts && die "$dev is mounted"
+
+	mount_boot
+	trap 'umount_boot' EXIT
+	read_state
+	set_left "$target" 0
+	write_state
+
+	echo "Writing root.sqfs to slot $target ($dev)"
+	dd if="$dir/root.sqfs" of="$dev" bs=1M conv=fsync 2>/dev/null
+	blockdev --flushbufs "$dev"
+	echo 3 >/proc/sys/vm/drop_caches
+	got=$(head -c "$size" "$dev" | sha256sum | cut -d' ' -f1)
+	[ "$(want_sum "$dir" root.sqfs)" = "$got" ] || die "verification of $dev failed"
+
+	echo "Writing the slot $target kernel and device tree"
+	mkdir -p "$BLIKVM_BOOT_MNT/$target"
+	for f in Image board.dtb; do
+		cp "$dir/$f" "$BLIKVM_BOOT_MNT/$target/$f.new"
+		sync
+		echo 3 >/proc/sys/vm/drop_caches
+		got=$(sha256sum "$BLIKVM_BOOT_MNT/$target/$f.new" | cut -d' ' -f1)
+		[ "$(want_sum "$dir" "$f")" = "$got" ] || die "verification of $target/$f failed"
+		mv -f "$BLIKVM_BOOT_MNT/$target/$f.new" "$BLIKVM_BOOT_MNT/$target/$f"
+	done
+	sync
+
+	BOOT_ORDER="$target $cur"
+	set_left "$target" 3
+	set_left "$cur" 3
+	write_state
+	umount_boot
+	trap - EXIT
+	echo "Slot $target is installed and will boot next. Reboot to switch."
+}
+
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+[ $# -ge 1 ] || usage
+mkdir -p /run/blikvm
+exec 9>/run/blikvm/slot.lock
+flock 9
+case "$1" in
+status) cmd_status ;;
+confirm) cmd_confirm ;;
+activate) [ $# -eq 2 ] || usage; cmd_activate "$2" ;;
+install) [ $# -eq 2 ] || usage; cmd_install "$2" ;;
+*) usage ;;
+esac

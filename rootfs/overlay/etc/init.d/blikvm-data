@@ -1,0 +1,74 @@
+#!/sbin/openrc-run
+
+description="Prepare and mount the persistent data partition"
+
+depend() {
+	need localmount
+	use dev-mount
+	after clock
+	keyword -docker -lxc -podman
+}
+
+data_unformatted() {
+	[ "$(head -c ${#BLIKVM_DATA_MAGIC} "$1" 2>/dev/null)" = "$BLIKVM_DATA_MAGIC" ]
+}
+
+grow_part() {
+	local disk="$1" part="$2" start size total
+	start=$(cat "/sys/class/block/$part/start")
+	size=$(cat "/sys/class/block/$part/size")
+	total=$(cat "/sys/class/block/$disk/size")
+	[ $((start + size)) -lt "$total" ] || return 0
+	echo ', +' | sfdisk -q --no-reread --no-tell-kernel -N 4 "/dev/$disk" >/dev/null &&
+		partx -u -n 4 "/dev/$disk"
+}
+
+start() {
+	. /usr/libexec/blikvm/common.sh
+	local disk part dev opts="noatime,nosuid,nodev,noexec" rc
+
+	disk=$(blikvm_disk) && part=$(blikvm_part "$disk" 4) || {
+		eerror "Cannot find partition 4 on the boot disk"
+		return 1
+	}
+	dev="/dev/$part"
+
+	if data_unformatted "$dev"; then
+		ebegin "First boot: growing $dev to the end of /dev/$disk"
+		grow_part "$disk" "$part"
+		eend $? "Could not grow $dev, keeping its size"
+		ebegin "First boot: creating the data filesystem on $dev"
+		mke2fs -q -F -t ext4 -L blikvm-data -m 0 "$dev"
+		eend $? || return 1
+	fi
+
+	ebegin "Checking $dev"
+	e2fsck -p "$dev" >/dev/null 2>&1
+	rc=$?
+	if [ $rc -ge 4 ]; then
+		eend 1 "e2fsck could not repair $dev (exit $rc), mounting it read-only"
+		opts="ro,$opts"
+	else
+		eend 0
+	fi
+
+	ebegin "Mounting $dev on /data"
+	mount -t ext4 -o "$opts" "$dev" /data
+	eend $? || return 1
+
+	if [ "${opts%%,*}" != ro ]; then
+		mkdir -p /data/blikvmd/images /data/ssh/hostkeys /data/ssh/authorized_keys /data/wifi
+		chmod 0755 /data/ssh /data/ssh/authorized_keys
+		chmod 0700 /data/ssh/hostkeys /data/wifi
+		chmod 0750 /data/blikvmd
+	fi
+	blikvm_clock_floor /data/.clock
+	return 0
+}
+
+stop() {
+	if mountinfo -q /data; then
+		touch /data/.clock 2>/dev/null
+	fi
+	return 0
+}

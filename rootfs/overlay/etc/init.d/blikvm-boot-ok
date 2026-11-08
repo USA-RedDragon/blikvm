@@ -1,0 +1,38 @@
+#!/sbin/openrc-run
+
+description="Confirm the booted A/B slot after a healthy boot"
+
+depend() {
+	after *
+}
+
+healthy() {
+	[ -e /sys/class/net/eth0 ] || return 1
+	rc-service -q sshd status >/dev/null 2>&1 || return 1
+	if [ -x /usr/sbin/blikvmd ]; then
+		rc-service -q blikvmd status >/dev/null 2>&1 || return 1
+	fi
+	return 0
+}
+
+start() {
+	. /usr/libexec/blikvm/common.sh
+	if ! blikvm_cmdline blikvm.slot >/dev/null; then
+		einfo "Not booted by the A/B boot script, nothing to confirm"
+		return 0
+	fi
+	ebegin "Checking boot health"
+	if healthy; then
+		eend 0
+		/usr/sbin/blikvm-slot confirm
+		return $?
+	fi
+	eend 1 "eth0 is missing, or sshd or blikvmd is not running"
+	if blikvm_cmdline blikvm.lastresort >/dev/null || blikvm_cmdline blikvm.nocount >/dev/null; then
+		ewarn "U-Boot did not count this boot: staying up for recovery"
+		return 1
+	fi
+	ewarn "Rebooting so that U-Boot counts this failed attempt"
+	reboot
+	return 1
+}

@@ -1,0 +1,8 @@
+::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::once:/sbin/openrc default
+
+::respawn:/usr/libexec/blikvm/serial-getty
+
+::ctrlaltdel:/sbin/reboot
+::shutdown:/sbin/openrc shutdown

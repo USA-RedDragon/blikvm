@@ -1,0 +1,17 @@
+#!/bin/sh
+tty=
+baud=115200
+for arg in $(cat /proc/cmdline); do
+	case "$arg" in
+	console=ttyS*|console=ttyAMA*)
+		tty=${arg#console=}
+		case "$tty" in
+		*,*) baud=${tty#*,}; baud=${baud%%[!0-9]*}; tty=${tty%%,*} ;;
+		esac
+		;;
+	esac
+done
+if [ -z "$tty" ] || [ ! -c "/dev/$tty" ]; then
+	exec sleep 2147483647
+fi
+exec /sbin/getty -n -l /usr/libexec/blikvm/serial-login "${baud:-115200}" "$tty" vt100

@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+
+description="Provide persistent SSH host keys from /data"
+
+depend() {
+	after blikvm-data
+	before sshd
+}
+
+start() {
+	local dir=/data/ssh/hostkeys key=ssh_host_ed25519_key
+	if [ ! -s "$dir/$key" ]; then
+		if ! mountinfo -q /data || ! touch "$dir/.probe" 2>/dev/null; then
+			ewarn "/data is not writable, using a temporary host key"
+			dir=/run/ssh-ephemeral
+		fi
+		rm -f "$dir/.probe"
+		mkdir -p -m 0700 "$dir"
+		ebegin "Generating the SSH host key in $dir"
+		rm -f "$dir/$key" "$dir/$key.pub"
+		ssh-keygen -q -t ed25519 -N '' -C "root@$(hostname)" -f "$dir/$key"
+		eend $? || return 1
+	fi
+	ln -sfn "$dir" /run/ssh
+}

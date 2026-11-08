@@ -1,0 +1,4 @@
+/dev/root	/		squashfs	ro					0 0
+tmpfs		/tmp		tmpfs		rw,nosuid,nodev,noexec,mode=1777,size=64m	0 0
+tmpfs		/var/log	tmpfs		rw,nosuid,nodev,noexec,mode=0755,size=16m	0 0
+LABEL=blikvm-data	/data	ext4		rw,noatime,nosuid,nodev,noexec,noauto	0 0
