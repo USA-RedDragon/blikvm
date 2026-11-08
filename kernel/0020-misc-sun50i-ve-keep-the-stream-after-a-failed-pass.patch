@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 15:51:14 -0600
+Subject: [PATCH 20/22] misc: sun50i-ve: keep the stream after a failed pass
+
+A failed pass reset all sets, so the next frame had to be a key frame. The engine writes only the set of the pass, so keep the reference and the kept pass the request named, and choose the set of a pass that makes the last or the earlier pass the reference so that it is not the current reference either. A frame that the client cannot receive (EFAULT on the stream) is a failed pass too.
+---
+ drivers/misc/sun50i-ve/sun50i_ve_h264.c | 29 +++++++++++++++----------
+ drivers/misc/sun50i-ve/ve_enc_plan.c    | 14 +++++++++++-
+ drivers/misc/sun50i-ve/ve_enc_plan.h    |  3 +++
+ 3 files changed, 34 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve_h264.c b/drivers/misc/sun50i-ve/sun50i_ve_h264.c
+index 22ba38361..a1255ac89 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve_h264.c
++++ b/drivers/misc/sun50i-ve/sun50i_ve_h264.c
+@@ -262,16 +262,23 @@ static void ve_h264_done(struct ve_h264 *h, u32 flags,
+ 	ve_enc_sets_done(&h->sets, flags, pass);
+ }
+ 
+-static void ve_h264_failed(struct ve_h264 *h)
++/*
++ * A failed pass is no pass. The engine wrote only the set of the pass, so
++ * the reference and the other kept pass stay.
++ */
++static void ve_h264_failed(struct ve_h264 *h, const struct ve_enc_pass *pass)
+ {
+-	/*
+-	 * What the engine left in the buffers is no frame: the stream
+-	 * begins again with a key frame.
+-	 */
+-	ve_enc_sets_reset(&h->sets);
+-	h->reference_id = 0;
+-	h->last_id = 0;
+-	h->earlier_id = 0;
++	ve_enc_sets_failed(&h->sets, pass);
++	if (h->sets.last == VE_ENC_NONE)
++		h->last_id = 0;
++	if (h->sets.earlier == VE_ENC_NONE)
++		h->earlier_id = 0;
++	if (h->sets.last == VE_ENC_NONE && h->sets.earlier != VE_ENC_NONE) {
++		h->sets.last = h->sets.earlier;
++		h->last_id = h->earlier_id;
++		h->sets.earlier = VE_ENC_NONE;
++		h->earlier_id = 0;
++	}
+ }
+ 
+ int ve_h264_encode(struct ve_session *s, struct sun50i_ve_encode *req)
+@@ -375,7 +382,7 @@ int ve_h264_encode(struct ve_session *s, struct sun50i_ve_encode *req)
+ 	mutex_unlock(&ve->hw_lock);
+ 
+ 	if (req->status) {
+-		ve_h264_failed(h);
++		ve_h264_failed(h, &pass);
+ 		memset(req->stat, 0, sizeof(req->stat));
+ 		return 0;
+ 	}
+@@ -385,7 +392,7 @@ int ve_h264_encode(struct ve_session *s, struct sun50i_ve_encode *req)
+ 				DMA_FROM_DEVICE);
+ 	if (copy_to_user(u64_to_user_ptr(req->stream), h->stream.vaddr,
+ 			 bits / 8)) {
+-		ve_h264_failed(h);
++		ve_h264_failed(h, &pass);
+ 		req->status = SUN50I_VE_ST_FAULT;
+ 		memset(req->stat, 0, sizeof(req->stat));
+ 		return 0;
+diff --git a/drivers/misc/sun50i-ve/ve_enc_plan.c b/drivers/misc/sun50i-ve/ve_enc_plan.c
+index 316b0f4a9..599cf0e6d 100644
+--- a/drivers/misc/sun50i-ve/ve_enc_plan.c
++++ b/drivers/misc/sun50i-ve/ve_enc_plan.c
+@@ -178,7 +178,11 @@ int ve_enc_check_frame(const struct ve_enc_request *request,
+ 		} else if (!(flags & VE_ENC_STAY) && sets->last != VE_ENC_NONE) {
+ 			reference = sets->last;
+ 		}
+-		pass->own = another(reference, VE_ENC_NONE);
++		/*
++		 * Not over the reference either: if the pass fails, the
++		 * stream is where it was.
++		 */
++		pass->own = another(reference, sets->reference);
+ 	}
+ 	pass->kept = reference;
+ 	if (flags & VE_ENC_KEY) {
+@@ -192,6 +196,14 @@ int ve_enc_check_frame(const struct ve_enc_request *request,
+ 	return 0;
+ }
+ 
++void ve_enc_sets_failed(struct ve_enc_sets *sets, const struct ve_enc_pass *pass)
++{
++	if (sets->last == (int)pass->own)
++		sets->last = VE_ENC_NONE;
++	if (sets->earlier == (int)pass->own)
++		sets->earlier = VE_ENC_NONE;
++}
++
+ void ve_enc_sets_done(struct ve_enc_sets *sets, u32 flags,
+ 		      const struct ve_enc_pass *pass)
+ {
+diff --git a/drivers/misc/sun50i-ve/ve_enc_plan.h b/drivers/misc/sun50i-ve/ve_enc_plan.h
+index addbfad2b..fcdd68f40 100644
+--- a/drivers/misc/sun50i-ve/ve_enc_plan.h
++++ b/drivers/misc/sun50i-ve/ve_enc_plan.h
+@@ -148,6 +148,9 @@ int ve_enc_check_frame(const struct ve_enc_request *request,
+ 		       const struct ve_enc_sets *sets, int have_picture,
+ 		       struct ve_enc_pass *pass);
+ 
++/* The pass failed: what it wrote over is gone, the rest stays. */
++void ve_enc_sets_failed(struct ve_enc_sets *sets, const struct ve_enc_pass *pass);
++
+ /* The pass was made: what the sets hold now. */
+ void ve_enc_sets_done(struct ve_enc_sets *sets, u32 flags,
+ 		      const struct ve_enc_pass *pass);
+-- 
+2.56.0
+
