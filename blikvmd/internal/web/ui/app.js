@@ -686,18 +686,63 @@ function latencyBreakdown() {
 
 function fmtRate(bps) { return bps ? `${(bps / 1e6).toFixed(1)} Mbit/s` : "?"; }
 
-// h264Lines describes the H.264 encoder and this viewer's link.
-function h264Lines() {
-  const st = h264.stats;
-  if (player.source === mjpegSource || !st) return [];
-  const out = [
-    `H.264: ${st.codec || "?"} ${st.width || "?"}x${st.height || "?"} via ${st.engine || "?"}, ${st.fps ? st.fps.toFixed(0) : "?"} fps, ${fmtRate(st.bitrate)} sent, target ${fmtRate(st.target)} (${st.limit || "?"}), QP ${st.qp}`,
-    `encoder: ${st.encode_ms !== undefined ? st.encode_ms.toFixed(1) : "?"} ms per pass; ${st.frames} frames, ${st.idrs} IDR, ${st.skips} skip, ${st.retries} retried, ${st.viewer_drops} viewer drops`,
-  ];
-  for (const l of st.links || []) {
-    out.push(`link ${l.transport}: estimate ${fmtRate(l.estimate)} of ${fmtRate(l.ceiling)} (${l.reason}); queue ${l.queue_ms.toFixed(1)} ms; link rate ${fmtRate(l.link_rate)}${l.feedback ? "" : "; no feedback"}`);
+const fmtF = (v, d = 1) => (v === null || v === undefined || !isFinite(v) ? "?" : v.toFixed(d));
+
+// debugSections returns the debug overlay content as sections of rows
+// [label, value, class]. The latency chip's tooltip uses the same rows.
+function debugSections(br, l) {
+  const out = [];
+  const lat = [["capture to display", l && l.total !== null ? `${fmtF(l.total)} ms` : "?", "total"]];
+  if (l) {
+    for (const [k, label] of l.rtc ? RTC_STAGES : STAGES) {
+      if (l[k] !== null && l[k] !== undefined) lat.push([label, `${fmtF(l[k])} ms`]);
+    }
+    lat.push(["frames in the last second", String(l.frames)]);
+    if (!l.rtc) lat.push(["median frame size", `${l.kb ? l.kb.toFixed(0) : "?"} KB`], ["skipped by the renderer", String(renderer.skipped)]);
+    if (player.source === mjpegSource) lat.push(["JPEG decoding", decodeMode === "incremental" ? "incremental" : "whole frame"]);
   }
-  if (st.error) out.push("encoder error: " + st.error);
+  lat.push(["network round trip", clock.rtt !== null ? `${Math.round(clock.rtt)} ms` : "?"]);
+  if (!br && l) lat.push(["no new frames; showing the last values", "", "note"]);
+  out.push(["Latency (median over 1 s)", lat]);
+  const v = (status && status.video) || {};
+  const st = v.stats || {};
+  if (st.running) {
+    out.push(["Capture", [
+      ["captured", `${fmtF(st.captured_fps)} fps`],
+      ["sent (MJPEG)", `${fmtF(st.sent_fps)} fps`],
+      ["capture to read", `${fmtF(st.device_ms)} ms`],
+      ["stale frames skipped", String(st.stale_skipped)],
+      ["same frames dropped", String(st.dropped_same)],
+    ]]);
+  }
+  const e = player.source !== mjpegSource ? (h264.stats || v.h264) : null;
+  if (e) {
+    out.push(["H.264 encoder", [
+      ["stream", `${e.codec || "?"} ${e.width || "?"}x${e.height || "?"}`],
+      ["engine", e.engine || "?"],
+      ["sent", `${fmtF(e.fps, 0)} fps, ${fmtRate(e.bitrate)}`],
+      ["target", `${fmtRate(e.target)} (${e.limit || "?"})`],
+      ["QP", String(e.qp)],
+      ["read to frame done", `${fmtF(e.frame_ms)} ms`],
+      ["waiting for the encoder", `${fmtF(e.wait_ms)} ms`],
+      ["JPEG decode", `${fmtF(e.decode_ms)} ms`],
+      ["encode per pass", `${fmtF(e.encode_ms)} ms`],
+      ["frames", `${e.frames} (${e.idrs} IDR, ${e.skips} skip, ${e.retries} retried)`],
+      ["viewer drops", String(e.viewer_drops)],
+      ...(e.error ? [[`error: ${e.error}`, "", "note"]] : []),
+    ]]);
+    for (const k of e.links || []) {
+      out.push([`Link (${k.transport})`, [
+        ["estimate", fmtRate(k.estimate), "total"],
+        ["ceiling", `${fmtRate(k.ceiling)} (${k.preset || "?"})`],
+        ["measured link rate", fmtRate(k.link_rate)],
+        ["sent", fmtRate(k.sent_rate)],
+        ["queue", `${fmtF(k.queue_ms)} ms`],
+        ["feedback", k.feedback ? "yes" : "no"],
+        [k.reason, "", "note"],
+      ]]);
+    }
+  }
   return out;
 }
 
@@ -724,8 +769,42 @@ function clockPong(m) {
 
 setInterval(clockPing, 2000);
 
+// debugOverlay is on with ?debug in the URL or the Info panel toggle.
+const debugURL = new URLSearchParams(location.search).has("debug");
+function debugOn() { return debugURL || load("debug-overlay") === "1"; }
+
+function renderDebug(sections) {
+  const box = $("lat-debug");
+  box.hidden = !debugOn();
+  $("btn-debug").textContent = debugOn() ? "Hide debug overlay" : "Show debug overlay";
+  $("btn-debug").disabled = debugURL;
+  if (box.hidden) return;
+  const nodes = [];
+  for (const [title, rows] of sections) {
+    const sec = document.createElement("section");
+    const h = document.createElement("h4");
+    h.textContent = title;
+    const t = document.createElement("table");
+    for (const [k, val, cls] of rows) {
+      const tr = t.insertRow();
+      if (cls) tr.className = cls;
+      const a = tr.insertCell();
+      a.textContent = k;
+      if (cls === "note") { a.colSpan = 2; continue; }
+      tr.insertCell().textContent = val;
+    }
+    sec.append(h, t);
+    nodes.push(sec);
+  }
+  box.replaceChildren(...nodes);
+}
+
+$("btn-debug").addEventListener("click", () => {
+  store("debug-overlay", debugOn() ? "0" : "1");
+  showLatency();
+});
+
 let lastLatency = null;
-const latDebug = new URLSearchParams(location.search).has("debug");
 
 function fmtMs(v) { return v === null || v === undefined ? "?" : `${v.toFixed(1)} ms`; }
 
@@ -735,22 +814,9 @@ function showLatency() {
   if (br) lastLatency = br;
   const l = lastLatency;
   el.textContent = l === null || l.total === null ? "-- ms" : `${Math.max(0, Math.round(l.total))} ms`;
-  const lines = ["Capture to display, median over 1 s" + (!br && l ? " (no new frames; last value)" : "")];
-  if (l) {
-    for (const [k, label] of l.rtc ? RTC_STAGES : STAGES) lines.push(`${label}: ${fmtMs(l[k])}`);
-    lines.push(`frames in the last second: ${l.frames}` + (l.rtc ? "" : `, median size ${l.kb ? l.kb.toFixed(0) : "?"} KB, skipped by the renderer: ${renderer.skipped}`));
-    if (player.source === mjpegSource) {
-      lines.push(`decoding: ${decodeMode === "incremental" ? "incremental (ImageDecoder, overlaps the download)" : "whole frame (createImageBitmap)"}`);
-    }
-  }
-  lines.push(...h264Lines());
-  lines.push(clock.rtt !== null ? `network round trip: ${Math.round(clock.rtt)} ms` : "waiting for clock sync");
-  el.title = lines.join("\n");
-  if (latDebug) {
-    const box = $("lat-debug");
-    box.hidden = false;
-    box.textContent = lines.join("\n");
-  }
+  const sections = debugSections(br, l);
+  el.title = sections.map(([title, rows]) => [title, ...rows.map(([k, v]) => (v ? `  ${k}: ${v}` : `  ${k}`))].join("\n")).join("\n");
+  renderDebug(sections);
 }
 
 setInterval(showLatency, 500);

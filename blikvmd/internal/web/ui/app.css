@@ -142,14 +142,33 @@ textarea { width: 100%; font-family: ui-monospace, monospace; resize: vertical; 
   position: absolute;
   left: 8px;
   top: 8px;
-  margin: 0;
-  padding: 6px 8px;
-  background: rgba(0, 0, 0, 0.7);
-  color: #e6e9ef;
-  font: 12px/1.35 ui-monospace, monospace;
+  max-height: calc(100% - 16px);
+  overflow: hidden;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: calc(100% - 16px);
   pointer-events: none;
   z-index: 2;
+  font: 12px/1.35 ui-monospace, monospace;
+  color: #e6e9ef;
 }
+.lat-debug section {
+  background: rgba(0, 0, 0, 0.72);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.lat-debug h4 {
+  margin: 0 0 4px;
+  font: 600 12px/1.35 system-ui, sans-serif;
+  color: #9fb4d0;
+}
+.lat-debug table { border-collapse: collapse; }
+.lat-debug td { padding: 0 6px 0 0; vertical-align: top; white-space: nowrap; }
+.lat-debug td + td { text-align: right; padding-right: 0; }
+.lat-debug tr.total td { font-weight: 700; color: #fff; }
+.lat-debug tr.note td { color: #9aa3b2; text-align: left; white-space: normal; max-width: 34em; }
 .panel {
   width: 360px;
   max-width: 45vw;

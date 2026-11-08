@@ -70,7 +70,7 @@
       <canvas id="video" width="0" height="0"></canvas>
       <video id="rtc-video" muted playsinline autoplay disablepictureinpicture hidden></video>
       <div id="video-msg" class="video-msg">Connecting...</div>
-      <pre id="lat-debug" class="lat-debug" hidden></pre>
+      <div id="lat-debug" class="lat-debug" hidden></div>
     </div>
 
     <aside id="panel-paste" class="panel" hidden>
@@ -118,6 +118,7 @@
     <aside id="panel-info" class="panel" hidden>
       <h2>Status</h2>
       <dl id="info-list" class="info"></dl>
+      <div class="row"><button id="btn-debug" title="Latency stages, link and encoder details over the video">Show debug overlay</button></div>
     </aside>
   </main>
 </section>
