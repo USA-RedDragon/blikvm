@@ -89,3 +89,7 @@ title = "BliKVM v4"
 # and a QR code.
 reboot = "enabled"
 reboot_command = ["/sbin/reboot"]
+# If the FIFO reboot_request exists, blikvmd writes "reboot" to it for the
+# root helper blikvm-reboot instead of running reboot_command, so that it can
+# run without root. Set reboot_request = "" to always run reboot_command.
+reboot_request = "/run/blikvm/reboot"

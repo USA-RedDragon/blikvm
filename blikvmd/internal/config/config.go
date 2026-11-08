@@ -131,6 +131,9 @@ type Screen struct {
 	// gesture on the info button.
 	Reboot        string   `toml:"reboot"`
 	RebootCommand []string `toml:"reboot_command"`
+	// RebootRequest is the FIFO of a root reboot helper. When it exists,
+	// blikvmd writes "reboot" to it instead of running RebootCommand.
+	RebootRequest string `toml:"reboot_request"`
 }
 
 // Default returns the built-in defaults.
@@ -184,6 +187,7 @@ func Default() Config {
 			Title:         "BliKVM v4",
 			Reboot:        "enabled",
 			RebootCommand: []string{"/sbin/reboot"},
+			RebootRequest: "/run/blikvm/reboot",
 		},
 	}
 }
@@ -236,8 +240,8 @@ func (c *Config) finish() error {
 	default:
 		return errors.New("screen.reboot must be \"enabled\", \"dry-run\" or \"disabled\"")
 	}
-	if c.Screen.Reboot == "enabled" && len(c.Screen.RebootCommand) == 0 {
-		return errors.New("screen.reboot_command must be set when screen.reboot is enabled")
+	if c.Screen.Reboot == "enabled" && len(c.Screen.RebootCommand) == 0 && c.Screen.RebootRequest == "" {
+		return errors.New("screen.reboot_command or screen.reboot_request must be set when screen.reboot is enabled")
 	}
 	if c.Video.Width <= 0 || c.Video.Height <= 0 || c.Video.FPS <= 0 {
 		return errors.New("video width, height and fps must be positive")

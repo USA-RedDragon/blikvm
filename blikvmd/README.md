@@ -9,7 +9,7 @@ blikvmd is a KVM-over-IP daemon for the BliKVM v4 (MangoPi MCore, Allwinner H616
 - Virtual media: stores images in a data directory. Upload, list, delete, and attach an image as a read-only CD-ROM or as a disk (read-only or read-write). Eject.
 - ATX: short press and long press of the power button, reset, and the power and disk LED state. The UI asks for confirmation before each press, and the API refuses requests without `"confirm": true`.
 - Front screen: shows host name, IP address, CPU temperature, uptime, load, memory, number of stream viewers, USB state, and the host power LED on the 240x240 panel. While no password is set it shows the setup view instead: the URL to open and the setup code, with a bar that shrinks until the code changes.
-- Front buttons. The upper button (KEY_DISPLAYTOGGLE) turns the screen on and off; in the setup view the screen comes back on after 30 seconds or when the code changes. A short press of the lower button (KEY_INFO) shows the IPv4 address and a QR code of the web UI URL for 10 seconds. Holding the lower button for 0.5 seconds shows "Hold to reboot" with a bar that fills over 5 seconds; releasing early cancels. When the bar is full, "Rebooting in 5" counts down, and either button cancels. Then blikvmd runs `screen.reboot_command` (default `/sbin/reboot`, which stops the services cleanly). `screen.reboot = "dry-run"` shows the views without rebooting, and `"disabled"` turns the gesture off. The screen turns on for these views even if it was switched off.
+- Front buttons. The upper button (KEY_DISPLAYTOGGLE) turns the screen on and off; in the setup view the screen comes back on after 30 seconds or when the code changes. A short press of the lower button (KEY_INFO) shows the IPv4 address and a QR code of the web UI URL for 10 seconds. Holding the lower button for 0.5 seconds shows "Hold to reboot" with a bar that fills over 5 seconds; releasing early cancels. When the bar is full, "Rebooting in 5" counts down, and either button cancels. Then blikvmd writes `reboot` to the FIFO `screen.reboot_request` (default `/run/blikvm/reboot`), which the root helper `blikvm-reboot` reads before it runs `/sbin/reboot`; this lets blikvmd run without root. If that FIFO does not exist, blikvmd runs `screen.reboot_command` instead (default `/sbin/reboot`, which stops the services cleanly). `screen.reboot = "dry-run"` shows the views without rebooting, and `"disabled"` turns the gesture off. The screen turns on for these views even if it was switched off.
 
 The fan, buzzer and activity LED are handled by kernel drivers. blikvmd does not touch them.
 
@@ -40,6 +40,8 @@ blikvmd passwd -user ops       # add or change another user
 blikvmd serve                  # run the daemon (the default command)
 blikvmd probe                  # list capture devices and their MJPEG modes
 blikvmd atx-release            # drive the ATX button lines low and exit
+blikvmd gadget-up -owner blikvmd   # as root: create and bind the USB gadget for a non-root daemon
+blikvmd gadget-down            # as root: remove the USB gadget
 blikvmd version
 ```
 
@@ -88,6 +90,10 @@ Important keys:
 ```
 
 To use your own certificate, set `tls.cert` and `tls.key`. To get a new self-signed certificate, delete `tls/` and restart. The SHA-256 fingerprint of the certificate is logged at start so you can check it in the browser.
+
+## Running without root
+
+Run as root, `serve` creates the USB gadget at start and removes it at exit. Run as any other user, it attaches to a gadget that `blikvmd gadget-up -owner <user>` created as root, and leaves it in place at exit. `gadget-up` binds the gadget and gives the user the `/dev/hidg*` nodes and the mass storage `file`, `cdrom`, `ro` and `forced_eject` attributes. The other devices (`/dev/video*`, `/dev/fb0`, the gpio-keys input device, `/dev/gpiochip*` and the backlight attributes) and the state directory must also be accessible to that user; the BliKVM root filesystem does this in its `blikvmd-prepare` service. The only capability `serve` needs is `CAP_NET_BIND_SERVICE` for ports 80 and 443. When root runs `passwd`, the passwd file gets the owner of the state directory.
 
 ## USB gadget
 

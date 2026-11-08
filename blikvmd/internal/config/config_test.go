@@ -72,7 +72,7 @@ func TestParseErrors(t *testing.T) {
 		"fast screen":   "[screen]\ninterval = \"10ms\"",
 		"zero attempts": "[auth]\nlogin_attempts = 0",
 		"bad reboot":    "[screen]\nreboot = \"maybe\"",
-		"no command":    "[screen]\nreboot_command = []",
+		"no command":    "[screen]\nreboot_command = []\nreboot_request = \"\"",
 		"zero press":    "[atx]\nreset = \"0s\"",
 		"endless press": "[atx]\npower_long = \"1m\"",
 	}

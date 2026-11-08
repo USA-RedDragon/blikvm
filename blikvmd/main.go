@@ -459,6 +459,12 @@ func serve(args []string) error {
 				return screen.SetupView{URL: url, Code: code, Left: max(0, time.Until(expires)), Life: web.SetupRotate}, true
 			}
 			reboot := func() error {
+				if c.Screen.RebootRequest != "" {
+					err := requestReboot(c.Screen.RebootRequest)
+					if !errors.Is(err, os.ErrNotExist) || len(c.Screen.RebootCommand) == 0 {
+						return err
+					}
+				}
 				cmd := exec.Command(c.Screen.RebootCommand[0], c.Screen.RebootCommand[1:]...)
 				out, err := cmd.CombinedOutput()
 				if err != nil {
@@ -624,3 +630,19 @@ func (w slogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// requestReboot asks the root reboot helper to reboot by writing one line
+// to its FIFO. It fails at once if the helper is not reading.
+func requestReboot(path string) error {
+	fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ENXIO) {
+			return fmt.Errorf("reboot helper is not running (nobody reads %s)", path)
+		}
+		return fmt.Errorf("reboot request %s: %w", path, err)
+	}
+	defer syscall.Close(fd)
+	if _, err := syscall.Write(fd, []byte("reboot\n")); err != nil {
+		return fmt.Errorf("reboot request %s: %w", path, err)
+	}
+	return nil
+}
