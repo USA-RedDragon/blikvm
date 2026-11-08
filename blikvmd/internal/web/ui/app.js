@@ -220,6 +220,7 @@ function wantPreset() { return load("h264-preset") || ""; }
 
 function fillPresets(presets, def) {
   h264.presets = presets;
+  store("h264-presets", JSON.stringify({ presets, def }));
   const sel = $("video-preset");
   const cur = wantPreset() || def;
   sel.replaceChildren();
@@ -227,7 +228,7 @@ function fillPresets(presets, def) {
   for (const n of names) {
     const o = document.createElement("option");
     o.value = n;
-    o.textContent = `${n} (${(presets[n] / 1e6).toFixed(0)} Mbit/s)`;
+    o.textContent = `${n} (up to ${(presets[n] / 1e6).toFixed(0)} Mbit/s)`;
     sel.append(o);
   }
   sel.value = names.includes(cur) ? cur : def;
@@ -395,6 +396,13 @@ const webrtcSource = {
     if (typeof RTCPeerConnection === "undefined") throw new Error("This browser has no WebRTC.");
     const pc = new RTCPeerConnection({ iceServers: [] });
     const tr = pc.addTransceiver("video", { direction: "recvonly" });
+    // Ask for the smallest jitter buffer: on a LAN the picture should be
+    // shown as soon as it is decoded.
+    const lowDelay = (r) => {
+      if ("jitterBufferTarget" in r) r.jitterBufferTarget = 0;
+      if ("playoutDelayHint" in r) r.playoutDelayHint = 0;
+    };
+    lowDelay(tr.receiver);
     let offered = false;
     const early = [];
     let cb = 0;
@@ -442,6 +450,7 @@ const webrtcSource = {
       },
     };
     pc.ontrack = (e) => {
+      lowDelay(e.receiver);
       rtcVideo.srcObject = e.streams[0] || new MediaStream([e.track]);
       rtcVideo.hidden = false;
       video.hidden = true;
@@ -468,6 +477,12 @@ function videoMode() {
 
 function applyVideoMode() {
   const m = videoMode();
+  if (!$("video-preset").options.length) {
+    try {
+      const c = JSON.parse(load("h264-presets") || "null");
+      if (c && c.presets) fillPresets(c.presets, c.def);
+    } catch (_) { /* no cached presets */ }
+  }
   $("video-mode").value = m;
   $("video-preset").hidden = m === "mjpeg";
   player.source = SOURCES[m];
@@ -484,6 +499,7 @@ $("video-mode").addEventListener("change", () => {
 
 $("video-preset").addEventListener("change", () => {
   const p = $("video-preset").value;
+  if (!p) return;
   store("h264-preset", p);
   sendJSON(h264.sock, { t: "preset", preset: p });
   $("screen").focus();
