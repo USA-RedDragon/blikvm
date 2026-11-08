@@ -59,6 +59,7 @@ class Qemu:
             "-device", "virtio-blk-pci,drive=hd0",
             "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22",
             "-device", "virtio-net-pci,netdev=n0",
+            "-object", f"filter-dump,id=f0,netdev=n0,file={WORK}/net.pcap",
             "-device", "virtio-rng-pci",
             "-serial", "stdio",
         ]
@@ -299,11 +300,71 @@ def first_boot(q):
     q.send("exit\r")
 
     ssh("sudo sh -c 'echo persist-123 > /data/persist-test'")
+    rc, out = ssh("cat /data/dhcp/eth0.ip", check_rc=False)
+    check("the DHCP lease address is saved on /data", out.strip() == "10.0.2.15", out.strip())
+    global DHCP_MARK
+    DHCP_MARK = check_dhcp_first_boot()
     return host_key()
 
 
 def reboot(q):
     ssh("sudo reboot", check_rc=False)
+
+
+def dhcp_packets(path=f"{WORK}/net.pcap"):
+    """Return (message type, options dict) for each DHCP packet a client sent, in order."""
+    import struct
+    with open(path, "rb") as f:
+        data = f.read()
+    pos, out = 24, []
+    while pos + 16 <= len(data):
+        incl = struct.unpack_from("<I", data, pos + 8)[0]
+        frame = data[pos + 16:pos + 16 + incl]
+        pos += 16 + incl
+        if len(frame) < 42 or frame[12:14] != b"\x08\x00" or frame[23] != 17:
+            continue
+        ihl = (frame[14] & 0x0F) * 4
+        udp = 14 + ihl
+        sport, dport = struct.unpack_from(">HH", frame, udp)
+        if (sport, dport) != (68, 67):
+            continue
+        bootp = frame[udp + 8:]
+        if bootp[236:240] != b"\x63\x82\x53\x63":
+            continue
+        opts, i = {}, 240
+        while i < len(bootp) and bootp[i] != 255:
+            if bootp[i] == 0:
+                i += 1
+                continue
+            code, ln = bootp[i], bootp[i + 1]
+            opts[code] = bootp[i + 2:i + 2 + ln]
+            i += 2 + ln
+        out.append((opts.get(53, b"\0")[0], opts))
+    return out
+
+
+def check_dhcp_first_boot():
+    pkts = dhcp_packets()
+    disc = [o for t, o in pkts if t == 1]
+    check("DHCP sends the hostname (option 12)", disc and disc[0].get(12) == b"blikvm",
+          str(disc[0].get(12) if disc else None))
+    cid = disc[0].get(61) if disc else None
+    check("DHCP sends the MAC as client identifier (option 61)", cid and cid[0] == 1 and len(cid) == 7,
+          cid.hex() if cid else "")
+    return len(pkts), cid
+
+
+def check_dhcp_after_reboot(start, cid1):
+    pkts = dhcp_packets()
+    before, after = pkts[:start], pkts[start:]
+    check("no DHCPRELEASE is sent on reboot", not [t for t, _ in pkts if t == 7],
+          str([t for t, _ in pkts]))
+    disc = [o for t, o in after if t in (1, 3)]
+    req = disc[0].get(50) if disc else None
+    check("after a reboot DHCP asks for the previous address (option 50)",
+          req is not None and ".".join(str(b) for b in req) == "10.0.2.15",
+          ".".join(str(b) for b in req) if req else str(disc[:1]))
+    check("the client identifier is the same after a reboot", disc and disc[0].get(61) == cid1, "")
 
 
 def second_boot(q, key1):
@@ -312,6 +373,7 @@ def second_boot(q, key1):
     check("U-Boot saw the confirmed state after boot 1", counts == ("A B", "3", "3"), str(counts))
     q.expect(r"blikvm-slot: slot A confirmed")
     wait_ssh()
+    check_dhcp_after_reboot(*DHCP_MARK)
     rc, out = ssh("cat /data/persist-test")
     check("/data content survives a reboot", out.strip() == "persist-123", out.strip())
     key2 = host_key()

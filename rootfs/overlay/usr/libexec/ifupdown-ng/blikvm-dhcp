@@ -1,0 +1,26 @@
+#!/bin/sh
+# DHCP with busybox udhcpc that asks for the last leased address (kept on
+# /data) and, unlike the stock dhcp executor, does not release the lease
+# on shutdown, so the server keeps the address for this client.
+[ -n "$VERBOSE" ] && set -x
+
+pidfile="/run/udhcpc.$IFACE.pid"
+leasefile="/data/dhcp/$IFACE.ip"
+
+case "$PHASE" in
+up)
+	set -- -b -p "$pidfile" -i "$IFACE" -x "hostname:$(hostname)"
+	if [ -r "$leasefile" ]; then
+		ip=$(head -n 1 "$leasefile")
+		case "$ip" in
+		*[!0-9.]* | "") ;;
+		*) set -- "$@" -r "$ip" ;;
+		esac
+	fi
+	${MOCK} /sbin/udhcpc "$@"
+	;;
+down)
+	[ -r "$pidfile" ] && ${MOCK} kill "$(cat "$pidfile")"
+	;;
+esac
+exit 0

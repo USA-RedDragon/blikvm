@@ -57,7 +57,7 @@ start() {
 	eend $? || return 1
 
 	if [ "${opts%%,*}" != ro ]; then
-		mkdir -p /data/blikvmd/images /data/ssh/hostkeys /data/ssh/authorized_keys /data/wifi
+		mkdir -p /data/blikvmd/images /data/ssh/hostkeys /data/ssh/authorized_keys /data/wifi /data/dhcp
 		chmod 0755 /data/ssh /data/ssh/authorized_keys
 		chmod 0700 /data/ssh/hostkeys /data/wifi
 		chmod 0750 /data/blikvmd

@@ -124,7 +124,7 @@ The serial console runs `getty` on the console given by `console=` on the kernel
 
 `/etc/e2fsck.conf` sets `broken_system_clock`, because `e2fsck` runs before NTP and the board has no RTC battery.
 
-Networking: `eth0` uses DHCP through busybox `udhcpc` and sends the hostname `blikvm`. IPv6 uses SLAAC from the kernel. DNS servers from DHCP go to `/run/resolv.conf`. NTP uses `pool.ntp.org` through busybox `ntpd` in client mode.
+Networking: `eth0` (and `wlan0` when Wi-Fi is on) uses DHCP through busybox `udhcpc`, started by our ifupdown-ng executor `/usr/libexec/ifupdown-ng/blikvm-dhcp`. It sends the hostname `blikvm` (option 12) and the MAC as client identifier (option 61, the busybox default). A `udhcpc` hook saves each leased address in `/data/dhcp/<iface>.ip`, and at the next boot `udhcpc -r` asks for that address again (option 50). Unlike the stock ifupdown-ng `dhcp` executor, it does not run `udhcpc -R`, so no DHCPRELEASE is sent at shutdown and the server does not free the address. Before this, every reboot released the lease and asked for no address, so a router could hand out a different one. `networking` starts after `blikvm-data` so that `/data` is mounted. IPv6 uses SLAAC from the kernel. DNS servers from DHCP go to `/run/resolv.conf`. NTP uses `pool.ntp.org` through busybox `ntpd` in client mode.
 
 ## Read-only root and writable paths
 
@@ -145,6 +145,7 @@ Persistent layout on `/data`:
 /data/blikvmd/                         blikvmd state (/var/lib/blikvmd)
 /data/blikvmd/images/                  virtual-media images
 /data/wifi/wpa_supplicant.conf         optional; enables Wi-Fi
+/data/dhcp/<iface>.ip                  last DHCP address, requested again at boot
 /data/update/                          a good place to upload an update bundle
 /data/.clock                           time of the last clean shutdown
 ```

@@ -2,8 +2,8 @@ auto lo
 iface lo inet loopback
 
 auto eth0
-iface eth0 inet dhcp
-	dhcp-hostname $(hostname)
+iface eth0
+	use blikvm-dhcp
 
-iface wlan0 inet dhcp
-	dhcp-hostname $(hostname)
+iface wlan0
+	use blikvm-dhcp

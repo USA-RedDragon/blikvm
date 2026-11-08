@@ -1,0 +1,6 @@
+#!/bin/sh
+dir=/data/dhcp
+[ -d "$dir" ] && [ -w "$dir" ] || exit 0
+[ -n "$interface" ] && [ -n "$ip" ] || exit 0
+[ "$(head -n 1 "$dir/$interface.ip" 2>/dev/null)" = "$ip" ] && exit 0
+echo "$ip" >"$dir/$interface.ip.new" && mv -f "$dir/$interface.ip.new" "$dir/$interface.ip"
