@@ -1,0 +1,268 @@
+package hid
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ReportWriter sends one input report to the host. Implementations must not
+// block for long; dropping a report when the host does not read is fine
+// because every report carries the full state.
+type ReportWriter interface {
+	WriteReport(r []byte) error
+}
+
+// LEDs is the keyboard LED state set by the host.
+type LEDs struct {
+	Num    bool `json:"num"`
+	Caps   bool `json:"caps"`
+	Scroll bool `json:"scroll"`
+}
+
+// ParseLEDs decodes a keyboard output report.
+func ParseLEDs(b byte) LEDs {
+	return LEDs{Num: b&LEDNumLock != 0, Caps: b&LEDCapsLock != 0, Scroll: b&LEDScrollLock != 0}
+}
+
+// ErrPasteBusy is returned when a paste is already running.
+var ErrPasteBusy = errors.New("a paste is already running")
+
+// Controller holds the keyboard and mouse state shared by all clients.
+type Controller struct {
+	kbdW, absW, relW ReportWriter
+	pasteDelay       time.Duration
+
+	mu      sync.Mutex
+	kbd     Keyboard
+	absBtn  byte
+	absX    int
+	absY    int
+	relBtn  byte
+	pasting bool
+
+	ledMu   sync.Mutex
+	leds    LEDs
+	ledSubs map[chan LEDs]struct{}
+}
+
+// NewController returns a controller. relW may be nil.
+func NewController(kbd, abs, rel ReportWriter, pasteDelay time.Duration) *Controller {
+	return &Controller{kbdW: kbd, absW: abs, relW: rel, pasteDelay: pasteDelay, ledSubs: map[chan LEDs]struct{}{}}
+}
+
+// HasRelative reports whether a relative mouse is configured.
+func (c *Controller) HasRelative() bool { return c.relW != nil }
+
+func (c *Controller) sendKbd() error {
+	r := c.kbd.Report()
+	return c.kbdW.WriteReport(r[:])
+}
+
+// Key presses or releases the key with the given KeyboardEvent.code.
+func (c *Controller) Key(code string, down bool) error {
+	u, ok := Usage(code)
+	if !ok {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var changed bool
+	if down {
+		changed = c.kbd.Press(u)
+	} else {
+		changed = c.kbd.Release(u)
+	}
+	if !changed {
+		return nil
+	}
+	return c.sendKbd()
+}
+
+// AbsMove moves the absolute pointer, keeping the current buttons.
+func (c *Controller) AbsMove(x, y int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.absX, c.absY = x, y
+	r := AbsReport(c.absBtn, x, y, 0, 0)
+	return c.absW.WriteReport(r[:])
+}
+
+// AbsButtons sets the absolute pointer buttons at the current position.
+func (c *Controller) AbsButtons(b byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if b == c.absBtn {
+		return nil
+	}
+	c.absBtn = b
+	r := AbsReport(b, c.absX, c.absY, 0, 0)
+	return c.absW.WriteReport(r[:])
+}
+
+// Wheel scrolls by dy (positive is up) and dx (positive is right).
+func (c *Controller) Wheel(dy, dx int) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := AbsReport(c.absBtn, c.absX, c.absY, dy, dx)
+	return c.absW.WriteReport(r[:])
+}
+
+// RelMove moves the relative mouse. Large moves are split into steps.
+func (c *Controller) RelMove(dx, dy int, buttons byte) error {
+	if c.relW == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.relBtn = buttons
+	for first := true; first || dx != 0 || dy != 0; first = false {
+		sx, sy := int(clampI8(dx)), int(clampI8(dy))
+		r := RelReport(buttons, sx, sy, 0, 0)
+		if err := c.relW.WriteReport(r[:]); err != nil {
+			return err
+		}
+		dx -= sx
+		dy -= sy
+	}
+	return nil
+}
+
+// ReleaseAll releases every key and button.
+func (c *Controller) ReleaseAll() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var errs []error
+	if c.kbd.Reset() {
+		errs = append(errs, c.sendKbd())
+	}
+	if c.absBtn != 0 {
+		c.absBtn = 0
+		r := AbsReport(0, c.absX, c.absY, 0, 0)
+		errs = append(errs, c.absW.WriteReport(r[:]))
+	}
+	if c.relW != nil && c.relBtn != 0 {
+		c.relBtn = 0
+		r := RelReport(0, 0, 0, 0, 0)
+		errs = append(errs, c.relW.WriteReport(r[:]))
+	}
+	return errors.Join(errs...)
+}
+
+// MaxPaste is the largest text Paste accepts, in bytes.
+const MaxPaste = 64 << 10
+
+// Paste types ASCII text with the US layout. It returns the number of
+// characters that have no US keystroke and were skipped.
+func (c *Controller) Paste(ctx context.Context, text string) (int, error) {
+	if len(text) > MaxPaste {
+		return 0, errors.New("text too long")
+	}
+	c.mu.Lock()
+	if c.pasting {
+		c.mu.Unlock()
+		return 0, ErrPasteBusy
+	}
+	c.pasting = true
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.pasting = false
+		c.mu.Unlock()
+	}()
+	if err := c.ReleaseAll(); err != nil {
+		return 0, err
+	}
+	skipped := 0
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	for _, r := range text {
+		s, ok := CharStroke(r)
+		if !ok {
+			skipped++
+			continue
+		}
+		if err := c.stroke(ctx, s); err != nil {
+			_ = c.ReleaseAll()
+			return skipped, err
+		}
+	}
+	return skipped, c.ReleaseAll()
+}
+
+func (c *Controller) stroke(ctx context.Context, s Stroke) error {
+	c.mu.Lock()
+	c.kbd.Reset()
+	if s.Shift {
+		c.kbd.Press(0xe1)
+	}
+	c.kbd.Press(s.Usage)
+	err := c.sendKbd()
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := sleep(ctx, c.pasteDelay); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.kbd.Reset()
+	err = c.sendKbd()
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return sleep(ctx, c.pasteDelay)
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// SetLEDs records the host LED state and notifies subscribers.
+func (c *Controller) SetLEDs(l LEDs) {
+	c.ledMu.Lock()
+	defer c.ledMu.Unlock()
+	if l == c.leds {
+		return
+	}
+	c.leds = l
+	for ch := range c.ledSubs {
+		select {
+		case <-ch:
+		default:
+		}
+		ch <- l
+	}
+}
+
+// LEDs returns the current LED state.
+func (c *Controller) LEDs() LEDs {
+	c.ledMu.Lock()
+	defer c.ledMu.Unlock()
+	return c.leds
+}
+
+// SubscribeLEDs returns a channel that receives LED changes and a cancel func.
+func (c *Controller) SubscribeLEDs() (<-chan LEDs, func()) {
+	ch := make(chan LEDs, 1)
+	c.ledMu.Lock()
+	c.ledSubs[ch] = struct{}{}
+	c.ledMu.Unlock()
+	return ch, func() {
+		c.ledMu.Lock()
+		delete(c.ledSubs, ch)
+		c.ledMu.Unlock()
+	}
+}
