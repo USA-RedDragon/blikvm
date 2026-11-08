@@ -25,22 +25,14 @@ RUN git clone --branch v${UBOOT_VERSION} --depth 1 --single-branch https://githu
 FROM alpine AS build-trusted-firmware-a
 
 RUN apk add --no-cache \
-    llvm \
-    clang \
     make \
-    lld
+    gcc-aarch64-none-elf
 
 COPY --from=src-trusted-firmware-a /usr/src/trusted-firmware-a /usr/src/trusted-firmware-a
 
 WORKDIR /usr/src/trusted-firmware-a
 
-ENV CC=clang
-ENV AR=llvm-ar
-ENV LD=ld.lld
-ENV STRIP=llvm-strip
-ENV OBJCOPY=llvm-objcopy
-ENV OBJDUMP=llvm-objdump
-ENV READELF=llvm-readelf
+ENV CROSS_COMPILE=aarch64-none-elf-
 
 RUN make -j$(nproc) PLAT=sun50i_h616 bl31
 
