@@ -127,9 +127,12 @@ func (s *Server) handleVideoWS(w http.ResponseWriter, r *http.Request) {
 	for k, b := range s.d.H264Presets {
 		presets[k] = b
 	}
-	profile := "main"
-	if s.d.H264Profile != "" {
+	profile := s.d.H264.Profile()
+	if profile == "" {
 		profile = s.d.H264Profile
+	}
+	if profile == "" {
+		profile = "main"
 	}
 	if err := v.send(map[string]any{"t": "hello", "presets": presets, "preset": s.d.H264Preset,
 		"profile": profile, "webrtc": s.d.RTC != nil, "header_len": VideoHeaderLen}); err != nil {
