@@ -18,10 +18,11 @@ type Session struct {
 	cred    [32]byte
 }
 
-// CredMatches reports whether hash is the password hash the session was created with.
-func (sess *Session) CredMatches(hash string) bool {
-	h := sha256.Sum256([]byte(hash))
-	return hash != "" && subtle.ConstantTimeCompare(h[:], sess.cred[:]) == 1
+// CredMatches reports whether cred is the credential the session was
+// created with. The credential changes when the password changes.
+func (sess *Session) CredMatches(cred string) bool {
+	h := sha256.Sum256([]byte(cred))
+	return cred != "" && subtle.ConstantTimeCompare(h[:], sess.cred[:]) == 1
 }
 
 // Sessions keeps sessions in memory, and in a file after Persist.
@@ -57,12 +58,12 @@ func randToken() string {
 
 func key(token string) [32]byte { return sha256.Sum256([]byte(token)) }
 
-// Create starts a session bound to the user's current password hash and
+// Create starts a session bound to the user's current credential and
 // returns its secret token.
-func (s *Sessions) Create(user, passwordHash string) (string, *Session) {
+func (s *Sessions) Create(user, cred string) (string, *Session) {
 	tok := randToken()
 	now := s.now()
-	sess := &Session{User: user, CSRF: randToken(), Created: now, seen: now, cred: sha256.Sum256([]byte(passwordHash))}
+	sess := &Session{User: user, CSRF: randToken(), Created: now, seen: now, cred: sha256.Sum256([]byte(cred))}
 	s.mu.Lock()
 	s.m[key(tok)] = sess
 	s.changedLocked()
