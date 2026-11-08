@@ -1,0 +1,1408 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 15:50:09 -0600
+Subject: [PATCH 17/22] misc: sun50i-ve: encode H.264 with the Hardened BliKVM
+ encoder
+
+Run the imported encoder under the sun50i-ve interface. The register plan and the sets of reconstruction buffers (ve_enc_plan.c) stay as they are, except that the picture's chroma address is given (it is a surface of the session) and a frame may have four header units of up to 256 bytes. The flow of a frame from ve_enc.c moves to sun50i_ve_h264.c: the picture is not copied in, the engine is shared with the JPEG decoder through ve_run(), and passes are named by number and mapped onto the plan's AGAIN, EARLIER and STAY flags.
+
+The probe, power and interrupt code of ve_enc.c and ve_hw.c is dropped: the sun50i-ve core does that. This also removes the remove path that returned int, the unbounded mod_rate parameter, and the second driver for the cedrus compatible.
+---
+ drivers/misc/sun50i-ve/Makefile         |   2 +-
+ drivers/misc/sun50i-ve/sun50i_ve.c      |   9 +-
+ drivers/misc/sun50i-ve/sun50i_ve.h      |  25 +-
+ drivers/misc/sun50i-ve/sun50i_ve_h264.c | 380 ++++++++++++++-
+ drivers/misc/sun50i-ve/ve_enc.c         | 614 ------------------------
+ drivers/misc/sun50i-ve/ve_enc_abi.h     |   6 +-
+ drivers/misc/sun50i-ve/ve_enc_plan.c    |   2 +-
+ drivers/misc/sun50i-ve/ve_enc_plan.h    |   5 +-
+ drivers/misc/sun50i-ve/ve_hw.c          | 127 -----
+ drivers/misc/sun50i-ve/ve_hw.h          |  59 ---
+ 10 files changed, 392 insertions(+), 837 deletions(-)
+ delete mode 100644 drivers/misc/sun50i-ve/ve_enc.c
+ delete mode 100644 drivers/misc/sun50i-ve/ve_hw.c
+ delete mode 100644 drivers/misc/sun50i-ve/ve_hw.h
+
+diff --git a/drivers/misc/sun50i-ve/Makefile b/drivers/misc/sun50i-ve/Makefile
+index 1f538d115..d330e5490 100644
+--- a/drivers/misc/sun50i-ve/Makefile
++++ b/drivers/misc/sun50i-ve/Makefile
+@@ -1,3 +1,3 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_SUN50I_VE) += sun50i-ve.o
+-sun50i-ve-y := sun50i_ve.o sun50i_ve_jpeg.o sun50i_ve_h264.o
++sun50i-ve-y := sun50i_ve.o sun50i_ve_jpeg.o sun50i_ve_h264.o ve_enc_plan.o
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve.c b/drivers/misc/sun50i-ve/sun50i_ve.c
+index 14e281408..a2cbf8e9f 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve.c
++++ b/drivers/misc/sun50i-ve/sun50i_ve.c
+@@ -283,7 +283,6 @@ static int ve_open(struct inode *inode, struct file *file)
+ 		return -ENOMEM;
+ 
+ 	s->ve = ve;
+-	s->ref_set = -1;
+ 	mutex_init(&s->lock);
+ 
+ 	mutex_lock(&ve->lock);
+@@ -371,7 +370,8 @@ static long ve_ioctl_info(struct ve_session *s, void __user *arg)
+ 	struct ve_dev *ve = s->ve;
+ 	struct sun50i_ve_info info = {
+ 		.abi_version = SUN50I_VE_ABI_VERSION,
+-		.caps = SUN50I_VE_CAP_JPEG_DECODE,
++		.caps = SUN50I_VE_CAP_JPEG_DECODE | SUN50I_VE_CAP_H264_ENCODE |
++			SUN50I_VE_CAP_H264_CABAC,
+ 		.hw_version = ve->hw_version,
+ 		.hw_id = { ve->hw_id[0], ve->hw_id[1] },
+ 		.mod_clock_hz = ve->mod_rate,
+@@ -430,9 +430,6 @@ static u32 ve_configure(struct ve_session *s, struct sun50i_ve_config *c)
+ 	s->luma_rows = aligned_h;
+ 	s->chroma_offset = PAGE_ALIGN(s->luma_stride * aligned_h);
+ 	s->surface_bytes = s->chroma_offset + s->luma_stride * aligned_h / 2;
+-	s->ref_set = -1;
+-	s->num_kept = 0;
+-	s->next_pass_id = 1;
+ 
+ 	for (i = 0; i < c->num_surfaces; i++) {
+ 		ret = ve_buf_alloc(ve, &s->surfaces[i], VE_BUF_SG,
+@@ -459,7 +456,7 @@ static u32 ve_configure(struct ve_session *s, struct sun50i_ve_config *c)
+ 	c->chroma_stride = s->luma_stride;
+ 	c->chroma_offset = s->chroma_offset;
+ 	c->surface_bytes = s->surface_bytes;
+-	c->stream_bytes = s->stream.size;
++	c->stream_bytes = ve_h264_stream_bytes(s);
+ 
+ 	return SUN50I_VE_ST_OK;
+ 
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve.h b/drivers/misc/sun50i-ve/sun50i_ve.h
+index a6ee74e11..27969acf0 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve.h
++++ b/drivers/misc/sun50i-ve/sun50i_ve.h
+@@ -159,8 +159,7 @@
+ #define VE_MIN_ENC_HEIGHT		64
+ #define VE_MAX_WIDTH			1920
+ #define VE_MAX_HEIGHT			1088
+-#define VE_NUM_SETS			3
+-#define VE_MAX_PASSES			(VE_NUM_SETS - 1)
++#define VE_MAX_PASSES			2
+ 
+ enum ve_engine {
+ 	VE_ENGINE_NONE,
+@@ -211,16 +210,7 @@ struct ve_dev {
+ 	atomic_t faults;
+ };
+ 
+-struct ve_set {
+-	struct ve_buf rec;
+-	struct ve_buf subpix;
+-	size_t rec_luma_size;
+-};
+-
+-struct ve_pass {
+-	int set;
+-	u32 id;
+-};
++struct ve_h264;
+ 
+ struct ve_session {
+ 	struct ve_dev *ve;
+@@ -236,15 +226,7 @@ struct ve_session {
+ 	u32 surface_bytes;
+ 	struct ve_buf surfaces[SUN50I_VE_MAX_SURFACES];
+ 	struct ve_buf jpeg;
+-
+-	struct ve_buf stream;
+-	struct ve_buf mb_info;
+-	struct ve_set sets[VE_NUM_SETS];
+-	int ref_set;
+-	unsigned int num_kept;
+-	struct ve_pass kept[VE_MAX_PASSES];
+-	u32 next_pass_id;
+-	u8 headers[SUN50I_VE_MAX_UNITS * SUN50I_VE_MAX_UNIT_BYTES];
++	struct ve_h264 *h264;
+ };
+ 
+ static inline u32 ve_read(struct ve_dev *ve, u32 reg)
+@@ -268,5 +250,6 @@ int ve_jpeg_decode(struct ve_session *s, struct sun50i_ve_decode *req);
+ int ve_h264_alloc(struct ve_session *s);
+ void ve_h264_free(struct ve_session *s);
+ int ve_h264_encode(struct ve_session *s, struct sun50i_ve_encode *req);
++u32 ve_h264_stream_bytes(struct ve_session *s);
+ 
+ #endif
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve_h264.c b/drivers/misc/sun50i-ve/sun50i_ve_h264.c
+index bc5ebb287..a841b68d9 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve_h264.c
++++ b/drivers/misc/sun50i-ve/sun50i_ve_h264.c
+@@ -1,21 +1,395 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+  * Allwinner H616 video engine: H.264 encoder.
++ *
++ * The encoder is the one of Hardened BliKVM (woffko/Hardened-BliKVM,
++ * kernel/hardened-blikvm-ve, GPL-2.0-only): its register plan and its sets
++ * of reconstruction buffers are ve_enc_plan.c, and the flow of a frame
++ * here (buffers, carrying out the plan, the checks of the result) is that
++ * of its ve_enc.c, fitted to the sun50i-ve interface: the picture is a
++ * surface of the session, the engine is shared with the JPEG decoder, and
++ * the passes are named by number.
+  */
+ 
++#include <linux/dma-mapping.h>
++#include <linux/iopoll.h>
++#include <linux/reset.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++
+ #include "sun50i_ve.h"
++#include "ve_enc_plan.h"
+ 
+-int ve_h264_alloc(struct ve_session *s)
++/* The bit writer answers at once; this is how long it is waited for. */
++#define VE_ENC_PUT_TIMEOUT_US	1000
++
++struct ve_h264 {
++	struct ve_enc_geometry geometry;
++	struct ve_enc_addresses addresses;
++	struct ve_buf stream;
++	struct ve_buf rec[VE_ENC_SETS];
++	struct ve_buf subpixel[VE_ENC_SETS];
++	struct ve_buf mb_info;
++	struct ve_enc_sets sets;
++	/* The pass numbers of the sets' reference, last and earlier pass. */
++	u32 reference_id;
++	u32 last_id;
++	u32 earlier_id;
++	u32 next_id;
++	/* The bytes of the stream buffer the processor has read. */
++	size_t stream_read;
++	u8 headers[SUN50I_VE_MAX_UNITS * SUN50I_VE_MAX_UNIT_BYTES];
++	struct ve_enc_unit units[VE_ENC_MAX_UNITS];
++	struct ve_enc_op ops[VE_ENC_MAX_OPS];
++};
++
++static_assert(SUN50I_VE_MAX_UNITS == VE_ENC_MAX_UNITS);
++static_assert(SUN50I_VE_MAX_UNIT_BYTES <= VE_ENC_MAX_UNIT_BYTES + 1);
++static_assert(VE_MAX_PASSES == VE_ENC_SETS - 1);
++
++u32 ve_h264_stream_bytes(struct ve_session *s)
+ {
+-	return -ENODEV;
++	return s->h264 ? s->h264->geometry.stream_bytes : 0;
++}
++
++static int ve_h264_buf(struct ve_session *s, struct ve_buf *buf,
++		       enum ve_buf_kind kind, size_t size)
++{
++	int ret = ve_buf_alloc(s->ve, buf, kind, size);
++
++	/* The encoder block's address registers count in 256 bytes. */
++	if (!ret && (buf->dma & (VE_ENC_PAGE - 1))) {
++		ve_buf_free(s->ve, buf);
++		ret = -ENXIO;
++	}
++	return ret;
+ }
+ 
+ void ve_h264_free(struct ve_session *s)
+ {
++	struct ve_h264 *h = s->h264;
++	unsigned int set;
++
++	if (!h)
++		return;
++
++	ve_buf_free(s->ve, &h->stream);
++	for (set = 0; set < VE_ENC_SETS; set++) {
++		ve_buf_free(s->ve, &h->rec[set]);
++		ve_buf_free(s->ve, &h->subpixel[set]);
++	}
++	ve_buf_free(s->ve, &h->mb_info);
++	kfree(h);
++	s->h264 = NULL;
++}
++
++int ve_h264_alloc(struct ve_session *s)
++{
++	struct ve_h264 *h;
++	unsigned int set;
++	int ret;
++
++	h = kzalloc(sizeof(*h), GFP_KERNEL);
++	if (!h)
++		return -ENOMEM;
++	s->h264 = h;
++
++	ret = ve_enc_geometry(s->width, s->height,
++			      (s->flags & SUN50I_VE_CONFIG_CABAC) ?
++			      VE_ENC_CABAC : 0, &h->geometry);
++	if (ret)
++		goto err;
++
++	ret = ve_h264_buf(s, &h->stream, VE_BUF_PAGES,
++			  h->geometry.stream_bytes);
++	for (set = 0; !ret && set < VE_ENC_SETS; set++) {
++		ret = ve_h264_buf(s, &h->rec[set], VE_BUF_COHERENT,
++				  h->geometry.rec_bytes);
++		if (!ret)
++			ret = ve_h264_buf(s, &h->subpixel[set], VE_BUF_COHERENT,
++					  h->geometry.subpixel_bytes);
++	}
++	if (!ret)
++		ret = ve_h264_buf(s, &h->mb_info, VE_BUF_COHERENT,
++				  h->geometry.mb_info_bytes);
++	if (ret)
++		goto err;
++
++	h->addresses.stream = lower_32_bits(h->stream.dma);
++	for (set = 0; set < VE_ENC_SETS; set++) {
++		h->addresses.rec[set] = lower_32_bits(h->rec[set].dma);
++		h->addresses.subpixel[set] = lower_32_bits(h->subpixel[set].dma);
++	}
++	h->addresses.mb_info = lower_32_bits(h->mb_info.dma);
++	ve_enc_sets_reset(&h->sets);
++	h->next_id = 1;
++
++	return 0;
++
++err:
++	ve_h264_free(s);
++	return ret;
++}
++
++/*
++ * Carries the plan out up to its start, which is left to ve_run(). The
++ * index of the start, or -EIO if the bit writer is not ready.
++ */
++static int ve_h264_run_plan(struct ve_dev *ve, const struct ve_enc_op *ops,
++			    unsigned int count)
++{
++	unsigned int at;
++	u32 value;
++
++	for (at = 0; at < count; at++) {
++		const struct ve_enc_op *op = &ops[at];
++
++		switch (op->kind) {
++		case VE_ENC_OP_WRITE:
++			ve_write(ve, op->reg, op->value);
++			break;
++		case VE_ENC_OP_UPDATE:
++			value = ve_read(ve, op->reg);
++			ve_write(ve, op->reg, (value & ~op->clear) | op->value);
++			break;
++		case VE_ENC_OP_PUT:
++			if (readl_poll_timeout_atomic(ve->regs + VE_ENC_REG_STATUS,
++						      value,
++						      value & VE_ENC_STATUS_PUT_READY,
++						      1, VE_ENC_PUT_TIMEOUT_US))
++				return -EIO;
++			ve_write(ve, VE_ENC_REG_PUT_DATA, op->value);
++			ve_write(ve, VE_ENC_REG_TRIGGER,
++				 VE_ENC_TRIGGER_PUT | (u32)op->bits << 8);
++			break;
++		case VE_ENC_OP_START:
++			return at;
++		}
++	}
++	return -EIO;
++}
++
++static bool ve_h264_nal_ok(u8 header, bool last, bool key)
++{
++	unsigned int type = header & 0x1f;
++	unsigned int ref_idc = (header >> 5) & 3;
++
++	if (header & 0x80)
++		return false;
++	if (last)
++		return type == 1 || (key && type == 5 && ref_idc);
++	if (type == 7 || type == 8)
++		return ref_idc;
++	return type == 6 || type == 9;
++}
++
++/* The request's units, copied once, checked, as the plan takes them. */
++static u32 ve_h264_units(struct ve_h264 *h, struct sun50i_ve_encode *req)
++{
++	unsigned int i, off = 0, total = 0;
++	bool key = req->flags & SUN50I_VE_ENC_KEY;
++
++	if (req->num_units < 1 || req->num_units > SUN50I_VE_MAX_UNITS)
++		return SUN50I_VE_ST_INVALID;
++	for (i = 0; i < SUN50I_VE_MAX_UNITS; i++) {
++		u32 bits = req->unit_bits[i];
++
++		if (i >= req->num_units) {
++			if (bits)
++				return SUN50I_VE_ST_INVALID;
++			continue;
++		}
++		if (bits < 8 || bits > 8 * SUN50I_VE_MAX_UNIT_BYTES)
++			return SUN50I_VE_ST_INVALID;
++		total += DIV_ROUND_UP(bits, 8);
++	}
++
++	if (copy_from_user(h->headers, u64_to_user_ptr(req->headers), total))
++		return SUN50I_VE_ST_FAULT;
++
++	for (i = 0; i < req->num_units; i++) {
++		struct ve_enc_unit *unit = &h->units[i];
++		u32 bits = req->unit_bits[i];
++
++		if (!ve_h264_nal_ok(h->headers[off], i == req->num_units - 1,
++				    key))
++			return SUN50I_VE_ST_INVALID;
++		unit->header = h->headers[off];
++		unit->reserved = 0;
++		unit->bits = bits - 8;
++		memset(unit->payload, 0, sizeof(unit->payload));
++		memcpy(unit->payload, &h->headers[off + 1],
++		       DIV_ROUND_UP(bits, 8) - 1);
++		off += DIV_ROUND_UP(bits, 8);
++	}
++
++	return SUN50I_VE_ST_OK;
++}
++
++/*
++ * The flags of the plan's sets for a reference_pass: 0 or the reference
++ * keeps the reference, the last or the earlier pass becomes it.
++ */
++static int ve_h264_reference_flags(struct ve_h264 *h, u32 pass, u32 *flags)
++{
++	if (!pass || pass == h->reference_id)
++		*flags = h->sets.last != VE_ENC_NONE ? VE_ENC_AGAIN :
++						       VE_ENC_STAY;
++	else if (pass == h->last_id)
++		*flags = 0;
++	else if (pass == h->earlier_id)
++		*flags = VE_ENC_EARLIER;
++	else
++		return -ENOENT;
++	return 0;
++}
++
++static void ve_h264_done(struct ve_h264 *h, u32 flags,
++			 const struct ve_enc_pass *pass)
++{
++	u32 reference_id;
++
++	if (flags & VE_ENC_EARLIER)
++		reference_id = h->earlier_id;
++	else if (flags & (VE_ENC_AGAIN | VE_ENC_STAY))
++		reference_id = h->reference_id;
++	else
++		reference_id = h->last_id;
++
++	h->earlier_id = (flags & VE_ENC_AGAIN) ? h->last_id : 0;
++	h->last_id = h->next_id++;
++	h->reference_id = reference_id;
++	ve_enc_sets_done(&h->sets, flags, pass);
++}
++
++static void ve_h264_failed(struct ve_h264 *h)
++{
++	/*
++	 * What the engine left in the buffers is no frame: the stream
++	 * begins again with a key frame.
++	 */
++	ve_enc_sets_reset(&h->sets);
++	h->reference_id = 0;
++	h->last_id = 0;
++	h->earlier_id = 0;
+ }
+ 
+ int ve_h264_encode(struct ve_session *s, struct sun50i_ve_encode *req)
+ {
+-	req->status = SUN50I_VE_ST_UNAVAILABLE;
++	struct ve_dev *ve = s->ve;
++	struct ve_h264 *h = s->h264;
++	struct ve_buf *surface;
++	struct ve_enc_request request;
++	struct ve_enc_pass pass;
++	u32 flags, hw_status, bits = 0;
++	unsigned int count;
++	u64 ns = 0;
++	int ret;
++
++	if (req->flags & ~(SUN50I_VE_ENC_KEY | SUN50I_VE_ENC_WIDE_SEARCH) ||
++	    req->surface >= s->num_surfaces || req->qp > 51 ||
++	    req->cabac_init_idc > 2 || req->deblocking_filter_idc > 2 ||
++	    req->alpha_offset_div2 < -6 || req->alpha_offset_div2 > 6 ||
++	    req->beta_offset_div2 < -6 || req->beta_offset_div2 > 6 ||
++	    req->stream_capacity < h->geometry.stream_bytes) {
++		req->status = SUN50I_VE_ST_INVALID;
++		return 0;
++	}
++
++	req->status = ve_h264_units(h, req);
++	if (req->status)
++		return 0;
++
++	if (ve_h264_reference_flags(h, req->reference_pass, &flags)) {
++		req->status = SUN50I_VE_ST_NO_PASS;
++		return 0;
++	}
++	if (req->flags & SUN50I_VE_ENC_KEY)
++		flags |= VE_ENC_KEY;
++	if (req->flags & SUN50I_VE_ENC_WIDE_SEARCH)
++		flags |= VE_ENC_WIDE;
++
++	request.flags = flags;
++	request.qp = req->qp;
++	request.unit_count = req->num_units;
++	request.units = h->units;
++	if (ve_enc_check_frame(&request, &h->sets, 1, &pass)) {
++		req->status = SUN50I_VE_ST_NO_REFERENCE;
++		return 0;
++	}
++
++	surface = &s->surfaces[req->surface];
++	h->addresses.input = lower_32_bits(surface->dma);
++	h->addresses.chroma = lower_32_bits(surface->dma + s->chroma_offset);
++	count = ve_enc_plan(&h->geometry, &h->addresses, &request, &pass,
++			    h->ops, VE_ENC_MAX_OPS);
++	if (!count) {
++		req->status = SUN50I_VE_ST_INVALID;
++		return 0;
++	}
++
++	if (mutex_lock_interruptible(&ve->hw_lock))
++		return -ERESTARTSYS;
++
++	reset_control_reset(ve->rstc);
++	/* What the processor read of the last frame goes back to the device. */
++	if (h->stream_read)
++		dma_sync_single_for_device(ve->dev, h->stream.dma,
++					   h->stream_read, DMA_FROM_DEVICE);
++	h->stream_read = 0;
++
++	ret = ve_h264_run_plan(ve, h->ops, count);
++	if (ret >= 0)
++		ret = ve_run(ve, VE_ENGINE_ENC, VE_ENC_REG_TRIGGER,
++			     VE_ENC_TRIGGER_START, &hw_status, &ns);
++	else
++		hw_status = ve_read(ve, VE_AVC_STATUS);
++
++	req->hw_status = hw_status;
++	req->hw_time_ns = ns;
++	if (!ret) {
++		bits = ve_read(ve, VE_ENC_REG_LENGTH);
++		req->stat[0] = ve_read(ve, VE_AVC_STAT_MAD);
++		req->stat[1] = ve_read(ve, VE_AVC_STAT_RESIDUAL_BITS);
++		req->stat[2] = ve_read(ve, VE_AVC_STAT_HEADER_BITS);
++		req->stat[3] = ve_read(ve, VE_AVC_STAT_ME_INFO);
++		if ((hw_status & VE_AVC_STATUS_IRQ) != VE_AVC_STATUS_FINISH)
++			req->status = (hw_status & VE_AVC_STATUS_STALL) ?
++				      SUN50I_VE_ST_STREAM_FULL :
++				      SUN50I_VE_ST_ENGINE_ERROR;
++		else if (!bits || (bits & 7) || bits / 8 > h->stream.size)
++			req->status = SUN50I_VE_ST_ENGINE_ERROR;
++	} else {
++		req->status = ret == -ETIMEDOUT ? SUN50I_VE_ST_TIMEOUT :
++						  SUN50I_VE_ST_ENGINE_ERROR;
++	}
++	/* The engine must not go on with the buffers after a failure. */
++	if (req->status)
++		reset_control_reset(ve->rstc);
++	ve_write(ve, VE_MODE, VE_MODE_DEC_DISABLED);
++
++	mutex_unlock(&ve->hw_lock);
++
++	if (req->status) {
++		ve_h264_failed(h);
++		memset(req->stat, 0, sizeof(req->stat));
++		return 0;
++	}
++
++	h->stream_read = bits / 8;
++	dma_sync_single_for_cpu(ve->dev, h->stream.dma, h->stream_read,
++				DMA_FROM_DEVICE);
++	if (copy_to_user(u64_to_user_ptr(req->stream), h->stream.vaddr,
++			 bits / 8)) {
++		ve_h264_failed(h);
++		req->status = SUN50I_VE_ST_FAULT;
++		memset(req->stat, 0, sizeof(req->stat));
++		return 0;
++	}
++
++	ve_h264_done(h, flags, &pass);
++	req->pass_id = h->last_id;
++	req->bytes_used = bits / 8;
++
+ 	return 0;
+ }
+diff --git a/drivers/misc/sun50i-ve/ve_enc.c b/drivers/misc/sun50i-ve/ve_enc.c
+deleted file mode 100644
+index 9ab7d9d0d..000000000
+--- a/drivers/misc/sun50i-ve/ve_enc.c
++++ /dev/null
+@@ -1,614 +0,0 @@
+-// SPDX-License-Identifier: GPL-2.0-only
+-/*
+- * The encoder driver of Hardened BliKVM for the H616's video engine
+- * (docs/design/h616-ve-encoder-driver-v1.md). It gives one client the
+- * engine's H.264 encoder and nothing else of the engine: the client says
+- * which picture is to be encoded at which QP and gives the bits of the
+- * frame's headers; every register and every address is the driver's.
+- *
+- * The engine has no IOMMU in front of it on this board. Whatever stands in
+- * its address registers when an encode starts is where it reads and
+- * writes. So the addresses come from this file's own table of buffers and
+- * from nowhere else, the plan that turns a request into register
+- * operations is a plain function that is tested with random requests on
+- * the build host (ve_enc_plan.c), and the engine is reset before a buffer
+- * is freed.
+- */
+-#include <linux/delay.h>
+-#include <linux/dma-mapping.h>
+-#include <linux/fs.h>
+-#include <linux/iopoll.h>
+-#include <linux/ktime.h>
+-#include <linux/miscdevice.h>
+-#include <linux/module.h>
+-#include <linux/mod_devicetable.h>
+-#include <linux/mutex.h>
+-#include <linux/of.h>
+-#include <linux/slab.h>
+-#include <linux/spinlock.h>
+-#include <linux/uaccess.h>
+-#include <linux/wait.h>
+-
+-#include "ve_enc_abi.h"
+-#include "ve_enc_plan.h"
+-#include "ve_hw.h"
+-
+-/* The rate the decoder driver gives the engine's clock on this SoC. */
+-static unsigned long mod_rate = 600000000;
+-module_param(mod_rate, ulong, 0444);
+-MODULE_PARM_DESC(mod_rate, "rate of the engine's module clock in Hz");
+-
+-/* A 1920x1080 frame takes the engine 7 ms. */
+-#define VE_ENC_TIMEOUT_MS	200
+-/* The bit writer answers at once; this is how long it is waited for. */
+-#define VE_ENC_PUT_TIMEOUT_US	1000
+-#define VE_ENC_REG_DECODER_IP	0x0e0
+-#define VE_ENC_REG_ENCODER_IP	0x0e4
+-#define VE_ENC_REG_STATISTICS	0xb50
+-#define VE_ENC_STATUS_FINISH	BIT(0)
+-
+-/* The interface's structures are what its client was built with. */
+-static_assert(sizeof(struct ve_enc_info) == 32);
+-static_assert(sizeof(struct ve_enc_config) == 24);
+-static_assert(sizeof(struct ve_enc_unit) == 132);
+-static_assert(sizeof(struct ve_enc_frame) == 72);
+-
+-/* Memory the engine is given: coherent, or pages the processor caches. */
+-struct ve_enc_buffer {
+-	void *cpu;
+-	struct page *pages;
+-	dma_addr_t dma;
+-	size_t size;
+-	enum dma_data_direction direction;
+-};
+-
+-enum {
+-	BUFFER_INPUT,
+-	BUFFER_STREAM,
+-	/* VE_ENC_SETS of each. */
+-	BUFFER_REC,
+-	BUFFER_SUBPIXEL = BUFFER_REC + VE_ENC_SETS,
+-	BUFFER_MB_INFO = BUFFER_SUBPIXEL + VE_ENC_SETS,
+-	BUFFER_COUNT,
+-};
+-
+-struct ve_enc {
+-	struct ve_hw hw;
+-	struct miscdevice misc;
+-	/* Open and release, and every request from beginning to end. */
+-	struct mutex lock;
+-	unsigned long opened;
+-
+-	/* A stream, between a configure and the next or the close. */
+-	bool configured;
+-	struct ve_enc_geometry geometry;
+-	struct ve_enc_addresses addresses;
+-	struct ve_enc_buffer buffers[BUFFER_COUNT];
+-	/* Which sets of reconstruction buffers hold the passes made so far. */
+-	struct ve_enc_sets sets;
+-	/* A whole picture is in the input buffer. */
+-	bool have_picture;
+-	/* The bytes of the stream buffer the processor has read. */
+-	size_t stream_read;
+-
+-	u32 decoder_ip;
+-	u32 encoder_ip;
+-
+-	/* The interrupt's news. */
+-	spinlock_t irq_lock;
+-	wait_queue_head_t wait;
+-	bool came;
+-	bool unknown;
+-	bool line_off;
+-	u32 status;
+-
+-	/* Too large for a stack. */
+-	struct ve_enc_unit units[VE_ENC_MAX_UNITS];
+-	struct ve_enc_op ops[VE_ENC_MAX_OPS];
+-};
+-
+-static struct ve_enc *ve_enc_of(struct file *file)
+-{
+-	return container_of(file->private_data, struct ve_enc, misc);
+-}
+-
+-/*
+- * The encoder's interrupt, as the vendor kernel's driver handles it: with
+- * the encoder selected and a status bit and an enable bit set, the enables
+- * are cleared and the waiter is woken. Anything else cannot be quieted from
+- * here: the line is switched off until the next frame's reset.
+- */
+-static irqreturn_t ve_enc_irq(int irq, void *data)
+-{
+-	struct ve_enc *enc = data;
+-	struct ve_hw *hw = &enc->hw;
+-	unsigned long flags;
+-	bool ours = false;
+-	u32 status;
+-
+-	spin_lock_irqsave(&enc->irq_lock, flags);
+-	if (hw->powered && (ve_read(hw, VE_MODE) & VE_MODE_ENCODER)) {
+-		status = ve_read(hw, VE_AVC_STATUS) & VE_AVC_STATUS_MASK;
+-		if (status && (ve_read(hw, VE_AVC_INT_EN) & VE_AVC_INT_EN_MASK)) {
+-			ve_write(hw, VE_AVC_INT_EN,
+-				 ve_read(hw, VE_AVC_INT_EN) & ~VE_AVC_INT_EN_MASK);
+-			enc->status = status;
+-			enc->came = true;
+-			ours = true;
+-		}
+-	}
+-	if (!ours) {
+-		disable_irq_nosync(irq);
+-		enc->line_off = true;
+-		enc->unknown = true;
+-	}
+-	spin_unlock_irqrestore(&enc->irq_lock, flags);
+-
+-	wake_up(&enc->wait);
+-	return IRQ_HANDLED;
+-}
+-
+-/*
+- * The engine back to its state after power-on, nothing pending, the line
+- * on. Whatever the engine was doing with the buffers has stopped when this
+- * returns. Called with the lock held and the engine powered.
+- */
+-static void ve_enc_reset(struct ve_enc *enc)
+-{
+-	unsigned long flags;
+-	bool line_off;
+-
+-	/* No handler reads a register across the reset. */
+-	disable_irq(enc->hw.irq);
+-	ve_hw_reset(&enc->hw);
+-	spin_lock_irqsave(&enc->irq_lock, flags);
+-	line_off = enc->line_off;
+-	enc->line_off = false;
+-	enc->came = false;
+-	enc->unknown = false;
+-	enc->status = 0;
+-	spin_unlock_irqrestore(&enc->irq_lock, flags);
+-	/* Once for the handler's own switch-off, once for the one above. */
+-	if (line_off)
+-		enable_irq(enc->hw.irq);
+-	enable_irq(enc->hw.irq);
+-}
+-
+-static void ve_enc_free_buffers(struct ve_enc *enc)
+-{
+-	unsigned int index;
+-
+-	for (index = 0; index < BUFFER_COUNT; index++) {
+-		struct ve_enc_buffer *buffer = &enc->buffers[index];
+-
+-		if (buffer->pages)
+-			dma_free_pages(enc->hw.dev, buffer->size, buffer->pages,
+-				       buffer->dma, buffer->direction);
+-		else if (buffer->cpu)
+-			dma_free_coherent(enc->hw.dev, buffer->size, buffer->cpu,
+-					  buffer->dma);
+-		memset(buffer, 0, sizeof(*buffer));
+-	}
+-	enc->configured = false;
+-	ve_enc_sets_reset(&enc->sets);
+-	enc->have_picture = false;
+-	enc->stream_read = 0;
+-}
+-
+-/*
+- * One buffer of `size` bytes, zeroed, below 4 GiB and at a multiple of a
+- * page. With a direction: pages the processor caches, handed to and fro.
+- */
+-static int ve_enc_alloc(struct ve_enc *enc, unsigned int index, size_t size,
+-			enum dma_data_direction direction)
+-{
+-	struct ve_enc_buffer *buffer = &enc->buffers[index];
+-	struct device *dev = enc->hw.dev;
+-
+-	/*
+-	 * Memory that is not there is the client's answer (ENOMEM), not a
+-	 * report in the kernel's log: a client can ask for it as often as
+-	 * it likes.
+-	 */
+-	if (direction == DMA_NONE) {
+-		buffer->cpu = dma_alloc_coherent(dev, size, &buffer->dma,
+-						 GFP_KERNEL | __GFP_NOWARN);
+-	} else {
+-		buffer->pages = dma_alloc_pages(dev, size, &buffer->dma,
+-						direction,
+-						GFP_KERNEL | __GFP_NOWARN);
+-		if (buffer->pages) {
+-			buffer->cpu = page_address(buffer->pages);
+-			memset(buffer->cpu, 0, size);
+-			dma_sync_single_for_device(dev, buffer->dma, size,
+-						   direction);
+-		}
+-	}
+-	if (!buffer->cpu)
+-		return -ENOMEM;
+-	buffer->size = size;
+-	buffer->direction = direction;
+-	/* What the plan's address forms and the engine's registers can hold. */
+-	if (upper_32_bits(buffer->dma) ||
+-	    upper_32_bits((u64)buffer->dma + size) ||
+-	    (lower_32_bits(buffer->dma) & (VE_ENC_PAGE - 1)))
+-		return -ENXIO;
+-	return 0;
+-}
+-
+-static long ve_enc_configure(struct ve_enc *enc, void __user *argument)
+-{
+-	struct ve_enc_config config;
+-	struct ve_enc_geometry geometry;
+-	unsigned int set;
+-	int ret;
+-
+-	if (copy_from_user(&config, argument, sizeof(config)))
+-		return -EFAULT;
+-	if (config.reserved ||
+-	    ve_enc_geometry(config.width, config.height, config.flags, &geometry))
+-		return -EINVAL;
+-	if (ve_enc_total_bytes(&geometry) > VE_ENC_MAX_TOTAL_BYTES)
+-		return -EINVAL;
+-
+-	/* The engine lets go of the old buffers before they are freed. */
+-	ve_enc_reset(enc);
+-	ve_enc_free_buffers(enc);
+-
+-	ret = ve_enc_alloc(enc, BUFFER_INPUT, geometry.input_bytes, DMA_TO_DEVICE);
+-	if (!ret)
+-		ret = ve_enc_alloc(enc, BUFFER_STREAM, geometry.stream_bytes,
+-				   DMA_FROM_DEVICE);
+-	for (set = 0; !ret && set < VE_ENC_SETS; set++) {
+-		ret = ve_enc_alloc(enc, BUFFER_REC + set, geometry.rec_bytes,
+-				   DMA_NONE);
+-		if (!ret)
+-			ret = ve_enc_alloc(enc, BUFFER_SUBPIXEL + set,
+-					   geometry.subpixel_bytes, DMA_NONE);
+-	}
+-	if (!ret)
+-		ret = ve_enc_alloc(enc, BUFFER_MB_INFO, geometry.mb_info_bytes,
+-				   DMA_NONE);
+-	if (ret) {
+-		ve_enc_free_buffers(enc);
+-		return ret;
+-	}
+-
+-	enc->geometry = geometry;
+-	enc->addresses.input = lower_32_bits(enc->buffers[BUFFER_INPUT].dma);
+-	enc->addresses.stream = lower_32_bits(enc->buffers[BUFFER_STREAM].dma);
+-	for (set = 0; set < VE_ENC_SETS; set++) {
+-		enc->addresses.rec[set] =
+-			lower_32_bits(enc->buffers[BUFFER_REC + set].dma);
+-		enc->addresses.subpixel[set] =
+-			lower_32_bits(enc->buffers[BUFFER_SUBPIXEL + set].dma);
+-	}
+-	enc->addresses.mb_info = lower_32_bits(enc->buffers[BUFFER_MB_INFO].dma);
+-	enc->configured = true;
+-
+-	config.picture_bytes = geometry.picture_bytes;
+-	config.stream_bytes = geometry.stream_bytes;
+-	if (copy_to_user(argument, &config, sizeof(config))) {
+-		ve_enc_free_buffers(enc);
+-		return -EFAULT;
+-	}
+-	return 0;
+-}
+-
+-/* Carries the plan out up to its start. 0, or -EIO if the bit writer is not ready. */
+-static int ve_enc_run(struct ve_enc *enc, unsigned int count)
+-{
+-	struct ve_hw *hw = &enc->hw;
+-	unsigned int at;
+-	u32 value;
+-
+-	for (at = 0; at < count; at++) {
+-		const struct ve_enc_op *op = &enc->ops[at];
+-
+-		switch (op->kind) {
+-		case VE_ENC_OP_WRITE:
+-			ve_write(hw, op->reg, op->value);
+-			break;
+-		case VE_ENC_OP_UPDATE:
+-			value = ve_read(hw, op->reg);
+-			ve_write(hw, op->reg, (value & ~op->clear) | op->value);
+-			break;
+-		case VE_ENC_OP_PUT:
+-			if (readl_poll_timeout_atomic(hw->base + VE_ENC_REG_STATUS,
+-						      value,
+-						      value & VE_ENC_STATUS_PUT_READY,
+-						      1, VE_ENC_PUT_TIMEOUT_US))
+-				return -EIO;
+-			ve_write(hw, VE_ENC_REG_PUT_DATA, op->value);
+-			ve_write(hw, VE_ENC_REG_TRIGGER,
+-				 VE_ENC_TRIGGER_PUT | (u32)op->bits << 8);
+-			break;
+-		case VE_ENC_OP_START:
+-			ve_write(hw, VE_ENC_REG_TRIGGER, VE_ENC_TRIGGER_START);
+-			break;
+-		}
+-	}
+-	return 0;
+-}
+-
+-static long ve_enc_encode(struct ve_enc *enc, void __user *argument)
+-{
+-	struct ve_enc_buffer *input = &enc->buffers[BUFFER_INPUT];
+-	struct ve_enc_buffer *stream = &enc->buffers[BUFFER_STREAM];
+-	struct device *dev = enc->hw.dev;
+-	struct ve_enc_request request;
+-	struct ve_enc_frame frame;
+-	struct ve_enc_pass pass;
+-	unsigned long flags;
+-	unsigned int count;
+-	ktime_t started;
+-	u32 bits;
+-	int ret;
+-
+-	if (copy_from_user(&frame, argument, sizeof(frame)))
+-		return -EFAULT;
+-	if (!enc->configured || frame.reserved)
+-		return -EINVAL;
+-	if (frame.unit_count < 1 || frame.unit_count > VE_ENC_MAX_UNITS)
+-		return -EINVAL;
+-	if (copy_from_user(enc->units, u64_to_user_ptr(frame.units),
+-			   frame.unit_count * sizeof(enc->units[0])))
+-		return -EFAULT;
+-	request.flags = frame.flags;
+-	request.qp = frame.qp;
+-	request.unit_count = frame.unit_count;
+-	request.units = enc->units;
+-	ret = ve_enc_check_frame(&request, &enc->sets, enc->have_picture, &pass);
+-	if (ret)
+-		return ret;
+-
+-	if (!(frame.flags & VE_ENC_AGAIN)) {
+-		if (frame.picture_bytes != enc->geometry.picture_bytes)
+-			return -EINVAL;
+-		/* Until the picture is whole, there is none to encode again. */
+-		enc->have_picture = false;
+-		dma_sync_single_for_cpu(dev, input->dma, input->size, DMA_TO_DEVICE);
+-		if (copy_from_user(input->cpu, u64_to_user_ptr(frame.picture),
+-				   frame.picture_bytes)) {
+-			ve_enc_sets_reset(&enc->sets);
+-			return -EFAULT;
+-		}
+-		dma_sync_single_for_device(dev, input->dma, input->size,
+-					   DMA_TO_DEVICE);
+-		enc->have_picture = true;
+-	}
+-
+-	count = ve_enc_plan(&enc->geometry, &enc->addresses, &request, &pass,
+-			    enc->ops, VE_ENC_MAX_OPS);
+-	if (!count)
+-		return -EINVAL;
+-
+-	ve_enc_reset(enc);
+-	/* What the processor read of the last frame goes back to the device. */
+-	if (enc->stream_read)
+-		dma_sync_single_for_device(dev, stream->dma, enc->stream_read,
+-					   DMA_FROM_DEVICE);
+-	enc->stream_read = 0;
+-
+-	started = ktime_get();
+-	ret = ve_enc_run(enc, count);
+-	if (ret)
+-		goto failed;
+-
+-	/*
+-	 * Not interruptible: a frame takes the engine 7 ms, and a client's
+-	 * signal is no reason to reset an engine in the middle of its work
+-	 * on memory. The wait is bounded, so the signal is taken soon.
+-	 */
+-	wait_event_timeout(enc->wait, enc->came || enc->unknown,
+-			   msecs_to_jiffies(VE_ENC_TIMEOUT_MS));
+-	frame.encode_us = (u32)ktime_us_delta(ktime_get(), started);
+-	spin_lock_irqsave(&enc->irq_lock, flags);
+-	frame.status = enc->status;
+-	if (enc->unknown)
+-		ret = -EIO;
+-	else if (!enc->came)
+-		ret = -ETIMEDOUT;
+-	else if (enc->status != VE_ENC_STATUS_FINISH)
+-		ret = -EIO;
+-	spin_unlock_irqrestore(&enc->irq_lock, flags);
+-	if (ret)
+-		goto failed;
+-
+-	bits = ve_read(&enc->hw, VE_ENC_REG_LENGTH);
+-	frame.statistics[0] = ve_read(&enc->hw, VE_ENC_REG_STATISTICS);
+-	frame.statistics[1] = ve_read(&enc->hw, VE_ENC_REG_STATISTICS + 4);
+-	frame.statistics[2] = ve_read(&enc->hw, VE_ENC_REG_STATISTICS + 8);
+-	if (!bits || (bits & 7) || bits / 8 > stream->size) {
+-		ret = -EIO;
+-		goto failed;
+-	}
+-	frame.stream_bytes = bits / 8;
+-	/* The pass is a frame: a picture may refer to it. */
+-	ve_enc_sets_done(&enc->sets, frame.flags, &pass);
+-
+-	if (frame.stream_bytes > frame.stream_capacity) {
+-		ret = -ENOSPC;
+-	} else {
+-		enc->stream_read = frame.stream_bytes;
+-		dma_sync_single_for_cpu(dev, stream->dma, frame.stream_bytes,
+-					DMA_FROM_DEVICE);
+-		if (copy_to_user(u64_to_user_ptr(frame.stream), stream->cpu,
+-				 frame.stream_bytes))
+-			ret = -EFAULT;
+-	}
+-	if (copy_to_user(argument, &frame, sizeof(frame)))
+-		return -EFAULT;
+-	return ret;
+-
+-failed:
+-	/*
+-	 * The engine must not go on with the buffers after a failure, and
+-	 * what it left in them is no frame: the stream begins again with a
+-	 * key frame.
+-	 */
+-	ve_enc_reset(enc);
+-	ve_enc_sets_reset(&enc->sets);
+-	frame.stream_bytes = 0;
+-	if (copy_to_user(argument, &frame, sizeof(frame)))
+-		return -EFAULT;
+-	return ret;
+-}
+-
+-static int ve_enc_open(struct inode *inode, struct file *file)
+-{
+-	struct ve_enc *enc = ve_enc_of(file);
+-	int ret;
+-
+-	if (test_and_set_bit(0, &enc->opened))
+-		return -EBUSY;
+-
+-	mutex_lock(&enc->lock);
+-	ret = ve_hw_power_on(&enc->hw);
+-	if (!ret) {
+-		enc->decoder_ip = ve_read(&enc->hw, VE_ENC_REG_DECODER_IP);
+-		enc->encoder_ip = ve_read(&enc->hw, VE_ENC_REG_ENCODER_IP);
+-	}
+-	mutex_unlock(&enc->lock);
+-	if (ret)
+-		clear_bit(0, &enc->opened);
+-	return ret;
+-}
+-
+-static int ve_enc_release(struct inode *inode, struct file *file)
+-{
+-	struct ve_enc *enc = ve_enc_of(file);
+-	unsigned long flags;
+-	bool line_off;
+-
+-	mutex_lock(&enc->lock);
+-	/*
+-	 * No handler may read a register while the clocks go. The reset
+-	 * stops whatever the engine was doing with the buffers; only then
+-	 * are they freed.
+-	 */
+-	disable_irq(enc->hw.irq);
+-	ve_hw_power_off(&enc->hw);
+-	ve_enc_free_buffers(enc);
+-
+-	spin_lock_irqsave(&enc->irq_lock, flags);
+-	line_off = enc->line_off;
+-	enc->line_off = false;
+-	enc->came = false;
+-	enc->unknown = false;
+-	spin_unlock_irqrestore(&enc->irq_lock, flags);
+-	if (line_off)
+-		enable_irq(enc->hw.irq);
+-	enable_irq(enc->hw.irq);
+-	mutex_unlock(&enc->lock);
+-
+-	clear_bit(0, &enc->opened);
+-	return 0;
+-}
+-
+-static long ve_enc_ioctl(struct file *file, unsigned int command,
+-			 unsigned long argument)
+-{
+-	struct ve_enc *enc = ve_enc_of(file);
+-	void __user *user = (void __user *)argument;
+-	struct ve_enc_info info;
+-	long ret;
+-
+-	if (mutex_lock_interruptible(&enc->lock))
+-		return -EINTR;
+-	switch (command) {
+-	case VE_ENC_IOC_INFO:
+-		memset(&info, 0, sizeof(info));
+-		info.abi = VE_ENC_ABI;
+-		info.decoder_ip = enc->decoder_ip;
+-		info.encoder_ip = enc->encoder_ip;
+-		info.max_width = VE_ENC_MAX_WIDTH;
+-		info.max_height = VE_ENC_MAX_HEIGHT;
+-		info.min_width = VE_ENC_MIN_WIDTH;
+-		info.min_height = VE_ENC_MIN_HEIGHT;
+-		ret = copy_to_user(user, &info, sizeof(info)) ? -EFAULT : 0;
+-		break;
+-	case VE_ENC_IOC_CONFIGURE:
+-		ret = ve_enc_configure(enc, user);
+-		break;
+-	case VE_ENC_IOC_ENCODE:
+-		ret = ve_enc_encode(enc, user);
+-		break;
+-	default:
+-		ret = -ENOTTY;
+-		break;
+-	}
+-	mutex_unlock(&enc->lock);
+-	return ret;
+-}
+-
+-static const struct file_operations ve_enc_fops = {
+-	.owner = THIS_MODULE,
+-	.open = ve_enc_open,
+-	.release = ve_enc_release,
+-	.unlocked_ioctl = ve_enc_ioctl,
+-	.compat_ioctl = compat_ptr_ioctl,
+-	.llseek = noop_llseek,
+-};
+-
+-static int ve_enc_probe(struct platform_device *pdev)
+-{
+-	struct ve_enc *enc;
+-	int ret;
+-
+-	enc = devm_kzalloc(&pdev->dev, sizeof(*enc), GFP_KERNEL);
+-	if (!enc)
+-		return -ENOMEM;
+-	mutex_init(&enc->lock);
+-	spin_lock_init(&enc->irq_lock);
+-	init_waitqueue_head(&enc->wait);
+-
+-	ret = ve_hw_probe(pdev, &enc->hw, ve_enc_irq, enc, mod_rate);
+-	if (ret)
+-		return ret;
+-
+-	enc->misc.minor = MISC_DYNAMIC_MINOR;
+-	enc->misc.name = "hardened-blikvm-ve-enc";
+-	enc->misc.fops = &ve_enc_fops;
+-	/* Root's until the system gives the node to the encoder's group. */
+-	enc->misc.mode = 0600;
+-	enc->misc.parent = &pdev->dev;
+-	ret = misc_register(&enc->misc);
+-	if (ret) {
+-		ve_hw_remove(&enc->hw);
+-		return ret;
+-	}
+-
+-	platform_set_drvdata(pdev, enc);
+-	return 0;
+-}
+-
+-static int ve_enc_remove(struct platform_device *pdev)
+-{
+-	struct ve_enc *enc = platform_get_drvdata(pdev);
+-
+-	misc_deregister(&enc->misc);
+-	ve_hw_remove(&enc->hw);
+-	return 0;
+-}
+-
+-static const struct of_device_id ve_enc_of_match[] = {
+-	{ .compatible = "allwinner,sun50i-h616-video-engine" },
+-	{ }
+-};
+-MODULE_DEVICE_TABLE(of, ve_enc_of_match);
+-
+-static struct platform_driver ve_enc_driver = {
+-	.probe = ve_enc_probe,
+-	.remove = ve_enc_remove,
+-	.driver = {
+-		.name = "hardened-blikvm-ve-enc",
+-		.of_match_table = ve_enc_of_match,
+-		/* An open device must not lose its engine to an unbind. */
+-		.suppress_bind_attrs = true,
+-	},
+-};
+-module_platform_driver(ve_enc_driver);
+-
+-MODULE_LICENSE("GPL");
+-MODULE_DESCRIPTION("H.264 encoder of the H616 video engine for Hardened BliKVM");
+diff --git a/drivers/misc/sun50i-ve/ve_enc_abi.h b/drivers/misc/sun50i-ve/ve_enc_abi.h
+index 6e48427ec..1c7b28f41 100644
+--- a/drivers/misc/sun50i-ve/ve_enc_abi.h
++++ b/drivers/misc/sun50i-ve/ve_enc_abi.h
+@@ -21,9 +21,9 @@
+ #define VE_ENC_MIN_HEIGHT		64
+ #define VE_ENC_MAX_WIDTH		1920
+ #define VE_ENC_MAX_HEIGHT		1088
+-/* A frame's header units: SPS, PPS, slice header. */
+-#define VE_ENC_MAX_UNITS		3
+-#define VE_ENC_MAX_UNIT_BYTES		128
++/* A frame's header units: SPS, PPS, slice header, and an AUD or SEI. */
++#define VE_ENC_MAX_UNITS		4
++#define VE_ENC_MAX_UNIT_BYTES		256
+ #define VE_ENC_MAX_QP			51
+ 
+ /* Flags of a configuration. */
+diff --git a/drivers/misc/sun50i-ve/ve_enc_plan.c b/drivers/misc/sun50i-ve/ve_enc_plan.c
+index d8d671d90..bf068c80b 100644
+--- a/drivers/misc/sun50i-ve/ve_enc_plan.c
++++ b/drivers/misc/sun50i-ve/ve_enc_plan.c
+@@ -280,7 +280,7 @@ unsigned int ve_enc_plan(const struct ve_enc_geometry *geometry,
+ 	u32 stride = columns * 16;
+ 	u32 width8 = (geometry->width + 7) / 8;
+ 	u32 height8 = (geometry->height + 7) / 8;
+-	u32 chroma = addresses->input + stride * geometry->rows * 16;
++	u32 chroma = addresses->chroma;
+ 	u32 para1 = request->qp | PARA1_DYNAMIC_ME | ((columns + 47) / 48) << 10;
+ 	u32 para0 = 0;
+ 	unsigned int at;
+diff --git a/drivers/misc/sun50i-ve/ve_enc_plan.h b/drivers/misc/sun50i-ve/ve_enc_plan.h
+index 5ef99e32c..9728e3ee2 100644
+--- a/drivers/misc/sun50i-ve/ve_enc_plan.h
++++ b/drivers/misc/sun50i-ve/ve_enc_plan.h
+@@ -46,6 +46,7 @@ struct ve_enc_geometry {
+ /* Where the buffers are, as the engine addresses them. */
+ struct ve_enc_addresses {
+ 	u32 input;
++	u32 chroma;
+ 	u32 stream;
+ 	u32 rec[VE_ENC_SETS];
+ 	u32 subpixel[VE_ENC_SETS];
+@@ -107,8 +108,8 @@ struct ve_enc_op {
+ 	u32 clear;
+ };
+ 
+-/* Selecting the encoder, the frame's registers, three units' bits, the start. */
+-#define VE_ENC_MAX_OPS			320
++/* Selecting the encoder, the frame's registers, four units' bits, the start. */
++#define VE_ENC_MAX_OPS			640
+ 
+ /* The registers the plan may name. */
+ #define VE_ENC_REG_MODE			0x000
+diff --git a/drivers/misc/sun50i-ve/ve_hw.c b/drivers/misc/sun50i-ve/ve_hw.c
+deleted file mode 100644
+index 76ff9943e..000000000
+--- a/drivers/misc/sun50i-ve/ve_hw.c
++++ /dev/null
+@@ -1,127 +0,0 @@
+-// SPDX-License-Identifier: GPL-2.0-only
+-/*
+- * The video engine as a device. What is taken follows the probe of the
+- * mainline decoder driver for the same engine
+- * (drivers/staging/media/sunxi/cedrus/cedrus_hw.c, Linux 5.19): the three
+- * clocks, the reset, the registers, the interrupt, the SRAM section. Power is
+- * the clocks and the reset, in that driver's order; with the reset asserted
+- * the engine does nothing and has forgotten everything.
+- */
+-#include <linux/dma-mapping.h>
+-#include <linux/module.h>
+-#include <linux/soc/sunxi/sunxi_sram.h>
+-
+-#include "ve_hw.h"
+-
+-int ve_hw_probe(struct platform_device *pdev, struct ve_hw *hw,
+-		irq_handler_t handler, void *data, unsigned long mod_rate)
+-{
+-	struct device *dev = &pdev->dev;
+-	struct resource *res;
+-	int ret;
+-
+-	hw->dev = dev;
+-	hw->powered = false;
+-
+-	hw->irq = platform_get_irq(pdev, 0);
+-	if (hw->irq <= 0)
+-		return hw->irq ? hw->irq : -ENXIO;
+-
+-	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+-	if (ret)
+-		return dev_err_probe(dev, ret, "no 32-bit DMA\n");
+-
+-	hw->ahb_clk = devm_clk_get(dev, "ahb");
+-	if (IS_ERR(hw->ahb_clk))
+-		return dev_err_probe(dev, PTR_ERR(hw->ahb_clk), "no ahb clock\n");
+-	hw->mod_clk = devm_clk_get(dev, "mod");
+-	if (IS_ERR(hw->mod_clk))
+-		return dev_err_probe(dev, PTR_ERR(hw->mod_clk), "no mod clock\n");
+-	hw->ram_clk = devm_clk_get(dev, "ram");
+-	if (IS_ERR(hw->ram_clk))
+-		return dev_err_probe(dev, PTR_ERR(hw->ram_clk), "no ram clock\n");
+-
+-	hw->rstc = devm_reset_control_get(dev, NULL);
+-	if (IS_ERR(hw->rstc))
+-		return dev_err_probe(dev, PTR_ERR(hw->rstc), "no reset\n");
+-
+-	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+-	hw->base = devm_ioremap_resource(dev, res);
+-	if (IS_ERR(hw->base))
+-		return dev_err_probe(dev, PTR_ERR(hw->base), "no registers\n");
+-	hw->phys = res->start;
+-	hw->size = resource_size(res);
+-
+-	ret = clk_set_rate(hw->mod_clk, mod_rate);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "no mod clock rate\n");
+-
+-	/* The engine is off, so nothing can arrive before power is given. */
+-	ret = devm_request_irq(dev, hw->irq, handler, 0, dev_name(dev), data);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "no interrupt\n");
+-
+-	ret = sunxi_sram_claim(dev);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "no SRAM section\n");
+-
+-	return 0;
+-}
+-
+-void ve_hw_remove(struct ve_hw *hw)
+-{
+-	ve_hw_power_off(hw);
+-	sunxi_sram_release(hw->dev);
+-}
+-
+-int ve_hw_power_on(struct ve_hw *hw)
+-{
+-	int ret;
+-
+-	if (hw->powered)
+-		return 0;
+-
+-	ret = clk_prepare_enable(hw->ahb_clk);
+-	if (ret)
+-		return ret;
+-	ret = clk_prepare_enable(hw->mod_clk);
+-	if (ret)
+-		goto ahb_off;
+-	ret = clk_prepare_enable(hw->ram_clk);
+-	if (ret)
+-		goto mod_off;
+-	ret = reset_control_reset(hw->rstc);
+-	if (ret)
+-		goto ram_off;
+-
+-	hw->powered = true;
+-	return 0;
+-
+-ram_off:
+-	clk_disable_unprepare(hw->ram_clk);
+-mod_off:
+-	clk_disable_unprepare(hw->mod_clk);
+-ahb_off:
+-	clk_disable_unprepare(hw->ahb_clk);
+-	return ret;
+-}
+-
+-void ve_hw_power_off(struct ve_hw *hw)
+-{
+-	if (!hw->powered)
+-		return;
+-
+-	hw->powered = false;
+-	reset_control_assert(hw->rstc);
+-	clk_disable_unprepare(hw->ram_clk);
+-	clk_disable_unprepare(hw->mod_clk);
+-	clk_disable_unprepare(hw->ahb_clk);
+-}
+-
+-/* Everything in the engine back to its state after power-on. */
+-int ve_hw_reset(struct ve_hw *hw)
+-{
+-	if (!hw->powered)
+-		return -ENODEV;
+-	return reset_control_reset(hw->rstc);
+-}
+diff --git a/drivers/misc/sun50i-ve/ve_hw.h b/drivers/misc/sun50i-ve/ve_hw.h
+deleted file mode 100644
+index 24b14aaa7..000000000
+--- a/drivers/misc/sun50i-ve/ve_hw.h
++++ /dev/null
+@@ -1,59 +0,0 @@
+-/* SPDX-License-Identifier: GPL-2.0-only */
+-/*
+- * The video engine as a device: its registers, interrupt, clocks, reset and
+- * SRAM section. Shared by the modules of this directory.
+- */
+-#ifndef HARDENED_BLIKVM_VE_HW_H
+-#define HARDENED_BLIKVM_VE_HW_H
+-
+-#include <linux/clk.h>
+-#include <linux/device.h>
+-#include <linux/interrupt.h>
+-#include <linux/io.h>
+-#include <linux/platform_device.h>
+-#include <linux/reset.h>
+-#include <linux/types.h>
+-
+-/* The mode register and the encoder's interrupt registers. */
+-#define VE_MODE			0x000
+-#define VE_MODE_DECODER_MASK	0xf
+-#define VE_MODE_ENGINE_AVC_ENC	0xb
+-#define VE_MODE_INPUT_STAGE	BIT(6)
+-#define VE_MODE_ENCODER		BIT(7)
+-#define VE_VERSION		0x0f0
+-#define VE_AVC_INT_EN		0xb14
+-#define VE_AVC_INT_EN_MASK	0xf
+-#define VE_AVC_STATUS		0xb1c
+-#define VE_AVC_STATUS_MASK	0xf
+-
+-struct ve_hw {
+-	struct device *dev;
+-	void __iomem *base;
+-	phys_addr_t phys;
+-	resource_size_t size;
+-	struct clk *ahb_clk;
+-	struct clk *mod_clk;
+-	struct clk *ram_clk;
+-	struct reset_control *rstc;
+-	int irq;
+-	bool powered;
+-};
+-
+-int ve_hw_probe(struct platform_device *pdev, struct ve_hw *hw,
+-		irq_handler_t handler, void *data, unsigned long mod_rate);
+-void ve_hw_remove(struct ve_hw *hw);
+-int ve_hw_power_on(struct ve_hw *hw);
+-void ve_hw_power_off(struct ve_hw *hw);
+-int ve_hw_reset(struct ve_hw *hw);
+-
+-static inline u32 ve_read(struct ve_hw *hw, u32 reg)
+-{
+-	return readl(hw->base + reg);
+-}
+-
+-static inline void ve_write(struct ve_hw *hw, u32 reg, u32 value)
+-{
+-	writel(value, hw->base + reg);
+-}
+-
+-#endif
+-- 
+2.56.0
+
