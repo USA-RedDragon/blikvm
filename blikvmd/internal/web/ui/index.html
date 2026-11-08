@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>blikvmd</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<section id="login" class="login" hidden>
+  <form id="login-form" class="card" autocomplete="on">
+    <h1>blikvmd</h1>
+    <label>User <input id="login-user" name="username" autocomplete="username" value="admin" required></label>
+    <label>Password <input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Log in</button>
+    <p id="login-error" class="error" role="alert"></p>
+  </form>
+</section>
+
+<section id="app" class="app" hidden>
+  <header class="bar">
+    <span class="brand">blikvmd</span>
+    <span id="chip-usb" class="chip" title="USB device state">USB</span>
+    <span id="chip-num" class="chip led" title="Num Lock">NUM</span>
+    <span id="chip-caps" class="chip led" title="Caps Lock">CAPS</span>
+    <span id="chip-scroll" class="chip led" title="Scroll Lock">SCRL</span>
+    <span id="chip-power" class="chip led" title="Host power LED">PWR</span>
+    <span id="chip-hdd" class="chip led" title="Host disk LED">HDD</span>
+    <span id="chip-video" class="chip" title="Video">video</span>
+    <span class="spacer"></span>
+    <button id="btn-cad" title="Send Ctrl+Alt+Delete">Ctrl+Alt+Del</button>
+    <button id="btn-release" title="Release all keys and buttons">Release keys</button>
+    <button id="btn-rel" title="Use the relative mouse (pointer lock)" hidden>Relative mouse</button>
+    <button data-panel="paste">Paste</button>
+    <button data-panel="media">Media</button>
+    <button data-panel="power">Power</button>
+    <button data-panel="info">Info</button>
+    <button id="btn-full" title="Fullscreen">Fullscreen</button>
+    <button id="btn-logout">Log out</button>
+  </header>
+
+  <main class="main">
+    <div id="screen" class="screen" tabindex="0" title="Click to control the host">
+      <img id="video" alt="" draggable="false">
+      <div id="video-msg" class="video-msg">Connecting...</div>
+    </div>
+
+    <aside id="panel-paste" class="panel" hidden>
+      <h2>Paste as keystrokes</h2>
+      <p class="hint">Types ASCII text with a US keyboard layout. Other characters are skipped.</p>
+      <textarea id="paste-text" rows="8" spellcheck="false"></textarea>
+      <div class="row">
+        <button id="paste-go">Type it</button>
+        <button id="paste-cancel">Stop</button>
+        <span id="paste-state" class="hint"></span>
+      </div>
+    </aside>
+
+    <aside id="panel-media" class="panel" hidden>
+      <h2>Virtual media</h2>
+      <p id="media-attached" class="hint"></p>
+      <div class="row"><button id="media-eject">Eject</button></div>
+      <table class="images">
+        <thead><tr><th>Image</th><th>Size</th><th></th></tr></thead>
+        <tbody id="media-list"></tbody>
+      </table>
+      <p id="media-free" class="hint"></p>
+      <h3>Upload</h3>
+      <input id="media-file" type="file">
+      <div class="row">
+        <button id="media-upload">Upload</button>
+        <progress id="media-progress" max="1" value="0" hidden></progress>
+        <span id="media-upload-state" class="hint"></span>
+      </div>
+      <p id="media-error" class="error"></p>
+    </aside>
+
+    <aside id="panel-power" class="panel" hidden>
+      <h2>Power</h2>
+      <p>Power LED: <b id="atx-power">?</b> &nbsp; Disk LED: <b id="atx-hdd">?</b></p>
+      <p id="atx-mode" class="hint"></p>
+      <div class="col">
+        <button class="danger" data-atx="power">Power button (short press)</button>
+        <button class="danger" data-atx="power-long">Force off (long press)</button>
+        <button class="danger" data-atx="reset">Reset</button>
+      </div>
+      <p id="atx-error" class="error"></p>
+    </aside>
+
+    <aside id="panel-info" class="panel" hidden>
+      <h2>Status</h2>
+      <dl id="info-list" class="info"></dl>
+    </aside>
+  </main>
+</section>
+
+<dialog id="confirm">
+  <form method="dialog">
+    <p id="confirm-text"></p>
+    <div class="row">
+      <button value="cancel">Cancel</button>
+      <button value="ok" class="danger" id="confirm-ok">Confirm</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

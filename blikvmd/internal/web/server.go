@@ -1,0 +1,547 @@
+// Package web serves the HTTPS UI and API.
+package web
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/atx"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysinfo"
+)
+
+//go:embed ui
+var uiFS embed.FS
+
+// CookieName is the session cookie. The __Host- prefix makes browsers
+// require Secure, Path=/ and no Domain.
+const CookieName = "__Host-blikvmd"
+
+// VideoInfo describes the configured capture.
+type VideoInfo struct {
+	Enabled bool   `json:"enabled"`
+	Device  string `json:"device"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	FPS     int    `json:"fps"`
+}
+
+// Deps are the subsystems the server exposes. Nil subsystems are reported
+// as disabled.
+type Deps struct {
+	Log          *slog.Logger
+	PasswdFile   string
+	Sessions     *auth.Sessions
+	Limiter      *auth.Limiter
+	SessionMax   time.Duration
+	Video        *stream.Broker
+	VideoInfo    func() VideoInfo
+	HID          *hid.Controller
+	USBState     func() string
+	MSD          *msd.Store
+	ATX          *atx.ATX
+	Sys          sysinfo.Reader
+	Version      string
+	ScreenStatus func() string
+}
+
+// Server is the HTTP handler.
+type Server struct {
+	d        Deps
+	mux      *http.ServeMux
+	hashSem  chan struct{}
+	dummy    string
+	ctx      context.Context
+	cancel   context.CancelFunc
+	pasteMu  sync.Mutex
+	pasteEnd context.CancelFunc
+}
+
+type ctxKey struct{}
+
+// New builds the server.
+func New(d Deps) *Server {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{d: d, mux: http.NewServeMux(), hashSem: make(chan struct{}, 1), ctx: ctx, cancel: cancel}
+	s.dummy, _ = auth.Hash("blikvmd-timing-equalizer", auth.DefaultParams)
+	s.routes()
+	return s
+}
+
+// Close stops background work such as a running paste.
+func (s *Server) Close() { s.cancel() }
+
+func (s *Server) routes() {
+	static, _ := fs.Sub(uiFS, "ui")
+	files := http.FileServer(http.FS(static))
+	s.mux.Handle("GET /", files)
+
+	s.mux.HandleFunc("POST /api/login", s.handleLogin)
+	s.mux.Handle("POST /api/logout", s.authed(s.csrf(http.HandlerFunc(s.handleLogout))))
+	s.mux.Handle("GET /api/session", s.authed(http.HandlerFunc(s.handleSession)))
+	s.mux.Handle("GET /api/status", s.authed(http.HandlerFunc(s.handleStatus)))
+	s.mux.Handle("GET /api/stream.mjpeg", s.authed(http.HandlerFunc(s.handleStream)))
+	s.mux.Handle("GET /api/snapshot.jpg", s.authed(http.HandlerFunc(s.handleSnapshot)))
+	s.mux.Handle("GET /api/ws", s.authed(http.HandlerFunc(s.handleWS)))
+	s.mux.Handle("POST /api/atx/{action}", s.authed(s.csrf(http.HandlerFunc(s.handleATX))))
+	s.mux.Handle("GET /api/msd", s.authed(http.HandlerFunc(s.handleMSDList)))
+	s.mux.Handle("PUT /api/msd/images/{name}", s.authed(s.csrf(http.HandlerFunc(s.handleMSDUpload))))
+	s.mux.Handle("DELETE /api/msd/images/{name}", s.authed(s.csrf(http.HandlerFunc(s.handleMSDDelete))))
+	s.mux.Handle("POST /api/msd/attach", s.authed(s.csrf(http.HandlerFunc(s.handleMSDAttach))))
+	s.mux.Handle("POST /api/msd/eject", s.authed(s.csrf(http.HandlerFunc(s.handleMSDEject))))
+	s.mux.Handle("POST /api/hid/paste", s.authed(s.csrf(http.HandlerFunc(s.handlePaste))))
+	s.mux.Handle("POST /api/hid/paste/cancel", s.authed(s.csrf(http.HandlerFunc(s.handlePasteCancel))))
+	s.mux.Handle("POST /api/hid/release", s.authed(s.csrf(http.HandlerFunc(s.handleRelease))))
+}
+
+const csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; " +
+	"frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+
+// ServeHTTP implements http.Handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", csp)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cross-Origin-Opener-Policy", "same-origin")
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
+	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	if !s.passwordSet() {
+		http.Error(w, "blikvmd: no password is set. Run \"blikvmd passwd\" on the device first.", http.StatusServiceUnavailable)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		h.Set("Cache-Control", "no-store")
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) passwordSet() bool {
+	users, err := auth.ReadUsers(s.d.PasswdFile)
+	return err == nil && len(users) > 0
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func readJSON(r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func sessionFrom(r *http.Request) *auth.Session {
+	sess, _ := r.Context().Value(ctxKey{}).(*auth.Session)
+	return sess
+}
+
+func (s *Server) authed(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie(CookieName)
+		if err != nil {
+			writeErr(w, http.StatusUnauthorized, "login required")
+			return
+		}
+		sess, ok := s.d.Sessions.Get(c.Value)
+		if !ok {
+			writeErr(w, http.StatusUnauthorized, "login required")
+			return
+		}
+		if users, err := auth.ReadUsers(s.d.PasswdFile); err != nil || users[sess.User] == "" {
+			s.d.Sessions.Delete(c.Value)
+			writeErr(w, http.StatusUnauthorized, "login required")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, sess)))
+	})
+}
+
+// sameOrigin rejects requests that a browser marks as cross-site.
+func sameOrigin(r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		return false
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		u, err := url.Parse(o)
+		if err != nil || u.Scheme != "https" || u.Host != r.Host {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) csrf(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sess := sessionFrom(r)
+		if sess == nil || !sameOrigin(r) || !sess.CheckCSRF(r.Header.Get("X-CSRF-Token")) {
+			writeErr(w, http.StatusForbidden, "CSRF check failed")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		writeErr(w, http.StatusForbidden, "cross-origin login refused")
+		return
+	}
+	ip := clientIP(r)
+	if ok, wait := s.d.Limiter.Allow(ip); !ok {
+		w.Header().Set("Retry-After", itoa(int(wait.Seconds())+1))
+		writeErr(w, http.StatusTooManyRequests, "too many failed logins; try again later")
+		return
+	}
+	var req struct {
+		User     string `json:"user"`
+		Password string `json:"password"`
+	}
+	if err := readJSON(r, &req); err != nil || len(req.Password) > 1024 {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	users, err := auth.ReadUsers(s.d.PasswdFile)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "password file unreadable")
+		return
+	}
+	hash, known := users[req.User]
+	if !known {
+		hash = s.dummy
+	}
+	select {
+	case s.hashSem <- struct{}{}:
+	case <-r.Context().Done():
+		return
+	}
+	ok, _ := auth.Verify(hash, req.Password)
+	<-s.hashSem
+	if !ok || !known {
+		s.d.Limiter.Fail(ip)
+		s.d.Log.Warn("login failed", "ip", ip, "user", req.User)
+		writeErr(w, http.StatusUnauthorized, "wrong user name or password")
+		return
+	}
+	s.d.Limiter.Success(ip)
+	tok, sess := s.d.Sessions.Create(req.User)
+	http.SetCookie(w, &http.Cookie{
+		Name: CookieName, Value: tok, Path: "/", MaxAge: int(s.d.SessionMax.Seconds()),
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+	s.d.Log.Info("login", "ip", ip, "user", req.User)
+	writeJSON(w, http.StatusOK, map[string]string{"user": sess.User, "csrf": sess.CSRF})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(CookieName); err == nil {
+		s.d.Sessions.Delete(c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: CookieName, Value: "", Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	sess := sessionFrom(r)
+	writeJSON(w, http.StatusOK, map[string]string{"user": sess.User, "csrf": sess.CSRF, "version": s.d.Version})
+}
+
+// Status is the full device status.
+type Status struct {
+	Version string       `json:"version"`
+	Sys     sysinfo.Info `json:"sys"`
+	Uptime  string       `json:"uptime"`
+	Video   videoStatus  `json:"video"`
+	HID     hidStatus    `json:"hid"`
+	MSD     *msdStatus   `json:"msd"`
+	ATX     *atx.State   `json:"atx"`
+	Screen  string       `json:"screen,omitempty"`
+}
+
+type videoStatus struct {
+	VideoInfo
+	Stats *stream.Stats `json:"stats,omitempty"`
+}
+
+type hidStatus struct {
+	Enabled  bool     `json:"enabled"`
+	USB      string   `json:"usb"`
+	LEDs     hid.LEDs `json:"leds"`
+	Relative bool     `json:"relative"`
+	Pasting  bool     `json:"pasting"`
+}
+
+type msdStatus struct {
+	Available bool          `json:"available"`
+	Attached  *msd.Attached `json:"attached"`
+}
+
+func (s *Server) status() Status {
+	st := Status{Version: s.d.Version, Sys: s.d.Sys.Read()}
+	st.Uptime = sysinfo.FormatUptime(st.Sys.Uptime)
+	if s.d.VideoInfo != nil {
+		st.Video.VideoInfo = s.d.VideoInfo()
+	}
+	if s.d.Video != nil {
+		vs := s.d.Video.Stats()
+		st.Video.Stats = &vs
+	}
+	if s.d.HID != nil {
+		st.HID = hidStatus{Enabled: true, LEDs: s.d.HID.LEDs(), Relative: s.d.HID.HasRelative()}
+		if s.d.USBState != nil {
+			st.HID.USB = s.d.USBState()
+		}
+		s.pasteMu.Lock()
+		st.HID.Pasting = s.pasteEnd != nil
+		s.pasteMu.Unlock()
+	}
+	if s.d.MSD != nil {
+		m := s.d.MSD.State()
+		st.MSD = &msdStatus{Available: m.Available, Attached: m.Attached}
+	}
+	if s.d.ATX != nil {
+		a := s.d.ATX.State()
+		st.ATX = &a
+	}
+	if s.d.ScreenStatus != nil {
+		st.Screen = s.d.ScreenStatus()
+	}
+	return st
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.status())
+}
+
+func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
+	if s.d.Video == nil {
+		writeErr(w, http.StatusNotFound, "video is disabled")
+		return
+	}
+	stream.Serve(r.Context(), w, s.d.Video)
+}
+
+func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
+	if s.d.Video == nil {
+		writeErr(w, http.StatusNotFound, "video is disabled")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	jpg, err := s.d.Video.Snapshot(ctx)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "no frame: "+err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Content-Length", itoa(len(jpg)))
+	_, _ = w.Write(jpg)
+}
+
+func (s *Server) handleATX(w http.ResponseWriter, r *http.Request) {
+	if s.d.ATX == nil {
+		writeErr(w, http.StatusNotFound, "ATX is disabled")
+		return
+	}
+	var req struct {
+		Confirm bool `json:"confirm"`
+	}
+	if err := readJSON(r, &req); err != nil || !req.Confirm {
+		writeErr(w, http.StatusBadRequest, "confirmation required")
+		return
+	}
+	act := atx.Action(r.PathValue("action"))
+	s.d.Log.Info("atx request", "action", act, "user", sessionFrom(r).User, "ip", clientIP(r))
+	switch err := s.d.ATX.Press(act); {
+	case err == nil:
+		writeJSON(w, http.StatusOK, s.d.ATX.State())
+	case errors.Is(err, atx.ErrBusy):
+		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, atx.ErrUnknownAction):
+		writeErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, atx.ErrUnavailable):
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func msdErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, msd.ErrBadName), errors.Is(err, msd.ErrBadMode):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, msd.ErrNotFound):
+		writeErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, msd.ErrExists), errors.Is(err, msd.ErrInUse), errors.Is(err, msd.ErrUploading):
+		writeErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, msd.ErrNoSpace):
+		writeErr(w, http.StatusInsufficientStorage, err.Error())
+	case errors.Is(err, msd.ErrNoLun):
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func (s *Server) msdOr404(w http.ResponseWriter) bool {
+	if s.d.MSD == nil {
+		writeErr(w, http.StatusNotFound, "mass storage is disabled")
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleMSDList(w http.ResponseWriter, r *http.Request) {
+	if s.msdOr404(w) {
+		writeJSON(w, http.StatusOK, s.d.MSD.State())
+	}
+}
+
+func (s *Server) handleMSDUpload(w http.ResponseWriter, r *http.Request) {
+	if !s.msdOr404(w) {
+		return
+	}
+	name := r.PathValue("name")
+	n, err := s.d.MSD.Upload(name, r.Body, r.ContentLength)
+	if err != nil {
+		s.d.Log.Warn("upload failed", "name", name, "bytes", n, "err", err)
+		msdErr(w, err)
+		return
+	}
+	s.d.Log.Info("image uploaded", "name", name, "bytes", n, "user", sessionFrom(r).User)
+	writeJSON(w, http.StatusCreated, map[string]any{"name": name, "size": n})
+}
+
+func (s *Server) handleMSDDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.msdOr404(w) {
+		return
+	}
+	if err := s.d.MSD.Delete(r.PathValue("name")); err != nil {
+		msdErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.d.MSD.State())
+}
+
+func (s *Server) handleMSDAttach(w http.ResponseWriter, r *http.Request) {
+	if !s.msdOr404(w) {
+		return
+	}
+	var req struct {
+		Name     string   `json:"name"`
+		Mode     msd.Mode `json:"mode"`
+		ReadOnly bool     `json:"read_only"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if err := s.d.MSD.Attach(req.Name, req.Mode, req.ReadOnly); err != nil {
+		msdErr(w, err)
+		return
+	}
+	s.d.Log.Info("image attached", "name", req.Name, "mode", req.Mode, "read_only", req.ReadOnly)
+	writeJSON(w, http.StatusOK, s.d.MSD.State())
+}
+
+func (s *Server) handleMSDEject(w http.ResponseWriter, r *http.Request) {
+	if !s.msdOr404(w) {
+		return
+	}
+	if err := s.d.MSD.Eject(); err != nil {
+		msdErr(w, err)
+		return
+	}
+	s.d.Log.Info("image ejected")
+	writeJSON(w, http.StatusOK, s.d.MSD.State())
+}
+
+func (s *Server) hidOr404(w http.ResponseWriter) bool {
+	if s.d.HID == nil {
+		writeErr(w, http.StatusNotFound, "HID is disabled")
+		return false
+	}
+	return true
+}
+
+func (s *Server) handlePaste(w http.ResponseWriter, r *http.Request) {
+	if !s.hidOr404(w) {
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := readJSON(r, &req); err != nil || len(req.Text) > hid.MaxPaste {
+		writeErr(w, http.StatusBadRequest, "bad request or text too long")
+		return
+	}
+	s.pasteMu.Lock()
+	if s.pasteEnd != nil {
+		s.pasteMu.Unlock()
+		writeErr(w, http.StatusConflict, hid.ErrPasteBusy.Error())
+		return
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.pasteEnd = cancel
+	s.pasteMu.Unlock()
+	go func() {
+		skipped, err := s.d.HID.Paste(ctx, req.Text)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			s.d.Log.Warn("paste failed", "err", err)
+		}
+		s.pasteMu.Lock()
+		s.pasteEnd = nil
+		s.pasteMu.Unlock()
+		cancel()
+		s.d.Log.Info("paste finished", "chars", len(req.Text), "skipped", skipped)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "chars": len([]rune(req.Text))})
+}
+
+func (s *Server) handlePasteCancel(w http.ResponseWriter, r *http.Request) {
+	s.pasteMu.Lock()
+	if s.pasteEnd != nil {
+		s.pasteEnd()
+	}
+	s.pasteMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request) {
+	if !s.hidOr404(w) {
+		return
+	}
+	_ = s.d.HID.ReleaseAll()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }

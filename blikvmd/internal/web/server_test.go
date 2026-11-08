@@ -1,0 +1,405 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/atx"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
+	"github.com/coder/websocket"
+)
+
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+type rec struct {
+	mu sync.Mutex
+	r  [][]byte
+}
+
+func (w *rec) WriteReport(b []byte) error {
+	w.mu.Lock()
+	w.r = append(w.r, append([]byte(nil), b...))
+	w.mu.Unlock()
+	return nil
+}
+
+func (w *rec) all() [][]byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([][]byte(nil), w.r...)
+}
+
+type fakeOut struct {
+	mu sync.Mutex
+	ev []bool
+}
+
+func (f *fakeOut) Set(p bool) error { f.mu.Lock(); f.ev = append(f.ev, p); f.mu.Unlock(); return nil }
+func (f *fakeOut) Close() error     { return nil }
+
+type fakeLun struct{ file string }
+
+func (f *fakeLun) Attach(p string, cdrom, ro bool) error { f.file = p; return nil }
+func (f *fakeLun) Eject() error                          { f.file = ""; return nil }
+
+type fakeCap struct{}
+
+func (fakeCap) Read(dst []byte, _ int) ([]byte, error) {
+	time.Sleep(5 * time.Millisecond)
+	return append(dst, 0xff, 0xd8, 1, 2, 3, 0xff, 0xd9), nil
+}
+func (fakeCap) Close() error { return nil }
+
+type env struct {
+	srv    *httptest.Server
+	c      *http.Client
+	kbd    *rec
+	power  *fakeOut
+	lun    *fakeLun
+	passwd string
+}
+
+var fastParams = auth.Params{Memory: 1024, Time: 1, Threads: 1, KeyLen: 32, SaltLen: 16}
+
+func newEnv(t *testing.T, withPassword bool) *env {
+	t.Helper()
+	dir := t.TempDir()
+	e := &env{kbd: &rec{}, power: &fakeOut{}, lun: &fakeLun{}, passwd: filepath.Join(dir, "passwd")}
+	if withPassword {
+		h, _ := auth.Hash("hunter22", fastParams)
+		if err := auth.SetPassword(e.passwd, "admin", h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := msd.New(filepath.Join(dir, "msd"), e.lun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := atx.New(atx.Lines{Power: e.power, Reset: &fakeOut{}}, atx.Timings{PowerShort: 10 * time.Millisecond, PowerLong: 10 * time.Millisecond, Reset: 10 * time.Millisecond}, "enabled", quiet)
+	t.Cleanup(func() { a.Close() })
+	s := New(Deps{
+		Log: quiet, PasswdFile: e.passwd, Sessions: auth.NewSessions(time.Hour, time.Hour),
+		Limiter: auth.NewLimiter(3, time.Minute, time.Minute), SessionMax: time.Hour,
+		Video:     stream.NewBroker(func() (stream.Capturer, error) { return fakeCap{}, nil }, 0, 50*time.Millisecond, quiet),
+		VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 1920, Height: 1080, FPS: 30} },
+		HID:       hid.NewController(e.kbd, &rec{}, nil, 0), USBState: func() string { return "configured" },
+		MSD: store, ATX: a, Version: "test",
+	})
+	t.Cleanup(s.Close)
+	e.srv = httptest.NewTLSServer(s)
+	t.Cleanup(e.srv.Close)
+	jar, _ := cookiejar.New(nil)
+	e.c = e.srv.Client()
+	e.c.Jar = jar
+	return e
+}
+
+func (e *env) do(t *testing.T, method, path, csrf string, body any, hdr map[string]string) (*http.Response, map[string]any) {
+	t.Helper()
+	var r io.Reader
+	if b, ok := body.([]byte); ok {
+		r = bytes.NewReader(b)
+	} else if body != nil {
+		b, _ := json.Marshal(body)
+		r = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, e.srv.URL+path, r)
+	if csrf != "" {
+		req.Header.Set("X-CSRF-Token", csrf)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := e.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var m map[string]any
+	data, _ := io.ReadAll(resp.Body)
+	_ = json.Unmarshal(data, &m)
+	return resp, m
+}
+
+func (e *env) login(t *testing.T) string {
+	t.Helper()
+	resp, m := e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "hunter22"}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("login: %d %v", resp.StatusCode, m)
+	}
+	return m["csrf"].(string)
+}
+
+func TestNoPasswordRefuses(t *testing.T) {
+	e := newEnv(t, false)
+	for _, p := range []string{"/", "/api/login", "/api/status", "/app.js"} {
+		resp, _ := e.do(t, "GET", p, "", nil, nil)
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("%s: %d", p, resp.StatusCode)
+		}
+	}
+}
+
+func TestStaticAndHeaders(t *testing.T) {
+	e := newEnv(t, true)
+	resp, _ := e.do(t, "GET", "/", "", nil, nil)
+	if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("index: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	for _, h := range []string{"Content-Security-Policy", "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy"} {
+		if resp.Header.Get(h) == "" {
+			t.Errorf("missing %s", h)
+		}
+	}
+	for _, p := range []string{"/app.js", "/app.css"} {
+		if resp, _ := e.do(t, "GET", p, "", nil, nil); resp.StatusCode != 200 {
+			t.Errorf("%s: %d", p, resp.StatusCode)
+		}
+	}
+}
+
+func TestLoginAndCookie(t *testing.T) {
+	e := newEnv(t, true)
+	for _, p := range []string{"/api/status", "/api/session", "/api/snapshot.jpg", "/api/stream.mjpeg", "/api/msd"} {
+		if resp, _ := e.do(t, "GET", p, "", nil, nil); resp.StatusCode != 401 {
+			t.Errorf("%s without login: %d", p, resp.StatusCode)
+		}
+	}
+	resp, _ := e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "wrong"}, nil)
+	if resp.StatusCode != 401 {
+		t.Fatalf("wrong password: %d", resp.StatusCode)
+	}
+	resp, _ = e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "hunter22"}, map[string]string{"Origin": "https://evil.example"})
+	if resp.StatusCode != 403 {
+		t.Fatalf("cross-origin login: %d", resp.StatusCode)
+	}
+	resp, m := e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "hunter22"}, nil)
+	if resp.StatusCode != 200 || m["csrf"] == "" {
+		t.Fatalf("login: %d %v", resp.StatusCode, m)
+	}
+	var ck *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == CookieName {
+			ck = c
+		}
+	}
+	if ck == nil || !ck.Secure || !ck.HttpOnly || ck.SameSite != http.SameSiteStrictMode || ck.Path != "/" {
+		t.Fatalf("cookie %+v", ck)
+	}
+	resp, s := e.do(t, "GET", "/api/session", "", nil, nil)
+	if resp.StatusCode != 200 || s["csrf"] != m["csrf"] || s["user"] != "admin" {
+		t.Fatalf("session %d %v", resp.StatusCode, s)
+	}
+	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	csrf := m["csrf"].(string)
+	if resp, _ := e.do(t, "POST", "/api/logout", csrf, nil, nil); resp.StatusCode != 200 {
+		t.Fatal("logout")
+	}
+	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != 401 {
+		t.Fatal("session alive after logout")
+	}
+}
+
+func TestRemovedUserLosesSession(t *testing.T) {
+	e := newEnv(t, true)
+	e.login(t)
+	h, _ := auth.Hash("x", fastParams)
+	auth.SetPassword(e.passwd, "other", h)
+	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != 200 {
+		t.Fatal("session lost on unrelated change")
+	}
+	users, _ := auth.ReadUsers(e.passwd)
+	delete(users, "admin")
+	writeUsers(t, e.passwd, users)
+	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != 401 {
+		t.Fatal("session of removed user still valid")
+	}
+}
+
+func writeUsers(t *testing.T, p string, users map[string]string) {
+	t.Helper()
+	var b strings.Builder
+	for u, h := range users {
+		b.WriteString(u + ":" + h + "\n")
+	}
+	if err := writeFile(p, b.String()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoginRateLimit(t *testing.T) {
+	e := newEnv(t, true)
+	for i := 0; i < 3; i++ {
+		e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "nope"}, nil)
+	}
+	resp, _ := e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "hunter22"}, nil)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
+		t.Fatalf("after failures: %d", resp.StatusCode)
+	}
+}
+
+func TestCSRF(t *testing.T) {
+	e := newEnv(t, true)
+	csrf := e.login(t)
+	body := map[string]bool{"confirm": true}
+	if resp, _ := e.do(t, "POST", "/api/atx/power", "", body, nil); resp.StatusCode != 403 {
+		t.Fatalf("no token: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "POST", "/api/atx/power", "wrong", body, nil); resp.StatusCode != 403 {
+		t.Fatalf("wrong token: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "POST", "/api/atx/power", csrf, body, map[string]string{"Origin": "https://evil.example"}); resp.StatusCode != 403 {
+		t.Fatalf("foreign origin: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "POST", "/api/atx/power", csrf, body, map[string]string{"Sec-Fetch-Site": "cross-site"}); resp.StatusCode != 403 {
+		t.Fatalf("cross-site fetch: %d", resp.StatusCode)
+	}
+	e.power.mu.Lock()
+	n := len(e.power.ev)
+	e.power.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("power line touched by rejected requests: %v", e.power.ev)
+	}
+}
+
+func TestATX(t *testing.T) {
+	e := newEnv(t, true)
+	csrf := e.login(t)
+	if resp, _ := e.do(t, "POST", "/api/atx/power", csrf, map[string]bool{"confirm": false}, nil); resp.StatusCode != 400 {
+		t.Fatalf("unconfirmed: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "POST", "/api/atx/explode", csrf, map[string]bool{"confirm": true}, nil); resp.StatusCode != 404 {
+		t.Fatalf("unknown: %d", resp.StatusCode)
+	}
+	host := strings.TrimPrefix(e.srv.URL, "https://")
+	if resp, m := e.do(t, "POST", "/api/atx/power", csrf, map[string]bool{"confirm": true}, map[string]string{"Origin": "https://" + host}); resp.StatusCode != 200 {
+		t.Fatalf("press: %d %v", resp.StatusCode, m)
+	}
+	time.Sleep(50 * time.Millisecond)
+	e.power.mu.Lock()
+	ev := append([]bool(nil), e.power.ev...)
+	e.power.mu.Unlock()
+	if len(ev) != 3 || ev[0] || !ev[1] || ev[2] {
+		t.Fatalf("power events %v", ev)
+	}
+}
+
+func TestMSDFlow(t *testing.T) {
+	e := newEnv(t, true)
+	csrf := e.login(t)
+	if resp, m := e.do(t, "PUT", "/api/msd/images/test.iso", csrf, []byte("imagedata"), nil); resp.StatusCode != 201 {
+		t.Fatalf("upload %d %v", resp.StatusCode, m)
+	}
+	if resp, _ := e.do(t, "PUT", "/api/msd/images/test.iso", csrf, []byte("x"), nil); resp.StatusCode != 409 {
+		t.Fatalf("duplicate upload %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "PUT", "/api/msd/images/..%2Fescape", csrf, []byte("x"), nil); resp.StatusCode != 400 {
+		t.Fatalf("traversal upload %d", resp.StatusCode)
+	}
+	resp, m := e.do(t, "POST", "/api/msd/attach", csrf, map[string]any{"name": "test.iso", "mode": "cdrom"}, nil)
+	if resp.StatusCode != 200 || !strings.HasSuffix(e.lun.file, "test.iso") {
+		t.Fatalf("attach %d %v", resp.StatusCode, m)
+	}
+	if resp, _ := e.do(t, "DELETE", "/api/msd/images/test.iso", csrf, nil, nil); resp.StatusCode != 409 {
+		t.Fatalf("delete attached %d", resp.StatusCode)
+	}
+	resp, m = e.do(t, "GET", "/api/msd", "", nil, nil)
+	if resp.StatusCode != 200 || len(m["images"].([]any)) != 1 || m["attached"] == nil {
+		t.Fatalf("list %v", m)
+	}
+	if resp, _ := e.do(t, "POST", "/api/msd/eject", csrf, nil, nil); resp.StatusCode != 200 || e.lun.file != "" {
+		t.Fatal("eject")
+	}
+	if resp, _ := e.do(t, "DELETE", "/api/msd/images/test.iso", csrf, nil, nil); resp.StatusCode != 200 {
+		t.Fatal("delete")
+	}
+}
+
+func TestVideoEndpoints(t *testing.T) {
+	e := newEnv(t, true)
+	e.login(t)
+	resp, err := e.c.Get(e.srv.URL + "/api/snapshot.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/jpeg" || len(b) != 7 {
+		t.Fatalf("snapshot %d %d", resp.StatusCode, len(b))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", e.srv.URL+"/api/stream.mjpeg", nil)
+	resp, err = e.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.Header.Get("Content-Type") != stream.ContentType {
+		t.Fatal(resp.Header.Get("Content-Type"))
+	}
+	buf := make([]byte, 64)
+	if _, err := io.ReadAtLeast(resp.Body, buf, 40); err != nil || !bytes.HasPrefix(buf, []byte("--"+stream.Boundary)) {
+		t.Fatalf("stream start %q %v", buf, err)
+	}
+}
+
+func TestWebSocket(t *testing.T) {
+	e := newEnv(t, true)
+	csrf := e.login(t)
+	u, _ := url.Parse(e.srv.URL)
+	wsURL := "wss://" + u.Host + "/api/ws?csrf="
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	opts := &websocket.DialOptions{HTTPClient: e.c}
+	if _, resp, err := websocket.Dial(ctx, wsURL+"bad", opts); err == nil || resp == nil || resp.StatusCode != 403 {
+		t.Fatalf("bad csrf accepted: %v", err)
+	}
+	opts.HTTPHeader = http.Header{"Origin": {"https://evil.example"}}
+	if _, _, err := websocket.Dial(ctx, wsURL+url.QueryEscape(csrf), opts); err == nil {
+		t.Fatal("foreign origin accepted")
+	}
+	opts.HTTPHeader = nil
+	c, _, err := websocket.Dial(ctx, wsURL+url.QueryEscape(csrf), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	_, data, err := c.Read(ctx)
+	if err != nil || !strings.Contains(string(data), `"t":"status"`) {
+		t.Fatalf("first message %s %v", data, err)
+	}
+	for _, m := range []string{`{"t":"k","c":"KeyA","d":true}`, `{"t":"k","c":"KeyA","d":false}`, `garbage`, `{"t":"m","x":100,"y":100}`} {
+		if err := c.Write(ctx, websocket.MessageText, []byte(m)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(e.kbd.all()) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("reports %x", e.kbd.all())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	r := e.kbd.all()
+	if r[0][2] != 0x04 || r[1][2] != 0 {
+		t.Fatalf("reports %x", r)
+	}
+}
