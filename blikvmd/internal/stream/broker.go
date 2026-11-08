@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 )
@@ -25,6 +26,8 @@ type Frame struct {
 	Data []byte
 	Seq  uint64
 	Time time.Time
+	// Dequeued is when the broker got the frame from the device.
+	Dequeued time.Time
 }
 
 // Stats describes the capture as seen by the broker.
@@ -37,7 +40,13 @@ type Stats struct {
 	MaxFrameSize int     `json:"max_frame_size"`
 	Dropped      uint64  `json:"dropped_same"`
 	Broken       uint64  `json:"broken"`
-	Error        string  `json:"error,omitempty"`
+	// StaleSkipped counts frames the device had already replaced by a
+	// newer one when they were read.
+	StaleSkipped uint64 `json:"stale_skipped"`
+	// DeviceMs is the median time from capture to the broker reading the
+	// frame, over the last frames.
+	DeviceMs float64 `json:"device_ms"`
+	Error    string  `json:"error,omitempty"`
 }
 
 // Broker runs the capture while at least one subscriber exists.
@@ -60,6 +69,7 @@ type sample struct {
 	t    time.Time
 	size int
 	sent bool
+	age  time.Duration
 }
 
 // Sub receives the most recent frames. Slow readers skip frames.
@@ -134,6 +144,12 @@ func (b *Broker) Stats() Stats {
 	}
 	if n > 0 {
 		s.AvgFrameSize = total / n
+		ages := make([]time.Duration, 0, n)
+		for _, w := range b.window {
+			ages = append(ages, w.age)
+		}
+		slices.Sort(ages)
+		s.DeviceMs = float64(ages[n/2].Microseconds()) / 1000
 	}
 	return s
 }
@@ -267,7 +283,14 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 			lastSent = now
 		}
 		b.mu.Lock()
-		b.window = append(b.window, sample{t: now, size: len(data), sent: send})
+		age := time.Duration(0)
+		if !at.IsZero() && !at.After(now) {
+			age = now.Sub(at)
+		}
+		if sc, ok := dev.(interface{ Stale() uint64 }); ok {
+			b.stats.StaleSkipped = sc.Stale()
+		}
+		b.window = append(b.window, sample{t: now, size: len(data), sent: send, age: age})
 		if len(b.window) > 60 {
 			b.window = b.window[len(b.window)-60:]
 		}
@@ -283,7 +306,7 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 		if at.IsZero() || at.After(now) {
 			at = now
 		}
-		f := &Frame{Data: data, Seq: seq, Time: at}
+		f := &Frame{Data: data, Seq: seq, Time: at, Dequeued: now}
 		b.latest = f
 		for s := range b.subs {
 			select {

@@ -19,6 +19,8 @@ const ContentType = "multipart/x-mixed-replace;boundary=" + Boundary
 const (
 	HeaderSeq         = "X-Frame-Seq"
 	HeaderCaptureTime = "X-Capture-Time"
+	HeaderDequeueTime = "X-Dequeue-Time"
+	HeaderSendTime    = "X-Send-Time"
 )
 
 // WritePart writes one frame as a multipart part.
@@ -31,6 +33,12 @@ func WritePart(w io.Writer, f *Frame) error {
 	hdr = strconv.AppendUint(hdr, f.Seq, 10)
 	hdr = append(hdr, "\r\n"+HeaderCaptureTime+": "...)
 	hdr = strconv.AppendInt(hdr, f.Time.UnixMicro(), 10)
+	if !f.Dequeued.IsZero() {
+		hdr = append(hdr, "\r\n"+HeaderDequeueTime+": "...)
+		hdr = strconv.AppendInt(hdr, f.Dequeued.UnixMicro(), 10)
+	}
+	hdr = append(hdr, "\r\n"+HeaderSendTime+": "...)
+	hdr = strconv.AppendInt(hdr, time.Now().UnixMicro(), 10)
 	hdr = append(hdr, "\r\n\r\n"...)
 	if _, err := w.Write(hdr); err != nil {
 		return err

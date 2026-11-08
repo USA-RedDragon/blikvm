@@ -80,7 +80,7 @@ func TestMultipartFraming(t *testing.T) {
 		if err != nil {
 			t.Fatalf("part %d: %v", i, err)
 		}
-		if p.Header.Get(HeaderSeq) != strconv.Itoa(i+1) || p.Header.Get(HeaderCaptureTime) != "1700000000123456" {
+		if p.Header.Get(HeaderSeq) != strconv.Itoa(i+1) || p.Header.Get(HeaderCaptureTime) != "1700000000123456" || p.Header.Get(HeaderSendTime) == "" {
 			t.Fatalf("part %d headers %v", i, p.Header)
 		}
 		if p.Header.Get("Content-Type") != "image/jpeg" {
@@ -229,6 +229,12 @@ func TestFrameTimeIsCaptureTime(t *testing.T) {
 	age := time.Since(f.Time)
 	if age < 40*time.Millisecond || age > time.Second {
 		t.Fatalf("frame age %v, want the capture time from the device", age)
+	}
+	if d := f.Dequeued.Sub(f.Time); d < 39*time.Millisecond || d > 200*time.Millisecond {
+		t.Fatalf("dequeue minus capture %v", d)
+	}
+	if ms := b.Stats().DeviceMs; ms < 39 || ms > 200 {
+		t.Fatalf("device_ms %v", ms)
 	}
 }
 
