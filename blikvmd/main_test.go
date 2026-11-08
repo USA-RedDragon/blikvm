@@ -7,9 +7,12 @@ import (
 	"net"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/config"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/tlscert"
-
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/v4l2"
 )
 
@@ -66,5 +69,34 @@ func TestServerSpeaksOnlyHTTP1(t *testing.T) {
 	resp.Body.Close()
 	if string(b) != "HTTP/1.1" {
 		t.Fatalf("request used %s", b)
+	}
+}
+
+func TestSetupH264(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	c := config.Default()
+	broker := stream.NewBroker(nil, 0, time.Second, log)
+	c.Video.H264.Enabled = false
+	if h, r, err := setupH264(c, broker, log); h != nil || r != nil || err != nil {
+		t.Fatal("disabled H.264 set up")
+	}
+	c = config.Default()
+	c.Video.H264.Engine = config.EngineSoft
+	c.Video.H264.Profile = config.ProfileBaseline
+	h, r, err := setupH264(c, broker, log)
+	if err != nil || h == nil || r == nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	o := h.Options()
+	if o.DefaultBitrate != 8_000_000 || o.MaxBitrate != 20_000_000 || o.Entropy != h264.CAVLC {
+		t.Fatalf("options %+v", o)
+	}
+	if got := kbpsToBps(c.Video.H264.Presets)["high"]; got != 20_000_000 {
+		t.Fatal(got)
+	}
+	c.Video.WebRTC.Enabled = false
+	if _, r, _ := setupH264(c, broker, log); r != nil {
+		t.Fatal("WebRTC set up while disabled")
 	}
 }

@@ -29,13 +29,17 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/config"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/gadget"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/screen"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysinfo"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/tlscert"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/v4l2"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/web"
 	"golang.org/x/term"
 )
@@ -367,6 +371,14 @@ func serve(args []string) error {
 		broker.SetMaxFPS(c.Video.FPS)
 	}
 
+	hub, rtcSrv, err := setupH264(c, broker, logger)
+	if err != nil {
+		return err
+	}
+	if rtcSrv != nil {
+		defer rtcSrv.Close()
+	}
+
 	var g *gadget.Gadget
 	var ctrl *hid.Controller
 	if c.HID.Enabled {
@@ -451,6 +463,9 @@ func serve(args []string) error {
 				}
 				if broker != nil {
 					st.Viewers = broker.Viewers()
+				}
+				if hub != nil {
+					st.Viewers += hub.Viewers()
 				}
 				if atxCtl != nil {
 					a := atxCtl.State()
@@ -540,6 +555,8 @@ func serve(args []string) error {
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow.Duration, c.Auth.LoginLockout.Duration),
 		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { vinfoMu.Lock(); defer vinfoMu.Unlock(); return vinfo },
 		HID: ctrl, USBState: usbState, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
+		H264: hub, H264Presets: kbpsToBps(c.Video.H264.Presets), H264Preset: c.Video.H264.Preset,
+		H264Profile: c.Video.H264.Profile, RTC: rtcSrv,
 	})
 	defer srv.Close()
 	srvRef.Store(srv)
@@ -585,6 +602,48 @@ func serve(args []string) error {
 		err = nil
 	}
 	return err
+}
+
+func kbpsToBps(m map[string]int) map[string]int {
+	out := make(map[string]int, len(m))
+	for k, v := range m {
+		out[k] = v * 1000
+	}
+	return out
+}
+
+// setupH264 builds the H.264 encoder hub and the WebRTC server from the
+// configuration. Both are nil when disabled.
+func setupH264(c config.Config, broker *stream.Broker, logger *slog.Logger) (*h264enc.Hub, *rtc.Server, error) {
+	hc := c.Video.H264
+	if broker == nil || !hc.Enabled {
+		return nil, nil, nil
+	}
+	entropy := h264.CABAC
+	if hc.Profile == config.ProfileBaseline {
+		entropy = h264.CAVLC
+	}
+	open := func() (ve.Engine, error) { return ve.OpenDevice(hc.Device) }
+	if hc.Engine == config.EngineSoft {
+		logger.Warn("h264 uses the software engine; it is for development only")
+		open = func() (ve.Engine, error) { return ve.NewSoft(), nil }
+	}
+	hub := h264enc.NewHub(h264enc.BrokerSource(broker), open, h264enc.Options{
+		Entropy: entropy, FPS: c.Video.FPS, DefaultBitrate: hc.Presets[hc.Preset] * 1000,
+		MinBitrate: hc.MinBitrate * 1000, MaxBitrate: hc.MaxBitrate * 1000, QPMin: hc.QPMin, QPMax: hc.QPMax,
+		Buffer: hc.Buffer.Duration, IDRInterval: hc.IDRInterval.Duration, IdleStop: c.Video.IdleStop.Duration,
+		MaxViewers: hc.MaxViewers,
+	}, logger.With("sub", "h264"))
+	if !c.Video.WebRTC.Enabled {
+		return hub, nil, nil
+	}
+	p := h264.Params{Entropy: entropy}
+	srv, err := rtc.New(rtc.Config{UDPPort: c.Video.WebRTC.UDPPort, ProfileLevelID: p.ProfileLevelID(),
+		MinBitrate: hc.MinBitrate * 1000, MaxBitrate: hc.MaxBitrate * 1000, Log: logger.With("sub", "webrtc")})
+	if err != nil {
+		return nil, nil, err
+	}
+	return hub, srv, nil
 }
 
 // newHTTPServer returns the HTTPS server. HTTP/2 is turned off: with it the
