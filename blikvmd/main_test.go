@@ -39,13 +39,13 @@ func TestPickFPS(t *testing.T) {
 
 func TestServerSpeaksOnlyHTTP1(t *testing.T) {
 	dir := t.TempDir()
-	cert, _, err := tlscert.Load("", "", dir, "test", nil)
+	certs, _, err := tlscert.Open("", "", dir, "test", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hs := newHTTPServer("127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, r.Proto)
-	}), cert, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}), certs.GetCertificate, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

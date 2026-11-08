@@ -2,13 +2,11 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"log/slog"
 	"net"
@@ -41,7 +39,6 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/v4l2"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/web"
-	"golang.org/x/term"
 )
 
 var version = "dev"
@@ -51,7 +48,6 @@ func usage() {
 
 commands:
   serve    run the daemon (default)
-  passwd   set the password of a user
   probe    list video capture devices and their MJPEG modes
   atx-release
            drive the ATX button lines low and exit (for a service stop hook)
@@ -60,6 +56,9 @@ commands:
            so that "serve" can run without root
   gadget-down
            as root: unbind and remove the USB gadget
+  helper   as root: run the settings helper for "serve"
+  system boot | import-keys FILE
+           as root: apply the saved settings at boot, or import SSH keys
   version  print the version
 
 Run "blikvmd <command> -h" for the flags of a command.
@@ -76,8 +75,6 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = serve(args)
-	case "passwd":
-		err = passwd(args)
 	case "probe":
 		err = probe(args)
 	case "atx-release":
@@ -86,6 +83,10 @@ func main() {
 		err = gadgetUp(args)
 	case "gadget-down":
 		err = gadgetDown(args)
+	case "helper":
+		err = rootHelper(args)
+	case "system":
+		err = system(args)
 	case "version":
 		fmt.Println(version)
 	case "help":
@@ -98,81 +99,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, "blikvmd:", err)
 		os.Exit(1)
 	}
-}
-
-func passwdPath(c config.Config) string { return filepath.Join(c.DataDir, "passwd") }
-
-func passwd(args []string) error {
-	fs := flag.NewFlagSet("passwd", flag.ExitOnError)
-	cfgPath := fs.String("config", config.DefaultPath, "configuration file")
-	user := fs.String("user", "admin", "user name")
-	_ = fs.Parse(args)
-	c, err := config.Load(*cfgPath)
-	if err != nil {
-		return err
-	}
-	if !auth.ValidUser(*user) {
-		return errors.New("user names may contain only letters, digits, '.', '_' and '-'")
-	}
-	var pw string
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprintf(os.Stderr, "New password for %s: ", *user)
-		a, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stderr)
-		if err != nil {
-			return err
-		}
-		fmt.Fprint(os.Stderr, "Repeat password: ")
-		b, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stderr)
-		if err != nil {
-			return err
-		}
-		if string(a) != string(b) {
-			return errors.New("passwords do not match")
-		}
-		pw = string(a)
-	} else {
-		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-		pw = strings.TrimRight(line, "\r\n")
-	}
-	if len(pw) < web.MinPasswordLen {
-		return fmt.Errorf("the password must have at least %d characters", web.MinPasswordLen)
-	}
-	if len(pw) > 1024 {
-		return errors.New("the password is too long")
-	}
-	h, err := auth.Hash(pw, auth.DefaultParams)
-	if err != nil {
-		return err
-	}
-	if err := auth.SetPassword(passwdPath(c), *user, h); err != nil {
-		return err
-	}
-	if err := matchDirOwner(passwdPath(c)); err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "password for %s saved to %s\n", *user, passwdPath(c))
-	return nil
-}
-
-// matchDirOwner gives path the owner of its directory when root writes it,
-// so that "sudo blikvmd passwd" leaves a file the daemon user can read.
-func matchDirOwner(path string) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	var st syscall.Stat_t
-	if err := syscall.Stat(filepath.Dir(path), &st); err != nil {
-		return err
-	}
-	if st.Uid == 0 {
-		return nil
-	}
-	return os.Chown(path, int(st.Uid), int(st.Gid))
 }
 
 func gadgetOptions(c config.Config) gadget.Options {
@@ -188,7 +114,7 @@ func gadgetUp(args []string) error {
 	cfgPath := fs.String("config", config.DefaultPath, "configuration file")
 	owner := fs.String("owner", "", "user that runs \"serve\" (name or uid); its primary group gets the devices too")
 	_ = fs.Parse(args)
-	c, err := config.Load(*cfgPath)
+	c, err := loadConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -208,7 +134,7 @@ func gadgetDown(args []string) error {
 	fs := flag.NewFlagSet("gadget-down", flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultPath, "configuration file")
 	_ = fs.Parse(args)
-	c, err := config.Load(*cfgPath)
+	c, err := loadConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -238,7 +164,7 @@ func atxRelease(args []string) error {
 	fs := flag.NewFlagSet("atx-release", flag.ExitOnError)
 	cfgPath := fs.String("config", config.DefaultPath, "configuration file")
 	_ = fs.Parse(args)
-	c, err := config.Load(*cfgPath)
+	c, err := loadConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -314,7 +240,7 @@ func serve(args []string) error {
 		level = slog.LevelDebug
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
-	c, err := config.Load(*cfgPath)
+	c, err := loadConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -327,13 +253,13 @@ func serve(args []string) error {
 
 	sys := sysinfo.Reader{Root: "/"}
 	host, _ := os.Hostname()
-	cert, created, err := tlscert.Load(c.TLS.Cert, c.TLS.Key, filepath.Join(c.DataDir, "tls"), host, func() []string {
+	certs, created, err := tlscert.Open(c.TLS.Cert, c.TLS.Key, filepath.Join(c.DataDir, "tls"), host, func() []string {
 		return waitIPv4s(ctx, certAddrWait, logger)
 	})
 	if err != nil {
 		return fmt.Errorf("tls: %w", err)
 	}
-	logger.Info("tls certificate", "self_signed_created", created, "sha256", tlscert.Fingerprint(cert))
+	logger.Info("tls certificate", "source", certs.Info().Source, "self_signed_created", created, "sha256", tlscert.Fingerprint(certs.Current()))
 
 	var broker *stream.Broker
 	var vinfoMu sync.Mutex
@@ -457,6 +383,7 @@ func serve(args []string) error {
 			logger.Warn("front screen unavailable", "err", err)
 			return
 		}
+		fb.SetBrightness(c.Screen.Brightness)
 		defer fb.Close()
 		status := func() screen.Status {
 			in := sys.Read()
@@ -508,6 +435,7 @@ func serve(args []string) error {
 		}
 		scr := screen.New(fb, screen.Source{Status: status, Setup: setup, Address: address}, screen.Options{
 			Rotation: c.Screen.Rotation, Interval: c.Screen.Interval.Duration, RebootMode: c.Screen.Reboot, Reboot: reboot,
+			Timeout: c.Screen.Timeout.Duration, StartOff: !c.Screen.StartOn,
 		}, logger.With("sub", "screen"))
 		scrRef.Store(scr)
 		btn := c.Screen.Input
@@ -557,7 +485,8 @@ func serve(args []string) error {
 				scr.Poke()
 			}
 		},
-		Log: logger.With("sub", "web"), PasswdFile: passwdPath(c), Sessions: sessions,
+		Log: logger.With("sub", "web"), Helper: settingsHelper(logger), TLS: certs, DataDir: c.DataDir,
+		SettingsFile: config.SettingsFile, Sessions: sessions,
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow.Duration, c.Auth.LoginLockout.Duration),
 		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { vinfoMu.Lock(); defer vinfoMu.Unlock(); return vinfo },
 		HID: ctrl, USBState: usbState, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
@@ -572,7 +501,7 @@ func serve(args []string) error {
 		scr.Poke()
 	}
 
-	hs := newHTTPServer(c.Server.Listen, srv, cert, logger)
+	hs := newHTTPServer(c.Server.Listen, srv, certs.GetCertificate, logger)
 	var rs *http.Server
 	if c.Server.HTTPRedirect != "" {
 		rs = newRedirectServer(c.Server.HTTPRedirect, c.Server.Listen, logger)
@@ -681,7 +610,7 @@ func waitIPv4s(ctx context.Context, d time.Duration, logger *slog.Logger) []stri
 // stream, so on a link that the stream fills every API response waits
 // behind the queued video data. With HTTP/1.1 the stream has its own
 // connection.
-func newHTTPServer(addr string, h http.Handler, cert tls.Certificate, logger *slog.Logger) *http.Server {
+func newHTTPServer(addr string, h http.Handler, getCert func(*tls.ClientHelloInfo) (*tls.Certificate, error), logger *slog.Logger) *http.Server {
 	return &http.Server{
 		Addr:              addr,
 		Handler:           h,
@@ -692,9 +621,9 @@ func newHTTPServer(addr string, h http.Handler, cert tls.Certificate, logger *sl
 		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
 		ConnContext:       web.ConnContext,
 		TLSConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS12,
-			Certificates: []tls.Certificate{cert},
-			NextProtos:   []string{"http/1.1"},
+			MinVersion:     tls.VersionTLS12,
+			GetCertificate: getCert,
+			NextProtos:     []string{"http/1.1"},
 		},
 	}
 }

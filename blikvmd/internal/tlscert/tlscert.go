@@ -134,7 +134,7 @@ type Store struct {
 	source   string
 	dir      string
 	hostname string
-	ips      []string
+	ips      func() []string
 }
 
 // MaxPEM is the largest certificate or key file accepted.
@@ -143,7 +143,7 @@ const MaxPEM = 64 << 10
 // Open loads the certificate. certFile and keyFile from the configuration
 // win; otherwise an uploaded certificate in dir/custom; otherwise the
 // self-signed one in dir, created when missing.
-func Open(certFile, keyFile, dir, hostname string, ips []string) (*Store, bool, error) {
+func Open(certFile, keyFile, dir, hostname string, ips func() []string) (*Store, bool, error) {
 	s := &Store{dir: dir, hostname: hostname, ips: ips}
 	if certFile != "" {
 		c, err := tls.LoadX509KeyPair(certFile, keyFile)
