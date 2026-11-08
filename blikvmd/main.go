@@ -1,0 +1,410 @@
+// Command blikvmd is a KVM-over-IP daemon for the BliKVM v4.
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/atx"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/config"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/gadget"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/screen"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysinfo"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/tlscert"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/v4l2"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/web"
+	"golang.org/x/term"
+)
+
+var version = "dev"
+
+func usage() {
+	fmt.Fprintf(os.Stderr, `usage: blikvmd [command] [flags]
+
+commands:
+  serve    run the daemon (default)
+  passwd   set the password of a user
+  probe    list video capture devices and their MJPEG modes
+  version  print the version
+
+Run "blikvmd <command> -h" for the flags of a command.
+`)
+}
+
+func main() {
+	args := os.Args[1:]
+	cmd := "serve"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cmd, args = args[0], args[1:]
+	}
+	var err error
+	switch cmd {
+	case "serve":
+		err = serve(args)
+	case "passwd":
+		err = passwd(args)
+	case "probe":
+		err = probe(args)
+	case "version":
+		fmt.Println(version)
+	case "help":
+		usage()
+	default:
+		usage()
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "blikvmd:", err)
+		os.Exit(1)
+	}
+}
+
+func passwdPath(c config.Config) string { return filepath.Join(c.DataDir, "passwd") }
+
+func passwd(args []string) error {
+	fs := flag.NewFlagSet("passwd", flag.ExitOnError)
+	cfgPath := fs.String("config", config.DefaultPath, "configuration file")
+	user := fs.String("user", "admin", "user name")
+	_ = fs.Parse(args)
+	c, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if !auth.ValidUser(*user) {
+		return errors.New("user names may contain only letters, digits, '.', '_' and '-'")
+	}
+	var pw string
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprintf(os.Stderr, "New password for %s: ", *user)
+		a, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return err
+		}
+		fmt.Fprint(os.Stderr, "Repeat password: ")
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return err
+		}
+		if string(a) != string(b) {
+			return errors.New("passwords do not match")
+		}
+		pw = string(a)
+	} else {
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		pw = strings.TrimRight(line, "\r\n")
+	}
+	if len(pw) < 8 {
+		return errors.New("the password must have at least 8 characters")
+	}
+	if len(pw) > 1024 {
+		return errors.New("the password is too long")
+	}
+	h, err := auth.Hash(pw, auth.DefaultParams)
+	if err != nil {
+		return err
+	}
+	if err := auth.SetPassword(passwdPath(c), *user, h); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "password for %s saved to %s\n", *user, passwdPath(c))
+	return nil
+}
+
+func probe(args []string) error {
+	fs := flag.NewFlagSet("probe", flag.ExitOnError)
+	_ = fs.Parse(args)
+	paths, _ := filepath.Glob("/dev/video*")
+	for _, p := range paths {
+		info, err := v4l2.Probe(p)
+		if err != nil {
+			fmt.Printf("%s: %v\n", p, err)
+			continue
+		}
+		fmt.Printf("%s: %s (%s) %s %s\n", p, info.Card, info.Driver, info.Bus, v4l2.ByPath(p))
+		for _, m := range info.Modes {
+			fmt.Printf("  %dx%d fps %v\n", m.Width, m.Height, m.FPS)
+		}
+	}
+	return nil
+}
+
+type v4l2Capturer struct{ d *v4l2.Device }
+
+func (c v4l2Capturer) Read(dst []byte, ms int) ([]byte, error) {
+	b, err := c.d.Read(dst, ms)
+	if errors.Is(err, v4l2.ErrTimeout) {
+		return b, stream.ErrTimeout
+	}
+	return b, err
+}
+
+func (c v4l2Capturer) Close() error { return c.d.Close() }
+
+// pickFPS returns want if the device offers it at the size, else the
+// highest rate below it, else the lowest offered.
+func pickFPS(info v4l2.Info, w, h, want int) (int, bool) {
+	for _, m := range info.Modes {
+		if m.Width != w || m.Height != h || len(m.FPS) == 0 {
+			continue
+		}
+		for _, f := range m.FPS {
+			if f <= want {
+				return f, true
+			}
+		}
+		return m.FPS[len(m.FPS)-1], true
+	}
+	return want, false
+}
+
+func serve(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	cfgPath := fs.String("config", config.DefaultPath, "configuration file")
+	debug := fs.Bool("debug", false, "debug logging")
+	_ = fs.Parse(args)
+
+	level := slog.LevelInfo
+	if *debug {
+		level = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	c, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
+		return err
+	}
+	if users, err := auth.ReadUsers(passwdPath(c)); err != nil || len(users) == 0 {
+		logger.Warn("no password set; the web UI refuses all requests until you run \"blikvmd passwd\"", "file", passwdPath(c))
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	sys := sysinfo.Reader{Root: "/"}
+	host, _ := os.Hostname()
+	cert, created, err := tlscert.Load(c.TLS.Cert, c.TLS.Key, filepath.Join(c.DataDir, "tls"), host, sysinfo.IPv4s())
+	if err != nil {
+		return fmt.Errorf("tls: %w", err)
+	}
+	logger.Info("tls certificate", "self_signed_created", created, "sha256", tlscert.Fingerprint(cert))
+
+	var broker *stream.Broker
+	vinfo := web.VideoInfo{Enabled: c.Video.Enabled, Device: c.Video.Device, Width: c.Video.Width, Height: c.Video.Height, FPS: c.Video.FPS}
+	if c.Video.Enabled {
+		open := func() (stream.Capturer, error) {
+			path := c.Video.Device
+			var info v4l2.Info
+			var err error
+			if path == "" {
+				info, err = v4l2.Find()
+			} else {
+				info, err = v4l2.Probe(path)
+			}
+			if err != nil {
+				return nil, err
+			}
+			fps, ok := pickFPS(info, c.Video.Width, c.Video.Height, c.Video.FPS)
+			if !ok {
+				logger.Warn("device does not list the configured size", "width", c.Video.Width, "height", c.Video.Height)
+			}
+			d, err := v4l2.Open(info.Path, c.Video.Width, c.Video.Height, fps, c.Video.Buffers)
+			if err != nil {
+				return nil, err
+			}
+			logger.Info("video opened", "device", info.Path, "card", info.Card, "width", d.Width, "height", d.Height, "fps", d.FPS)
+			return v4l2Capturer{d}, nil
+		}
+		broker = stream.NewBroker(open, c.Video.DropSameFrames, c.Video.IdleStop.Duration, logger.With("sub", "video"))
+	}
+
+	var g *gadget.Gadget
+	var ctrl *hid.Controller
+	if c.HID.Enabled {
+		g, err = gadget.Setup(gadget.Options{
+			Name: c.HID.Gadget, UDC: c.HID.UDC, VendorID: c.HID.VendorID, ProductID: c.HID.ProductID,
+			Manufacturer: c.HID.Manufacturer, Product: c.HID.Product, Serial: c.HID.Serial,
+			RelativeMouse: c.HID.RelativeMouse, MassStorage: c.MSD.Enabled, Takeover: c.HID.Takeover,
+		}, logger.With("sub", "gadget"))
+		if err != nil {
+			logger.Error("usb gadget setup failed; HID and mass storage are disabled", "err", err)
+			g = nil
+		} else {
+			defer g.Close()
+			var rel hid.ReportWriter
+			if g.RelMouse != nil {
+				rel = g.RelMouse
+			}
+			ctrl = hid.NewController(g.Keyboard, g.AbsMouse, rel, c.HID.PasteDelay.Duration)
+			g.Keyboard.OnOutput(func(b byte) { ctrl.SetLEDs(hid.ParseLEDs(b)) })
+		}
+	}
+
+	var store *msd.Store
+	if c.MSD.Enabled {
+		var lun msd.Lun
+		if g != nil && g.Lun != nil {
+			lun = g.Lun
+		}
+		store, err = msd.New(c.MSD.Dir, lun)
+		if err != nil {
+			logger.Error("mass storage unavailable", "err", err)
+			store = nil
+		}
+	}
+
+	var atxCtl *atx.ATX
+	if c.ATX.Mode != config.ATXDisabled {
+		lines := atx.OpenGPIO(atx.LineNames{Power: c.ATX.PowerLine, Reset: c.ATX.ResetLine, PowerLED: c.ATX.PowerLED, HDDLED: c.ATX.HDDLED},
+			c.ATX.Mode == config.ATXDryRun, logger.With("sub", "atx"))
+		atxCtl = atx.New(lines, atx.Timings{PowerShort: c.ATX.PowerShort.Duration, PowerLong: c.ATX.PowerLong.Duration, Reset: c.ATX.ResetPress.Duration},
+			c.ATX.Mode, logger.With("sub", "atx"))
+		defer atxCtl.Close()
+	}
+
+	usbState := func() string {
+		if g == nil {
+			return "unavailable"
+		}
+		return g.State()
+	}
+
+	var scr *screen.Screen
+	var fb *screen.FB
+	screenDone := make(chan struct{})
+	if c.Screen.Enabled {
+		fb, err = screen.OpenFB(c.Screen.FB, c.Screen.Backlight)
+		if err != nil {
+			logger.Warn("front screen unavailable", "err", err)
+		} else {
+			status := func() screen.Status {
+				in := sys.Read()
+				st := screen.Status{Title: c.Screen.Title, Hostname: in.Hostname, TempC: in.TempC, HasTemp: in.HasTemp,
+					Uptime: sysinfo.FormatUptime(in.Uptime), Load1: in.Load1, USB: usbState()}
+				if len(in.IPs) > 0 {
+					st.IP = in.IPs[0]
+				}
+				if in.MemTotal > 0 {
+					st.MemUsedPct = int(100 * (in.MemTotal - in.MemAvail) / in.MemTotal)
+				}
+				if broker != nil {
+					st.Viewers = broker.Viewers()
+				}
+				if atxCtl != nil {
+					a := atxCtl.State()
+					st.ATX, st.PowerLED = a.PowerLED || a.Error == "", a.PowerLED
+				}
+				return st
+			}
+			scr = screen.New(fb, status, c.Screen.Rotation, c.Screen.Interval.Duration, logger.With("sub", "screen"))
+			go func() {
+				scr.Run(ctx)
+				close(screenDone)
+			}()
+			btn := c.Screen.Input
+			if btn == "" {
+				btn, err = screen.FindButton()
+			}
+			if err != nil {
+				logger.Warn("front button unavailable", "err", err)
+			} else {
+				go func() {
+					if err := screen.WatchButton(ctx, btn, screen.KeyDisplayToggle, scr.Toggle); err != nil {
+						logger.Warn("front button stopped", "err", err)
+					}
+				}()
+			}
+		}
+	}
+	if scr == nil {
+		close(screenDone)
+	}
+
+	sessions := auth.NewSessions(c.Auth.SessionIdle.Duration, c.Auth.SessionMax.Duration)
+	go func() {
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				sessions.Sweep()
+			}
+		}
+	}()
+	srv := web.New(web.Deps{
+		Log: logger.With("sub", "web"), PasswdFile: passwdPath(c), Sessions: sessions,
+		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow.Duration, c.Auth.LoginLockout.Duration),
+		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { return vinfo },
+		HID: ctrl, USBState: usbState, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
+	})
+	defer srv.Close()
+
+	hs := &http.Server{
+		Addr:              c.Server.Listen,
+		Handler:           srv,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    32 << 10,
+		ErrorLog:          log.New(slogWriter{logger}, "", 0),
+		TLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+		},
+	}
+	errc := make(chan error, 1)
+	go func() {
+		logger.Info("listening", "addr", c.Server.Listen, "version", version)
+		errc <- hs.ListenAndServeTLS("", "")
+	}()
+	select {
+	case <-ctx.Done():
+		logger.Info("shutting down")
+	case err = <-errc:
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = hs.Shutdown(sctx)
+	cancel()
+	_ = hs.Close()
+	stop()
+	<-screenDone
+	if fb != nil {
+		fb.Close()
+	}
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	}
+	return err
+}
+
+type slogWriter struct{ l *slog.Logger }
+
+func (w slogWriter) Write(p []byte) (int, error) {
+	w.l.Debug("http", "msg", strings.TrimSpace(string(p)))
+	return len(p), nil
+}

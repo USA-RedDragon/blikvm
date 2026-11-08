@@ -1,0 +1,140 @@
+# blikvmd
+
+blikvmd is a KVM-over-IP daemon for the BliKVM v4 (MangoPi MCore, Allwinner H616). It replaces the vendor application. It is one static Go binary with no runtime dependencies.
+
+## What it does
+
+- Video: captures MJPEG from the HDMI capture chip (MacroSilicon MS2131, UVC) with native V4L2 mmap capture and sends the frames to browsers without re-encoding, as a multipart MJPEG stream and as single snapshots. The capture runs only while at least one viewer or snapshot request is active, and stops `video.idle_stop` after the last viewer leaves. Identical consecutive frames can be dropped to save bandwidth.
+- Keyboard and mouse: creates a USB gadget through configfs with a boot keyboard, an absolute mouse, an optional relative mouse, and a mass storage function. The browser sends input over a WebSocket. Keys are mapped from `KeyboardEvent.code` to HID usages, so the result does not depend on the browser's keyboard layout. The host's Num, Caps and Scroll Lock LEDs are shown in the UI. Text can be typed into the host as keystrokes (ASCII, US layout).
+- Virtual media: stores images in a data directory. Upload, list, delete, and attach an image as a read-only CD-ROM or as a disk (read-only or read-write). Eject.
+- ATX: short press and long press of the power button, reset, and the power and disk LED state. The UI asks for confirmation before each press, and the API refuses requests without `"confirm": true`.
+- Front screen: shows host name, IP address, CPU temperature, uptime, load, memory, number of stream viewers, USB state, and the host power LED on the 240x240 panel. The front button turns the screen on and off.
+
+The fan, buzzer and activity LED are handled by kernel drivers. blikvmd does not touch them.
+
+## Build
+
+The top level `build.sh` builds blikvmd with the rest of the stack and copies `out/blikvmd` and `out/blikvmd.example.toml`. To build only blikvmd:
+
+```sh
+docker build -t blikvmd blikvmd
+docker run --rm -v "$PWD/out:/out" blikvmd
+```
+
+Or with a local Go toolchain:
+
+```sh
+cd blikvmd
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o blikvmd .
+go test ./...
+```
+
+The tests run on any Linux PC. Hardware is behind interfaces with fakes in the tests.
+
+## Run
+
+```sh
+blikvmd passwd                 # set the password of user "admin"
+blikvmd passwd -user ops       # add or change another user
+blikvmd serve                  # run the daemon (the default command)
+blikvmd probe                  # list capture devices and their MJPEG modes
+blikvmd version
+```
+
+All commands take `-config <path>` (default `/etc/blikvmd/config.toml`). `serve` also takes `-debug`. Logs go to stderr.
+
+`passwd` reads the password twice from a terminal, or one line from stdin when stdin is not a terminal. The password must have at least 8 characters.
+
+blikvmd must run as root: it writes configfs, the GPIO character device, the framebuffer, and the backlight, and it listens on port 443.
+
+## Configuration
+
+One TOML file, by default `/etc/blikvmd/config.toml`. Every key is optional. If the file does not exist at the default path, blikvmd uses the defaults. Unknown keys are an error. `config.example.toml` lists every key with its default and an explanation.
+
+Important keys:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `data_dir` | `/var/lib/blikvmd` | State directory |
+| `server.listen` | `:443` | HTTPS listen address |
+| `tls.cert`, `tls.key` | empty | PEM certificate and key. Empty means self-signed |
+| `video.width`, `video.height`, `video.fps` | 1920, 1080, 30 | Capture mode. If the device does not offer the rate, the next lower rate is used |
+| `video.drop_same_frames` | 30 | Drop up to N identical frames in a row; 0 sends all |
+| `hid.relative_mouse` | false | Add a relative mouse (uses the fourth IN endpoint) |
+| `hid.takeover` | true | Unbind another gadget from the UDC at start and rebind it at exit |
+| `atx.mode` | `enabled` | `enabled`, `dry-run` or `disabled` |
+| `screen.rotation` | 270 | Clockwise rotation of the panel image |
+
+### State directory
+
+```
+/var/lib/blikvmd/
+  passwd          user:argon2id-hash lines, mode 0600
+  tls/cert.pem    self-signed certificate, created on first start
+  tls/key.pem     its private key, mode 0600
+  msd/            disk images (msd.dir)
+```
+
+To use your own certificate, set `tls.cert` and `tls.key`. To get a new self-signed certificate, delete `tls/` and restart. The SHA-256 fingerprint of the certificate is logged at start so you can check it in the browser.
+
+## USB gadget
+
+The musb controller has 4 IN endpoints. blikvmd uses:
+
+| Function | IN | OUT | Notes |
+| --- | --- | --- | --- |
+| `hid.keyboard` | 1 | 0 | Boot keyboard, 8 byte report. LED output reports come through SET_REPORT on EP0 (`no_out_endpoint`) |
+| `hid.mouse` | 1 | 0 | Absolute, 8 buttons, X/Y 0..32767, wheel, horizontal pan, 7 byte report |
+| `hid.mouse_rel` | 1 | 0 | Optional. Relative, 8 buttons, int8 X/Y, wheel, pan, 5 byte report |
+| `mass_storage.disk` | 1 | 1 | One removable LUN |
+
+The serial number is derived from the SoC ID (`/sys/bus/nvmem/devices/sunxi-sid0/nvmem`), so it is stable per board. The gadget is created at start and removed at stop. If another gadget (for example the vendor's `g1`) holds the controller and `hid.takeover` is true, blikvmd unbinds it, and binds it again when blikvmd stops.
+
+## HTTP endpoints
+
+All endpoints are HTTPS. Everything under `/api/` except `/api/login` needs a session cookie. Requests that change state also need the `X-CSRF-Token` header with the token from the login or session response.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /` | Web UI (static, embedded) |
+| `POST /api/login` | `{"user","password"}`. Sets the session cookie, returns `{"user","csrf"}` |
+| `POST /api/logout` | Ends the session |
+| `GET /api/session` | Returns `{"user","csrf","version"}` |
+| `GET /api/status` | Device, video, USB, LED, media and ATX state |
+| `GET /api/stream.mjpeg` | `multipart/x-mixed-replace` MJPEG stream |
+| `GET /api/snapshot.jpg` | One JPEG frame |
+| `GET /api/ws?csrf=<token>` | WebSocket for keyboard and mouse input. Sends status every second and LED changes at once |
+| `POST /api/hid/paste` | `{"text"}`. Types the text in the background |
+| `POST /api/hid/paste/cancel` | Stops a running paste |
+| `POST /api/hid/release` | Releases all keys and buttons |
+| `POST /api/atx/{power,power-long,reset}` | `{"confirm":true}` presses the button |
+| `GET /api/msd` | Images, attached image, free space |
+| `PUT /api/msd/images/{name}` | Upload; the body is the image |
+| `DELETE /api/msd/images/{name}` | Delete an image that is not attached |
+| `POST /api/msd/attach` | `{"name","mode","read_only"}`, mode is `cdrom` or `disk` |
+| `POST /api/msd/eject` | Eject |
+
+WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, `c` = `KeyboardEvent.code`, `d` = down), `m` (absolute move, `x`, `y` in 0..32767), `b` (absolute buttons bitmask), `w` (wheel, `dy` positive is up, `dx`), `r` (relative move `dx`, `dy` with buttons `b`), `release`. When the WebSocket closes, all keys and buttons are released.
+
+## Security model
+
+- HTTPS only. There is no plain HTTP listener. TLS 1.2 or later.
+- There is no default password. Until a password is set with `blikvmd passwd`, every HTTP request gets 503.
+- Passwords are stored as argon2id hashes (64 MiB, 3 passes, 4 lanes, RFC 9106). Only one hash runs at a time, so login attempts cannot exhaust the 1 GiB of RAM. Unknown users take the same time as known users.
+- Failed logins are limited per client IP: after `auth.login_attempts` failures within `auth.login_window`, the IP is locked out for `auth.login_lockout`, doubling for each lockout in a row, up to 30 minutes.
+- Sessions are random 256-bit tokens kept in memory (they do not survive a restart). The cookie `__Host-blikvmd` is Secure, HttpOnly, SameSite=Strict and Path=/. Sessions expire after `auth.session_idle` without use and after `auth.session_max` in total. Removing a user from the passwd file ends that user's sessions at their next request.
+- CSRF: every state-changing request must carry the per-session token in `X-CSRF-Token` (the WebSocket carries it in the URL), and requests with a cross-site `Origin` or `Sec-Fetch-Site` are refused. Login also refuses cross-origin requests.
+- Headers: a strict Content-Security-Policy (no inline script or style, no framing), `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on the API.
+- Image names are restricted to `[A-Za-z0-9][A-Za-z0-9._+-]*` (up to 200 characters), so uploads cannot leave the image directory. Uploads go to a temporary file and are renamed when complete.
+- Every logged in user has full control. There are no roles.
+- The daemon runs as root because of configfs, GPIO, the framebuffer and port 443.
+
+## What v1 does not do
+
+- H.264 or WebRTC video. Video is MJPEG only, which needs more bandwidth.
+- Audio (the MS2131 has a UAC audio interface; it is not used).
+- EDID control (UVC has none).
+- Keyboard layouts other than US for paste. Live typing does not depend on the layout.
+- Waking the host from USB suspend (remote wakeup).
+- Roles, two-factor login, or persistent sessions.
+- Wi-Fi or network configuration.
