@@ -98,8 +98,5 @@ RUN export KBUILD_BUILD_TIMESTAMP=$(cat .kernel-version) \
 FROM alpine
 
 COPY --from=build /out /built
-RUN mkdir -p /built/firmware
-RUN mkdir -p /built/firmware/rtw88
-COPY --from=linux-firmware-src /usr/src/linux-firmware/rtw88/rtw8723d_fw.bin /built/firmware/rtw88/rtw8723d_fw.bin
 
 ENTRYPOINT [ "sh", "-c", "exec cp -r -v /built/* /out" ]
