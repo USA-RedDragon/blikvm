@@ -49,7 +49,9 @@ function showApp() {
 
 function stopAll() {
   stopVideo();
+  clearTimeout(wsTimer);
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  setConnState(true);
 }
 
 $("login-form").addEventListener("submit", async (e) => {
@@ -295,35 +297,74 @@ document.addEventListener("visibilitychange", () => {
 
 /* WebSocket */
 
+// The server sends a status message every second. If nothing arrives for
+// WS_DEAD_MS the socket is treated as dead (a silent network drop can leave
+// it half open for minutes), closed and opened again.
+const WS_DEAD_MS = 5000;
+let wsLast = 0;
+let wsTimer = null;
+
+function setConnState(up) {
+  const el = $("chip-conn");
+  el.hidden = up;
+  el.textContent = "Disconnected, reconnecting...";
+}
+
 function connectWS() {
   if (ws) return;
+  clearTimeout(wsTimer);
   const u = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/ws?csrf=" + encodeURIComponent(csrf);
-  ws = new WebSocket(u);
-  ws.onopen = () => {
+  const sock = new WebSocket(u);
+  ws = sock;
+  wsLast = performance.now();
+  sock.onopen = () => {
     wsRetry = 0;
+    wsLast = performance.now();
+    setConnState(true);
     clock.samples = [];
+    send({ t: "release" });
     for (let i = 0; i < 3; i++) setTimeout(clockPing, i * 150);
   };
-  ws.onmessage = (ev) => {
+  sock.onmessage = (ev) => {
+    wsLast = performance.now();
     let m;
     try { m = JSON.parse(ev.data); } catch (_) { return; }
     if (m.t === "status") applyStatus(m.status);
     if (m.t === "leds") applyLEDs(m.leds);
     if (m.t === "pong") clockPong(m);
   };
-  ws.onclose = () => {
-    ws = null;
-    if ($("app").hidden) return;
-    wsRetry = Math.min(wsRetry + 1, 5);
-    setTimeout(async () => {
-      try {
-        const s = await api("GET", "/api/session");
-        csrf = s.csrf;
-        connectWS();
-      } catch (_) { /* showLogin already ran on 401 */ }
-    }, 1000 * wsRetry);
-  };
+  sock.onclose = () => wsDown(sock);
 }
+
+function wsDown(sock) {
+  if (ws !== sock) return;
+  sock.onopen = sock.onmessage = sock.onclose = null;
+  try { sock.close(); } catch (_) { /* already closed */ }
+  ws = null;
+  pressed.clear();
+  buttons = 0;
+  if ($("app").hidden) return;
+  setConnState(false);
+  scheduleWS();
+}
+
+function scheduleWS() {
+  wsRetry = Math.min(wsRetry + 1, 5);
+  clearTimeout(wsTimer);
+  wsTimer = setTimeout(async () => {
+    try {
+      const s = await api("GET", "/api/session");
+      csrf = s.csrf;
+      connectWS();
+    } catch (_) {
+      if (!$("app").hidden && !ws) scheduleWS();
+    }
+  }, 1000 * wsRetry);
+}
+
+setInterval(() => {
+  if (ws && performance.now() - wsLast > WS_DEAD_MS) wsDown(ws);
+}, 1000);
 
 function send(m) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
