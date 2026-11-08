@@ -148,6 +148,12 @@ input = ""
 rotation = 270
 interval = "3s"
 title = "BliKVM v4"
+# Turn the screen off this long after the last button press; "0s" never does.
+timeout = "0s"
+# Backlight level when the screen is on, in percent (5 to 100).
+brightness = 100
+# Whether the screen is on when blikvmd starts.
+start_on = true
 # Holding the lower front button (KEY_INFO) for 5.5 s and letting a 5 s
 # countdown run reboots the box: "enabled", "dry-run" (show the views and
 # log, but do not reboot) or "disabled". A short press shows the address

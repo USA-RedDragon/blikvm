@@ -9,7 +9,13 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysconf"
 )
+
+// SettingsFile is the system settings file that the web UI changes
+// through the root helper. Its device settings override this file.
+const SettingsFile = "/data/system/settings.json"
 
 // DefaultPath is the configuration file used when none is given.
 const DefaultPath = "/etc/blikvmd/config.toml"
@@ -175,6 +181,13 @@ type Screen struct {
 	Rotation  int      `toml:"rotation"`
 	Interval  Duration `toml:"interval"`
 	Title     string   `toml:"title"`
+	// Timeout turns the screen off this long after the last button press;
+	// 0 never does.
+	Timeout Duration `toml:"timeout"`
+	// Brightness is the backlight level when on, in percent.
+	Brightness int `toml:"brightness"`
+	// StartOn is whether the screen is on when blikvmd starts.
+	StartOn bool `toml:"start_on"`
 	// Reboot is "enabled", "dry-run" or "disabled" for the hold-to-reboot
 	// gesture on the info button.
 	Reboot        string   `toml:"reboot"`
@@ -249,6 +262,8 @@ func Default() Config {
 			Rotation:      270,
 			Interval:      Duration{3 * time.Second},
 			Title:         "BliKVM v4",
+			Brightness:    100,
+			StartOn:       true,
 			Reboot:        "enabled",
 			RebootCommand: []string{"/sbin/reboot"},
 			RebootRequest: "/run/blikvm/reboot",
@@ -336,6 +351,12 @@ func (c *Config) finish() error {
 			return errors.New("atx press durations must be between 50ms and 15s")
 		}
 	}
+	if c.Screen.Brightness < 5 || c.Screen.Brightness > 100 {
+		return errors.New("screen.brightness must be between 5 and 100")
+	}
+	if c.Screen.Timeout.Duration < 0 {
+		return errors.New("screen.timeout must not be negative")
+	}
 	if c.Screen.Interval.Duration < 500*time.Millisecond {
 		return errors.New("screen.interval must be at least 500ms")
 	}
@@ -413,4 +434,58 @@ func (h *H264) PresetRate(name string) int {
 		return v
 	}
 	return h.MaxBitrate
+}
+
+// ApplyDevice puts the device settings from the web UI over c. Unset
+// fields keep the configuration file's values.
+func (c *Config) ApplyDevice(d sysconf.Device) error {
+	if err := d.Validate(); err != nil {
+		return err
+	}
+	if d.ScreenTimeout != nil {
+		c.Screen.Timeout = Duration{time.Duration(*d.ScreenTimeout) * time.Second}
+	}
+	if d.ScreenBrightness != nil {
+		c.Screen.Brightness = *d.ScreenBrightness
+	}
+	if d.ScreenOn != nil {
+		c.Screen.StartOn = *d.ScreenOn
+	}
+	if d.RelativeMouse != nil {
+		c.HID.RelativeMouse = *d.RelativeMouse
+	}
+	if d.VendorID != nil {
+		c.HID.VendorID = *d.VendorID
+	}
+	if d.ProductID != nil {
+		c.HID.ProductID = *d.ProductID
+	}
+	if d.ATX != nil {
+		c.ATX.Mode = *d.ATX
+	}
+	return c.finish()
+}
+
+// LoadWithSettings loads the configuration file, then applies the device
+// settings from settingsPath if that file exists. A broken settings file
+// is passed to warn and ignored, so the daemon still starts.
+func LoadWithSettings(path, settingsPath string, warn func(error)) (Config, error) {
+	c, err := Load(path)
+	if err != nil || settingsPath == "" {
+		return c, err
+	}
+	if _, err := os.Stat(settingsPath); err != nil {
+		return c, nil
+	}
+	s, err := sysconf.Load(settingsPath)
+	if err == nil {
+		saved := c
+		if err = c.ApplyDevice(s.Device); err != nil {
+			c = saved
+		}
+	}
+	if err != nil && warn != nil {
+		warn(err)
+	}
+	return c, nil
 }

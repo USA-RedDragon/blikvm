@@ -32,6 +32,7 @@ type FB struct {
 	backlight    string
 	blMax        string
 	blInitial    string
+	blPct        int
 }
 
 // OpenFB opens a framebuffer device and the backlight sysfs directory.
@@ -106,7 +107,7 @@ func (fb *FB) SetBacklight(on bool) error {
 	}
 	v := "0"
 	if on {
-		v = fb.blMax
+		v = fb.blOn()
 	}
 	return os.WriteFile(filepath.Join(fb.backlight, "brightness"), []byte(v), 0)
 }
@@ -177,4 +178,19 @@ func WatchButtons(ctx context.Context, path string, fn func(code int, down bool)
 			}
 		}
 	}
+}
+
+// SetBrightness sets the backlight level used when the screen is on, in
+// percent of the maximum.
+func (fb *FB) SetBrightness(pct int) { fb.blPct = pct }
+
+func (fb *FB) blOn() string {
+	if fb.blPct <= 0 || fb.blPct >= 100 {
+		return fb.blMax
+	}
+	m, err := strconv.Atoi(fb.blMax)
+	if err != nil || m <= 0 {
+		return fb.blMax
+	}
+	return strconv.Itoa(max(1, m*fb.blPct/100))
 }

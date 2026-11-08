@@ -392,3 +392,39 @@ func TestScreenToggleClosesInfo(t *testing.T) {
 		lastFrameIs(t, p, Render(st, 240, 240))
 	}
 }
+
+func lit(p *fakePanel) bool { return len(p.bl) > 0 && p.bl[len(p.bl)-1] }
+
+func TestTimeoutAndStartOff(t *testing.T) {
+	p := &fakePanel{}
+	s := New(p, Source{Status: func() Status { return Status{} }}, Options{Interval: time.Second, Timeout: time.Minute}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	now := time.Now()
+	s.Update(now)
+	if !lit(p) {
+		t.Fatal("screen not on at start")
+	}
+	s.Update(now.Add(30 * time.Second))
+	if !lit(p) {
+		t.Fatal("screen off before the timeout")
+	}
+	s.Update(now.Add(61 * time.Second))
+	if lit(p) {
+		t.Fatal("screen still on after the timeout")
+	}
+	s.Event(KeyDisplayToggle, true, now.Add(70*time.Second))
+	s.Update(now.Add(71 * time.Second))
+	if !lit(p) {
+		t.Fatal("toggle did not turn the screen back on")
+	}
+	s.Update(now.Add(140 * time.Second))
+	if lit(p) {
+		t.Fatal("timeout not applied again")
+	}
+
+	p2 := &fakePanel{}
+	s2 := New(p2, Source{Status: func() Status { return Status{} }}, Options{Interval: time.Second, StartOff: true}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s2.Update(time.Now())
+	if lit(p2) {
+		t.Fatal("StartOff ignored")
+	}
+}

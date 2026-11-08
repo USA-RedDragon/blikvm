@@ -44,6 +44,11 @@ type Options struct {
 	RebootMode string
 	// Reboot reboots the system. It is called once, from its own goroutine.
 	Reboot func() error
+	// Timeout turns the status view off this long after the last button
+	// press; 0 never does.
+	Timeout time.Duration
+	// StartOff starts with the screen switched off.
+	StartOff bool
 }
 
 type keyEvent struct {
@@ -78,6 +83,7 @@ type Screen struct {
 	buttons   Buttons
 	userOn    bool
 	offAt     time.Time
+	lastKey   time.Time
 	setupCode string
 	lit       bool
 	litKnown  bool
@@ -86,7 +92,7 @@ type Screen struct {
 	Frames    int
 }
 
-// New returns a screen. It starts switched on.
+// New returns a screen. It starts switched on unless opt.StartOff is set.
 func New(p Panel, src Source, opt Options, log *slog.Logger) *Screen {
 	if opt.Timing == (Timing{}) {
 		opt.Timing = DefaultTiming
@@ -98,7 +104,7 @@ func New(p Panel, src Source, opt Options, log *slog.Logger) *Screen {
 		opt.RebootMode = RebootDisabled
 	}
 	return &Screen{panel: p, src: src, opt: opt, log: log, buttons: Buttons{T: opt.Timing},
-		events: make(chan keyEvent, 16), poke: make(chan struct{}, 1), userOn: true}
+		events: make(chan keyEvent, 16), poke: make(chan struct{}, 1), userOn: !opt.StartOff, lastKey: time.Now()}
 }
 
 // Key passes a front button press or release to the screen.
@@ -162,6 +168,7 @@ func (s *Screen) handle(acts []Action, now time.Time) {
 
 // Event handles one key event at time now.
 func (s *Screen) Event(code int, down bool, now time.Time) {
+	s.lastKey = now
 	s.handle(s.buttons.Event(code, down, now), now)
 }
 
@@ -222,6 +229,11 @@ func (s *Screen) Update(now time.Time) time.Duration {
 		s.setupCode = setup.Code
 	} else {
 		s.setupCode = ""
+		if s.userOn && s.opt.Timeout > 0 && v == viewStatus && now.Sub(s.lastKey) >= s.opt.Timeout {
+			s.userOn = false
+			s.offAt = now
+			s.log.Info("screen turned off after the timeout", "timeout", s.opt.Timeout)
+		}
 	}
 	lit := s.userOn || v != viewStatus && v != viewSetup
 	if !s.litKnown || lit != s.lit {

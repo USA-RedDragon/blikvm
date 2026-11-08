@@ -133,3 +133,26 @@ func TestH264Presets(t *testing.T) {
 		t.Fatal("PresetRate")
 	}
 }
+
+func TestLoadWithSettings(t *testing.T) {
+	dir := t.TempDir()
+	sp := filepath.Join(dir, "settings.json")
+	os.WriteFile(sp, []byte(`{"version":1,"network":{"mode":"dhcp"},"device":{"screen_timeout":90,"screen_brightness":40,"screen_on":false,"relative_mouse":true,"vendor_id":4660,"product_id":22136,"atx":"disabled"}}`), 0o644)
+	c, err := LoadWithSettings(DefaultPath, sp, func(err error) { t.Fatal(err) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Screen.Timeout.Duration != 90*time.Second || c.Screen.Brightness != 40 || c.Screen.StartOn || !c.HID.RelativeMouse ||
+		c.HID.VendorID != 0x1234 || c.HID.ProductID != 0x5678 || c.ATX.Mode != ATXDisabled {
+		t.Fatalf("%+v %+v %+v", c.Screen, c.HID, c.ATX)
+	}
+	os.WriteFile(sp, []byte(`{"version":1,"network":{"mode":"dhcp"},"device":{"screen_brightness":400}}`), 0o644)
+	warned := false
+	c, err = LoadWithSettings(DefaultPath, sp, func(error) { warned = true })
+	if err != nil || !warned || c.Screen.Brightness != 100 {
+		t.Fatal(err, warned, c.Screen.Brightness)
+	}
+	if c, err := LoadWithSettings(DefaultPath, filepath.Join(dir, "none"), nil); err != nil || !c.Screen.StartOn {
+		t.Fatal(err)
+	}
+}
