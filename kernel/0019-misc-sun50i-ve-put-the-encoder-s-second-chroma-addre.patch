@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 15:50:32 -0600
+Subject: [PATCH 19/22] misc: sun50i-ve: put the encoder's second chroma
+ address where the vendor does
+
+The vendor library writes the chroma address plus a quarter of the luma plane, rows of whole macroblocks. The plan used the visible height. NV12 does not read the second plane, so nothing changes in the output.
+---
+ drivers/misc/sun50i-ve/ve_enc_plan.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/misc/sun50i-ve/ve_enc_plan.c b/drivers/misc/sun50i-ve/ve_enc_plan.c
+index 01a515b7d..316b0f4a9 100644
+--- a/drivers/misc/sun50i-ve/ve_enc_plan.c
++++ b/drivers/misc/sun50i-ve/ve_enc_plan.c
+@@ -307,7 +307,7 @@ unsigned int ve_enc_plan(const struct ve_enc_geometry *geometry,
+ 	write(&plan, ISP_CTRL, 0);
+ 	write(&plan, ISP_INPUT_LUMA, addresses->input);
+ 	write(&plan, ISP_INPUT_CHROMA, chroma);
+-	write(&plan, ISP_INPUT_CHROMA2, chroma + stride * geometry->height / 4);
++	write(&plan, ISP_INPUT_CHROMA2, chroma + stride * geometry->rows * 16 / 4);
+ 
+ 	update(&plan, AVC_INT_EN, 0, INT_ENABLES);
+ 	/* Written ones clear what an earlier frame left. */
+-- 
+2.56.0
+
