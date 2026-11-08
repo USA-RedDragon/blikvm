@@ -72,6 +72,8 @@ type env struct {
 	power  *fakeOut
 	lun    *fakeLun
 	passwd string
+	s      *Server
+	setups chan struct{}
 }
 
 var fastParams = auth.Params{Memory: 1024, Time: 1, Threads: 1, KeyLen: 32, SaltLen: 16}
@@ -92,8 +94,10 @@ func newEnv(t *testing.T, withPassword bool) *env {
 	}
 	a := atx.New(atx.Lines{Power: e.power, Reset: &fakeOut{}}, atx.Timings{PowerShort: 10 * time.Millisecond, PowerLong: 10 * time.Millisecond, Reset: 10 * time.Millisecond}, "enabled", quiet)
 	t.Cleanup(func() { a.Close() })
+	e.setups = make(chan struct{}, 100)
 	s := New(Deps{
-		Log: quiet, PasswdFile: e.passwd, Sessions: auth.NewSessions(time.Hour, time.Hour),
+		SetupChanged: func() { e.setups <- struct{}{} },
+		Log:          quiet, PasswdFile: e.passwd, Sessions: auth.NewSessions(time.Hour, time.Hour),
 		Limiter: auth.NewLimiter(3, time.Minute, time.Minute), SessionMax: time.Hour,
 		Video:     stream.NewBroker(func() (stream.Capturer, error) { return fakeCap{}, nil }, 0, 50*time.Millisecond, quiet),
 		VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 1920, Height: 1080, FPS: 30} },
@@ -101,6 +105,7 @@ func newEnv(t *testing.T, withPassword bool) *env {
 		MSD: store, ATX: a, Version: "test",
 	})
 	t.Cleanup(s.Close)
+	e.s = s
 	e.srv = httptest.NewTLSServer(s)
 	t.Cleanup(e.srv.Close)
 	jar, _ := cookiejar.New(nil)
@@ -145,13 +150,189 @@ func (e *env) login(t *testing.T) string {
 	return m["csrf"].(string)
 }
 
-func TestNoPasswordRefuses(t *testing.T) {
+func TestSetupModeServesOnlySetup(t *testing.T) {
 	e := newEnv(t, false)
-	for _, p := range []string{"/", "/api/login", "/api/status", "/app.js"} {
-		resp, _ := e.do(t, "GET", p, "", nil, nil)
-		if resp.StatusCode != http.StatusServiceUnavailable {
+	for _, p := range []string{"/", "/app.js"} {
+		if resp, _ := e.do(t, "GET", p, "", nil, nil); resp.StatusCode != 200 {
 			t.Errorf("%s: %d", p, resp.StatusCode)
 		}
+	}
+	for _, p := range []string{"/api/status", "/api/session", "/api/stream.mjpeg", "/api/msd"} {
+		resp, m := e.do(t, "GET", p, "", nil, nil)
+		if resp.StatusCode != http.StatusServiceUnavailable || m["setup"] != true {
+			t.Errorf("%s: %d %v", p, resp.StatusCode, m)
+		}
+	}
+	if resp, _ := e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "x"}, nil); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("login in setup mode: %d", resp.StatusCode)
+	}
+	resp, m := e.do(t, "GET", "/api/setup", "", nil, nil)
+	code := e.s.SetupCode()
+	raw, _ := json.Marshal(m)
+	if resp.StatusCode != 200 || m["required"] != true || code == "" || strings.Contains(string(raw), code) {
+		t.Fatalf("setup info %d %s (code %q)", resp.StatusCode, raw, code)
+	}
+}
+
+func setupReq(code, pw string) map[string]string {
+	return map[string]string{"code": code, "user": "admin", "password": pw, "confirm": pw}
+}
+
+func (e *env) setup(t *testing.T, body any, hdr map[string]string) (int, map[string]any) {
+	t.Helper()
+	h := map[string]string{"Content-Type": "application/json"}
+	for k, v := range hdr {
+		h[k] = v
+	}
+	resp, m := e.do(t, "POST", "/api/setup", "", body, h)
+	return resp.StatusCode, m
+}
+
+func TestSetupSuccess(t *testing.T) {
+	e := newEnv(t, false)
+	code := e.s.SetupCode()
+	if len(code) != auth.SetupCodeLen {
+		t.Fatalf("code %q", code)
+	}
+	select {
+	case <-e.setups:
+	case <-time.After(time.Second):
+		t.Fatal("no setup change notification")
+	}
+	cases := []struct {
+		name string
+		body map[string]string
+		hdr  map[string]string
+		want int
+	}{
+		{"short password", setupReq(code, "short"), nil, 400},
+		{"mismatch", map[string]string{"code": code, "user": "admin", "password": "longenough1", "confirm": "longenough2"}, nil, 400},
+		{"bad user", map[string]string{"code": code, "user": "a b", "password": "longenough1", "confirm": "longenough1"}, nil, 400},
+		{"cross origin", setupReq(code, "longenough1"), map[string]string{"Origin": "https://evil.example"}, 403},
+		{"cross site", setupReq(code, "longenough1"), map[string]string{"Sec-Fetch-Site": "cross-site"}, 403},
+		{"form post", setupReq(code, "longenough1"), map[string]string{"Content-Type": "text/plain"}, 415},
+	}
+	for _, c := range cases {
+		if got, m := e.setup(t, c.body, c.hdr); got != c.want {
+			t.Errorf("%s: %d %v, want %d", c.name, got, m, c.want)
+		}
+	}
+	if e.s.passwordSet() {
+		t.Fatal("password set by a rejected request")
+	}
+	typed := strings.ToLower(code[:2]) + "-" + code[2:]
+	if got, m := e.setup(t, setupReq(typed, "longenough1"), nil); got != 201 {
+		t.Fatalf("setup: %d %v", got, m)
+	}
+	users, err := auth.ReadUsers(e.passwd)
+	if err != nil || !strings.HasPrefix(users["admin"], "$argon2id$") {
+		t.Fatalf("passwd %v %v", users, err)
+	}
+	if ok, _ := auth.Verify(users["admin"], "longenough1"); !ok {
+		t.Fatal("stored hash does not verify")
+	}
+	if e.s.SetupCode() != "" {
+		t.Fatal("code still valid after setup")
+	}
+	for _, m := range []string{"GET", "POST"} {
+		resp, _ := e.do(t, m, "/api/setup", "", setupReq(code, "otherpass1"), map[string]string{"Content-Type": "application/json"})
+		if resp.StatusCode != 404 {
+			t.Errorf("%s /api/setup after setup: %d", m, resp.StatusCode)
+		}
+	}
+	resp, _ := e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "longenough1"}, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("login after setup: %d", resp.StatusCode)
+	}
+}
+
+func TestSetupWrongCodeAndLockout(t *testing.T) {
+	e := newEnv(t, false)
+	now := time.Unix(1000, 0)
+	e.s.now = func() time.Time { return now }
+	e.s.setupIP = auth.NewLimiter(100, time.Hour, time.Minute)
+	code := e.s.SetupCode()
+	wrong := func() string {
+		for _, r := range auth.SetupAlphabet {
+			c := strings.Repeat(string(r), auth.SetupCodeLen)
+			if c != code {
+				return c
+			}
+		}
+		return ""
+	}
+	if got, _ := e.setup(t, setupReq(wrong(), "longenough1"), nil); got != 401 {
+		t.Fatalf("wrong code: %d", got)
+	}
+	if got, _ := e.setup(t, setupReq(code, "longenough1"), nil); got != 429 {
+		t.Fatalf("second attempt within the interval: %d", got)
+	}
+	for i := 1; i < setupMaxFails; i++ {
+		now = now.Add(setupInterval)
+		if got, _ := e.setup(t, setupReq(wrong(), "longenough1"), nil); got != 401 {
+			t.Fatalf("wrong code %d: %d", i, got)
+		}
+	}
+	newCode := e.s.SetupCode()
+	if newCode == code {
+		t.Fatal("code not replaced after the fifth wrong guess")
+	}
+	now = now.Add(setupInterval)
+	if got, _ := e.setup(t, setupReq(newCode, "longenough1"), nil); got != 429 {
+		t.Fatalf("attempt during cooldown: %d", got)
+	}
+	now = now.Add(setupCooldown)
+	if got, _ := e.setup(t, setupReq(code, "longenough1"), nil); got != 401 {
+		t.Fatalf("old code after replacement: %d", got)
+	}
+	now = now.Add(setupInterval)
+	if got, m := e.setup(t, setupReq(newCode, "longenough1"), nil); got != 201 {
+		t.Fatalf("new code: %d %v", got, m)
+	}
+}
+
+func TestSetupRotation(t *testing.T) {
+	e := newEnv(t, false)
+	now := time.Unix(1000, 0)
+	e.s.now = func() time.Time { return now }
+	first, exp := e.s.SetupState()
+	if !exp.Equal(now.Add(SetupRotate)) {
+		t.Fatalf("expiry %v", exp)
+	}
+	now = now.Add(SetupRotate - time.Second)
+	if e.s.SetupCode() != first {
+		t.Fatal("rotated early")
+	}
+	now = now.Add(time.Second)
+	second := e.s.SetupCode()
+	if second == first {
+		t.Fatal("not rotated after 3 minutes")
+	}
+	now = now.Add(setupGrace + time.Second)
+	if got, _ := e.setup(t, setupReq(first, "longenough1"), nil); got != 401 {
+		t.Fatalf("old code after the grace period: %d", got)
+	}
+	now = now.Add(SetupRotate)
+	e.s.SetupCode()
+	now = now.Add(setupGrace - time.Second)
+	e.s.setupNext = time.Time{}
+	if got, m := e.setup(t, setupReq(second, "longenough1"), nil); got != 201 {
+		t.Fatalf("previous code within the grace period: %d %v", got, m)
+	}
+}
+
+func TestSetupPerIPLimit(t *testing.T) {
+	e := newEnv(t, false)
+	now := time.Unix(1000, 0)
+	e.s.now = func() time.Time { return now }
+	e.s.setupIP = auth.NewLimiter(2, time.Hour, time.Hour)
+	for i := 0; i < 2; i++ {
+		now = now.Add(setupInterval)
+		e.setup(t, setupReq("AAAAA", "longenough1"), nil)
+	}
+	now = now.Add(setupInterval)
+	if got, _ := e.setup(t, setupReq(e.s.SetupCode(), "longenough1"), nil); got != 429 {
+		t.Fatalf("locked IP got %d", got)
 	}
 }
 

@@ -59,6 +59,10 @@ type Deps struct {
 	Sys          sysinfo.Reader
 	Version      string
 	ScreenStatus func() string
+	// SetupChanged is called when the setup code appears, changes or goes away.
+	SetupChanged func()
+	// SetupLimiter limits setup attempts per client IP. A default applies when nil.
+	SetupLimiter *auth.Limiter
 }
 
 // Server is the HTTP handler.
@@ -71,6 +75,17 @@ type Server struct {
 	cancel   context.CancelFunc
 	pasteMu  sync.Mutex
 	pasteEnd context.CancelFunc
+
+	setupMu        sync.Mutex
+	setupCode      string
+	setupIP        *auth.Limiter
+	setupNext      time.Time
+	setupFails     int
+	setupCreated   time.Time
+	setupPrev      string
+	setupPrevUntil time.Time
+	setupWait      time.Duration
+	now            func() time.Time
 }
 
 type ctxKey struct{}
@@ -101,8 +116,13 @@ func setSendBuffer(c any, n int) bool {
 func New(d Deps) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{d: d, mux: http.NewServeMux(), hashSem: make(chan struct{}, 1), ctx: ctx, cancel: cancel}
+	s.now = time.Now
+	s.setupIP = d.SetupLimiter
+	if s.setupIP == nil {
+		s.setupIP = auth.NewLimiter(5, 5*time.Minute, time.Minute)
+	}
 	s.dummy, _ = auth.Hash("blikvmd-timing-equalizer", auth.DefaultParams)
-	debug.FreeOSMemory()
+	freeOSMemory()
 	s.routes()
 	return s
 }
@@ -146,12 +166,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-	if !s.passwordSet() {
-		http.Error(w, "blikvmd: no password is set. Run \"blikvmd passwd\" on the device first.", http.StatusServiceUnavailable)
-		return
-	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		h.Set("Cache-Control", "no-store")
+	}
+	if !s.passwordSet() {
+		s.serveSetupMode(w, r)
+		return
+	}
+	if r.URL.Path == "/api/setup" {
+		s.clearSetup()
+		writeErr(w, http.StatusNotFound, "not found")
+		return
 	}
 	s.mux.ServeHTTP(w, r)
 }
@@ -283,7 +308,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok, _ := auth.Verify(hash, req.Password)
-	debug.FreeOSMemory()
+	freeOSMemory()
 	<-s.hashSem
 	if !ok || !known {
 		s.d.Log.Warn("login failed", "ip", ip, "user", req.User)
@@ -586,3 +611,5 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+func freeOSMemory() { debug.FreeOSMemory() }

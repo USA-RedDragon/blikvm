@@ -44,6 +44,12 @@ blikvmd version
 
 All commands take `-config <path>` (default `/etc/blikvmd/config.toml`). `serve` also takes `-debug`. Logs go to stderr.
 
+### First-run setup
+
+While no password is set, the web UI shows a setup page instead of the login page, and every other API call returns 503. blikvmd creates a 5-character setup code in memory at start, shows it on the front screen and logs it at WARN level. The code is never sent over HTTP and never written to disk. It is replaced every 3 minutes (the previous code still works for 30 seconds) and after 5 wrong codes. Enter it on the setup page with a user name and a password of at least 8 characters; blikvmd writes the passwd file the same way as `blikvmd passwd`, and the setup endpoint returns 404 from then on.
+
+The code uses 23 symbols without look-alikes (no 0/O, 1/I/L, 2/Z, 5/S, 8/B, U/V), and case, spaces and dashes do not matter. 23^5 is 6,436,343 codes. Wrong codes are limited for all clients together, because an attacker on the LAN can change IP addresses: at most one attempt every 2 seconds, and after 5 wrong codes the code is replaced and attempts pause for 1 minute, doubling up to 30 minutes. So each code gets at most 5 guesses, a chance of about 1 in 1.3 million, and an attacker gets at most about 240 guesses a day. Per client IP the login limits apply as well. Set the password soon after the first boot.
+
 `passwd` reads the password twice from a terminal, or one line from stdin when stdin is not a terminal. The password must have at least 8 characters.
 
 If blikvmd is killed (SIGKILL, out of memory, a crash) during a button press, the kernel keeps the GPIO line at its last level, so the host would see the button held. blikvmd drives both lines low when it starts, and `blikvmd atx-release` does the same without starting the daemon. Run it from the service manager after the daemon stops, for example `stop_post() { blikvmd atx-release; }` in an OpenRC service, and give the daemon a low OOM score. In the same way, if blikvmd dies after it took over another gadget, it does not rebind that gadget; the next start removes the stale blikvmd gadget.
@@ -122,7 +128,7 @@ WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, 
 ## Security model
 
 - HTTPS only. There is no plain HTTP listener. TLS 1.2 or later.
-- There is no default password. Until a password is set with `blikvmd passwd`, every HTTP request gets 503.
+- There is no default password. Until a password is set (on the setup page with the code from the front screen, or with `blikvmd passwd`), only the setup page works.
 - Passwords are stored as argon2id hashes (64 MiB, 3 passes, 4 lanes, RFC 9106). Only one hash runs at a time, so login attempts cannot exhaust the 1 GiB of RAM. Unknown users take the same time as known users.
 - Failed logins are limited per client IP: after `auth.login_attempts` failures within `auth.login_window`, the IP is locked out for `auth.login_lockout`, doubling for each lockout in a row, up to 30 minutes.
 - Sessions are random 256-bit tokens kept in memory (they do not survive a restart). The cookie `__Host-blikvmd` is Secure, HttpOnly, SameSite=Strict and Path=/. Sessions expire after `auth.session_idle` without use and after `auth.session_max` in total. Removing a user from the passwd file ends that user's sessions at their next request.

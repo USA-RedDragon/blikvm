@@ -17,6 +17,10 @@ async function api(method, path, body) {
   const r = await fetch(path, opt);
   let data = null;
   try { data = await r.json(); } catch (_) { data = null; }
+  if (r.status === 503 && data && data.setup) {
+    checkSetup();
+    throw new Error("setup required");
+  }
   if (r.status === 401 && path !== "/api/login") {
     showLogin();
     throw new Error("login required");
@@ -28,6 +32,7 @@ async function api(method, path, body) {
 function showLogin() {
   stopAll();
   $("app").hidden = true;
+  $("setup").hidden = true;
   $("login").hidden = false;
   $("login-pass").value = "";
   $("login-pass").focus();
@@ -35,6 +40,7 @@ function showLogin() {
 
 function showApp() {
   $("login").hidden = true;
+  $("setup").hidden = true;
   $("app").hidden = false;
   startVideo();
   connectWS();
@@ -661,9 +667,60 @@ $("media-upload").addEventListener("click", () => {
   xhr.send(f);
 });
 
+/* First-run setup */
+
+let setupMin = 8;
+
+async function checkSetup() {
+  const r = await fetch("/api/setup", { credentials: "same-origin", cache: "no-store" });
+  if (r.status !== 200) return false;
+  const d = await r.json();
+  if (!d.required) return false;
+  setupMin = d.min_password || 8;
+  stopAll();
+  $("app").hidden = true;
+  $("login").hidden = true;
+  $("setup").hidden = false;
+  $("setup-code").focus();
+  return true;
+}
+
+$("setup-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const err = $("setup-error");
+  err.textContent = "";
+  const pw = $("setup-pass").value;
+  if (pw.length < setupMin) { err.textContent = `The password must have at least ${setupMin} characters.`; return; }
+  if (pw !== $("setup-pass2").value) { err.textContent = "The passwords do not match."; return; }
+  try {
+    const r = await fetch("/api/setup", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: $("setup-code").value, user: $("setup-user").value, password: pw, confirm: $("setup-pass2").value }),
+    });
+    let d = null;
+    try { d = await r.json(); } catch (_) { d = null; }
+    if (r.status === 201) {
+      $("setup-pass").value = $("setup-pass2").value = $("setup-code").value = "";
+      $("login-user").value = d.user;
+      $("login-note").textContent = "Password set. Log in with it now.";
+      showLogin();
+      return;
+    }
+    if (r.status === 404) { showLogin(); return; }
+    err.textContent = (d && d.error) || r.statusText;
+  } catch (ex) {
+    err.textContent = ex.message;
+  }
+});
+
 /* Start */
 
 (async () => {
+  try {
+    if (await checkSetup()) return;
+  } catch (_) { /* fall through to login */ }
   try {
     const s = await api("GET", "/api/session");
     csrf = s.csrf;

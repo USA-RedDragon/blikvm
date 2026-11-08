@@ -8,12 +8,26 @@
 <script src="app.js" defer></script>
 </head>
 <body>
+<section id="setup" class="login" hidden>
+  <form id="setup-form" class="card" autocomplete="off">
+    <h1>Set up blikvmd</h1>
+    <p class="hint">No password is set yet. Enter the setup code shown on the front screen of the device, then choose a user name and password.</p>
+    <label>Setup code <input id="setup-code" class="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" required></label>
+    <label>User <input id="setup-user" autocomplete="username" value="admin" required></label>
+    <label>Password <input id="setup-pass" type="password" autocomplete="new-password" required></label>
+    <label>Repeat password <input id="setup-pass2" type="password" autocomplete="new-password" required></label>
+    <button type="submit">Set password</button>
+    <p id="setup-error" class="error" role="alert"></p>
+  </form>
+</section>
+
 <section id="login" class="login" hidden>
   <form id="login-form" class="card" autocomplete="on">
     <h1>blikvmd</h1>
     <label>User <input id="login-user" name="username" autocomplete="username" value="admin" required></label>
     <label>Password <input id="login-pass" name="password" type="password" autocomplete="current-password" required></label>
     <button type="submit">Log in</button>
+    <p id="login-note" class="hint"></p>
     <p id="login-error" class="error" role="alert"></p>
   </form>
 </section>

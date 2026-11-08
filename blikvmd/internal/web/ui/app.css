@@ -56,6 +56,8 @@ textarea { width: 100%; font-family: ui-monospace, monospace; resize: vertical; 
 }
 .card h1 { margin: 0 0 4px; font-size: 20px; }
 .card label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+.card input.code { font: 600 22px/1.2 ui-monospace, monospace; letter-spacing: 0.2em; text-transform: uppercase; text-align: center; }
+.card .hint { margin: 0; }
 .card button { background: var(--accent); border-color: var(--accent); padding: 8px; }
 
 .app { display: flex; flex-direction: column; height: 100%; }

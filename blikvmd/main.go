@@ -120,8 +120,8 @@ func passwd(args []string) error {
 		}
 		pw = strings.TrimRight(line, "\r\n")
 	}
-	if len(pw) < 8 {
-		return errors.New("the password must have at least 8 characters")
+	if len(pw) < web.MinPasswordLen {
+		return fmt.Errorf("the password must have at least %d characters", web.MinPasswordLen)
 	}
 	if len(pw) > 1024 {
 		return errors.New("the password is too long")
@@ -221,9 +221,6 @@ func serve(args []string) error {
 	}
 	if err := os.MkdirAll(c.DataDir, 0o700); err != nil {
 		return err
-	}
-	if users, err := auth.ReadUsers(passwdPath(c)); err != nil || len(users) == 0 {
-		logger.Warn("no password set; the web UI refuses all requests until you run \"blikvmd passwd\"", "file", passwdPath(c))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -388,6 +385,7 @@ func serve(args []string) error {
 		HID: ctrl, USBState: usbState, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
 	})
 	defer srv.Close()
+	srv.SetupCode()
 
 	hs := newHTTPServer(c.Server.Listen, srv, cert, logger)
 	errc := make(chan error, 1)
