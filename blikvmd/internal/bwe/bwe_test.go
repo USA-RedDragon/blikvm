@@ -54,7 +54,11 @@ type scenario struct {
 // queue is the largest true queue delay that a frame found ahead of it
 // in each report interval.
 func run(t *testing.T, sc scenario, start int) result {
-	c := New(Config{Start: start, Min: 500_000, Max: 50_000_000})
+	return runCfg(t, sc, Config{Start: start, Min: 500_000, Max: 50_000_000})
+}
+
+func runCfg(t *testing.T, sc scenario, cfg Config) result {
+	c := New(cfg)
 	l := &link{capacity: sc.capacity, base: 5 * time.Millisecond}
 	var fl FrameLog
 	r := rand.New(rand.NewSource(1))
@@ -171,8 +175,14 @@ func always(time.Duration) bool { return true }
 func TestSimulatedLink(t *testing.T) {
 	for _, gcc := range []bool{false, true} {
 		name := map[bool]string{false: "websocket", true: "webrtc"}[gcc]
-		r := run(t, scenario{capacity: stepLink, moving: always, length: 90 * time.Second, gcc: gcc}, 4_000_000)
+		cfg := WebSocketConfig(4_000_000, 500_000, 50_000_000)
+		if gcc {
+			cfg = WebRTCConfig(4_000_000, 500_000, 50_000_000)
+		}
+		r := runCfg(t, scenario{capacity: stepLink, moving: always, length: 90 * time.Second, gcc: gcc}, cfg)
 		up := reach(r, 0, 0.9)
+		up75 := reach(r, 0, 0.75)
+		back75 := reach(r, 600, 0.75)
 		down := -1
 		for i := 300; i < len(r.est); i++ {
 			if r.est[i] <= r.cap_[i] && r.queue[i] < 10*time.Millisecond {
@@ -199,9 +209,10 @@ func TestSimulatedLink(t *testing.T) {
 		for i := 300; i < 310; i++ {
 			stepQ = max(stepQ, r.queue[i])
 		}
+		t.Logf("%s: 75%% of 10 Mbit/s after %.1f s and 90%% after %.1f s from 4 Mbit/s; 75%% again %.1f s after the step up;", name, float64(up75)/10, float64(up)/10, float64(back75-600)/10)
 		t.Logf("%s: 90%% of 10 Mbit/s after %.1f s from 4 Mbit/s; after the step down, under capacity and queue < 10 ms in %.1f s (peak queue %v); 90%% again %.1f s after the step up; max queue outside the step and key frames %v; max queue in the 600 ms after a key frame %v; utilization in steady state %.0f%%",
 			name, float64(up)/10, float64(down)/10, stepQ.Round(time.Millisecond), float64(back-600)/10, maxQ.Round(time.Millisecond), keyQ.Round(time.Millisecond), 100*sum/n)
-		if up < 0 || up > 150 {
+		if limit := map[bool]int{false: 50, true: 120}[gcc]; up < 0 || up > limit {
 			t.Errorf("%s: 90%% reached at %d", name, up)
 		}
 		if down < 0 || down > 10 {

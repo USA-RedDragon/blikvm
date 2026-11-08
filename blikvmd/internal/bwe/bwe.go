@@ -29,6 +29,14 @@ type Config struct {
 	// FastGrowth and SlowGrowth are the growth per second far from and
 	// near the rate of the last congestion. 0 means 0.15 and 0.05.
 	FastGrowth, SlowGrowth float64
+	// StartGrowth is the growth per second until the first congestion,
+	// and again once the estimate is well above the rate of the last
+	// congestion. 0 means FastGrowth.
+	StartGrowth float64
+	// UseLinkRate lets the estimate jump to LinkShare of a measured link
+	// rate (Feedback.Received while there is no congestion).
+	UseLinkRate bool
+	LinkShare   float64
 }
 
 // Feedback is what the transport saw since the last update.
@@ -66,6 +74,7 @@ const (
 	ReasonSettle   = "holding after a decrease"
 	ReasonDrain    = "holding while the queue drains"
 	ReasonProbe    = "probing"
+	ReasonLinkRate = "measured link rate"
 	ReasonApproach = "probing near the last congestion"
 	ReasonCeiling  = "at the ceiling"
 	ReasonNoDelay  = "no delay feedback: at most the start rate"
@@ -107,6 +116,12 @@ func New(cfg Config) *Controller {
 	}
 	if cfg.SlowGrowth <= 0 {
 		cfg.SlowGrowth = 0.05
+	}
+	if cfg.StartGrowth <= 0 {
+		cfg.StartGrowth = cfg.FastGrowth
+	}
+	if cfg.LinkShare <= 0 {
+		cfg.LinkShare = 0.85
 	}
 	return &Controller{cfg: cfg, est: float64(cfg.Start), reason: ReasonStart}
 }
@@ -200,11 +215,19 @@ func (c *Controller) Update(f Feedback) int {
 		}
 		return int(c.est)
 	}
+	if c.cfg.UseLinkRate && f.Received > 0 && c.est < c.cfg.LinkShare*f.Received {
+		c.est = min(limit, c.cfg.LinkShare*f.Received)
+		c.reason = ReasonLinkRate
+		return int(c.est)
+	}
 	growth := c.cfg.FastGrowth
 	c.reason = ReasonProbe
-	if c.mark > 0 && c.est > 0.8*c.mark && c.est < 1.15*c.mark {
+	switch {
+	case c.mark > 0 && c.est > 0.8*c.mark && c.est < 1.15*c.mark:
 		growth = c.cfg.SlowGrowth
 		c.reason = ReasonApproach
+	case c.mark == 0 || c.est >= 1.15*c.mark:
+		growth = c.cfg.StartGrowth
 	}
 	c.est = min(limit, c.est*(1+growth*dt))
 	return int(c.est)
@@ -244,4 +267,17 @@ func (d *DelayTracker) Add(now time.Time, minDelay time.Duration) time.Duration 
 	}
 	d.mins = append(d.mins, delaySample{now, minDelay})
 	return minDelay - d.mins[0].d
+}
+
+// WebSocketConfig returns the settings for a transport that measures the
+// link rate of every frame (the WebSocket path): the estimate jumps to
+// 90% of the measured rate, then probes slowly.
+func WebSocketConfig(start, minRate, maxRate int) Config {
+	return Config{Start: start, Min: minRate, Max: maxRate, UseLinkRate: true, LinkShare: 0.9}
+}
+
+// WebRTCConfig returns the settings for GCC feedback, which gives no link
+// rate: 30% growth per second until the first congestion.
+func WebRTCConfig(start, minRate, maxRate int) Config {
+	return Config{Start: start, Min: minRate, Max: maxRate, StartGrowth: 0.3}
 }
