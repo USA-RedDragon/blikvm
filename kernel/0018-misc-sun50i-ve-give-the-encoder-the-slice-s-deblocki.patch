@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 15:50:24 -0600
+Subject: [PATCH 18/22] misc: sun50i-ve: give the encoder the slice's
+ deblocking and CABAC values
+
+The plan wrote the frame parameters for deblocking on with zero offsets and, for P frames, the value 1 in bits 11:10, which the V3s map names cabac_init_idc. Take these values from the request, so that they can match the slice header. With the defaults (deblocking 0, offsets 0, cabac_init_idc 1) the plan writes what it wrote before.
+---
+ drivers/misc/sun50i-ve/sun50i_ve_h264.c |  4 ++++
+ drivers/misc/sun50i-ve/ve_enc_plan.c    | 19 ++++++++++++++++---
+ drivers/misc/sun50i-ve/ve_enc_plan.h    |  5 +++++
+ 3 files changed, 25 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve_h264.c b/drivers/misc/sun50i-ve/sun50i_ve_h264.c
+index a841b68d9..22ba38361 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve_h264.c
++++ b/drivers/misc/sun50i-ve/sun50i_ve_h264.c
+@@ -311,6 +311,10 @@ int ve_h264_encode(struct ve_session *s, struct sun50i_ve_encode *req)
+ 
+ 	request.flags = flags;
+ 	request.qp = req->qp;
++	request.cabac_init_idc = req->cabac_init_idc;
++	request.deblocking_filter_idc = req->deblocking_filter_idc;
++	request.alpha_offset_div2 = req->alpha_offset_div2;
++	request.beta_offset_div2 = req->beta_offset_div2;
+ 	request.unit_count = req->num_units;
+ 	request.units = h->units;
+ 	if (ve_enc_check_frame(&request, &h->sets, 1, &pass)) {
+diff --git a/drivers/misc/sun50i-ve/ve_enc_plan.c b/drivers/misc/sun50i-ve/ve_enc_plan.c
+index bf068c80b..01a515b7d 100644
+--- a/drivers/misc/sun50i-ve/ve_enc_plan.c
++++ b/drivers/misc/sun50i-ve/ve_enc_plan.c
+@@ -56,7 +56,12 @@
+ 
+ #define PARA0_P_SLICE		(1u << 4)
+ #define PARA0_CABAC		(1u << 8)
+-#define PARA0_NEWER_P		(1u << 10)
++/* "Fix mode num", bits 11:10: cabac_init_idc in the V3s map. */
++#define PARA0_CABAC_INIT(v)	(((v) & 3u) << 10)
++#define PARA0_NEWER_P		PARA0_CABAC_INIT(1)
++#define PARA0_DEBLOCKING(v)	(((v) & 3u) << 12)
++#define PARA0_ALPHA(v)		(((u32)(v) & 0xfu) << 16)
++#define PARA0_BETA(v)		(((u32)(v) & 0xfu) << 20)
+ #define PARA0_NO_PREVENTION	(1u << 31)
+ #define PARA1_DYNAMIC_ME	(1u << 8)
+ #define PARA1_NEWER		(1u << 27)
+@@ -337,9 +342,17 @@ unsigned int ve_enc_plan(const struct ve_enc_geometry *geometry,
+ 		unit(&plan, &request->units[at]);
+ 
+ 	if (!key)
+-		para0 |= PARA0_P_SLICE | PARA0_NEWER_P;
+-	if (geometry->flags & VE_ENC_CABAC)
++		para0 |= PARA0_P_SLICE;
++	if (geometry->flags & VE_ENC_CABAC) {
+ 		para0 |= PARA0_CABAC;
++		if (!key)
++			para0 |= PARA0_CABAC_INIT(request->cabac_init_idc);
++	} else if (!key) {
++		para0 |= PARA0_NEWER_P;
++	}
++	para0 |= PARA0_DEBLOCKING(request->deblocking_filter_idc) |
++		 PARA0_ALPHA(request->alpha_offset_div2) |
++		 PARA0_BETA(request->beta_offset_div2);
+ 	write(&plan, AVC_PARA0, para0);
+ 	write(&plan, AVC_PARA1, PARA1_NEWER | para1);
+ 	write(&plan, AVC_PARA2, 0);
+diff --git a/drivers/misc/sun50i-ve/ve_enc_plan.h b/drivers/misc/sun50i-ve/ve_enc_plan.h
+index 9728e3ee2..addbfad2b 100644
+--- a/drivers/misc/sun50i-ve/ve_enc_plan.h
++++ b/drivers/misc/sun50i-ve/ve_enc_plan.h
+@@ -85,6 +85,11 @@ struct ve_enc_pass {
+ struct ve_enc_request {
+ 	u32 flags;
+ 	u32 qp;
++	/* The slice header's values that the engine must share, in range. */
++	u32 cabac_init_idc;
++	u32 deblocking_filter_idc;
++	s32 alpha_offset_div2;
++	s32 beta_offset_div2;
+ 	u32 unit_count;
+ 	const struct ve_enc_unit *units;
+ };
+-- 
+2.56.0
+
