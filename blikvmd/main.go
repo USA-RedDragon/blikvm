@@ -429,6 +429,7 @@ func newHTTPServer(addr string, h http.Handler, cert tls.Certificate, logger *sl
 		MaxHeaderBytes:    32 << 10,
 		ErrorLog:          log.New(slogWriter{logger}, "", 0),
 		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
+		ConnContext:       web.ConnContext,
 		TLSConfig: &tls.Config{
 			MinVersion:   tls.VersionTLS12,
 			Certificates: []tls.Certificate{cert},

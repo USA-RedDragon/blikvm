@@ -3,6 +3,7 @@ package web
 
 import (
 	"context"
+	"crypto/tls"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -73,6 +74,28 @@ type Server struct {
 }
 
 type ctxKey struct{}
+
+type connKey struct{}
+
+// ConnContext stores the client connection in the request context so the
+// stream handler can tune it. Use it as http.Server.ConnContext.
+func ConnContext(ctx context.Context, c net.Conn) context.Context {
+	return context.WithValue(ctx, connKey{}, c)
+}
+
+// StreamSendBuffer is the socket send buffer for MJPEG streams. Linux
+// autotunes send buffers to several MB, and on a link the stream fills,
+// that much queued video adds seconds of delay. With a small buffer the
+// broker drops frames for the slow client instead.
+const StreamSendBuffer = 128 << 10
+
+func setSendBuffer(c any, n int) bool {
+	if tc, ok := c.(*tls.Conn); ok {
+		c = tc.NetConn()
+	}
+	tcp, ok := c.(*net.TCPConn)
+	return ok && tcp.SetWriteBuffer(n) == nil
+}
 
 // New builds the server.
 func New(d Deps) *Server {
@@ -362,6 +385,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "video is disabled")
 		return
 	}
+	setSendBuffer(r.Context().Value(connKey{}), StreamSendBuffer)
 	stream.Serve(r.Context(), w, s.d.Video)
 }
 
