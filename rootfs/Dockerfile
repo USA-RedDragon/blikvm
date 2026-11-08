@@ -8,7 +8,7 @@ RUN apk add --no-cache \
     openssh-server \
     openssh-server-common-openrc \
     openssh-keygen \
-    doas \
+    sudo \
     ifupdown-ng \
     e2fsprogs \
     sfdisk \
@@ -22,8 +22,9 @@ COPY overlay/ /
 RUN adduser -S -D -H -h /dev/null -s /sbin/nologin klogd \
     && adduser -D -u 1000 -h /home/${ADMIN_USER} -s /bin/sh -G wheel ${ADMIN_USER} \
     && sed -i -e "s/^${ADMIN_USER}:[^:]*:/${ADMIN_USER}:*:/" -e 's/^root:[^:]*:/root:!:/' /etc/shadow \
-    && sed -i "s/@ADMIN_USER@/${ADMIN_USER}/g" /etc/ssh/sshd_config /etc/doas.conf /usr/libexec/blikvm/serial-login \
-    && chmod 0400 /etc/doas.conf \
+    && sed -i "s/@ADMIN_USER@/${ADMIN_USER}/g" /etc/ssh/sshd_config /etc/sudoers.d/admin /usr/libexec/blikvm/serial-login \
+    && chmod 0440 /etc/sudoers.d/admin \
+    && visudo -c -q \
     && rm -f /etc/init.d/acpid /etc/init.d/hwdrivers /etc/init.d/machine-id /etc/init.d/watchdog /etc/conf.d/acpid /etc/conf.d/watchdog \
     && rm -rf /etc/ssh/sshd_config.d /etc/motd.d /etc/periodic /etc/crontabs /var/spool/cron \
     && mkdir -p /data /var/lib/misc /etc/ssh/authorized_keys \

@@ -186,10 +186,10 @@ def make_bundle(name, build_id=None, mutate=None, garbage=False):
 
 
 def push_bundle(d):
-    ssh("doas rm -rf /data/update && doas mkdir -p /data/update")
+    ssh("sudo rm -rf /data/update && sudo mkdir -p /data/update")
     for name in ("root.sqfs", "Image", "board.dtb", "SHA256SUMS"):
         with open(f"{d}/{name}", "rb") as f:
-            ssh(f"doas sh -c 'cat > /data/update/{name}'", stdin=f)
+            ssh(f"sudo sh -c 'cat > /data/update/{name}'", stdin=f)
 
 
 def boot_slot(q, slot):
@@ -242,7 +242,7 @@ def first_boot(q):
     rc, out = ssh("df -k /data | tail -1")
     size_kb = int(out.split()[1])
     check("first boot grew /data to the end of the 2 GiB disk", size_kb > 600 * 1024, f"{size_kb} KiB")
-    rc, out = ssh("doas netstat -tulpn")
+    rc, out = ssh("sudo netstat -tulpn")
     log("netstat:\n" + out)
     listen = [l for l in out.splitlines() if "LISTEN" in l or l.startswith("udp")]
     tcp_ports = sorted({l.split()[3].rsplit(":", 1)[1] for l in listen if l.startswith("tcp")})
@@ -252,11 +252,11 @@ def first_boot(q):
           all(int(l.split()[3].rsplit(':', 1)[1]) > 1023 or ":68 " in l for l in udp), str(udp))
     rc, out = ssh("rc-service blikvmd status", check_rc=False)
     check("blikvmd service is started", "started" in out, out.strip())
-    rc, out = ssh("doas logread | grep blikvmd", check_rc=False)
+    rc, out = ssh("sudo logread | grep blikvmd", check_rc=False)
     check("blikvmd waits for a password before serving the UI", "no password set" in out, out.strip()[-300:])
-    rc, out = ssh("doas id -u")
-    check("doas gives root to admin", out.strip() == "0", out.strip())
-    rc, out = ssh("doas blikvm-slot status")
+    rc, out = ssh("sudo id -u")
+    check("sudo gives root to admin", out.strip() == "0", out.strip())
+    rc, out = ssh("sudo blikvm-slot status")
     log(out)
     check("slot A confirmed with 3 attempts", "booted slot:   A" in out and "A attempts:    3" in out, "")
     rc, out = ssh("true", extra=("-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password,keyboard-interactive"), check_rc=False)
@@ -271,15 +271,15 @@ def first_boot(q):
     rc, out = ssh("true", key=data_key, check_rc=False)
     check("an unknown key is refused", rc != 0 and "Permission denied" in out, out.strip())
     with open(data_key + ".pub", "rb") as f:
-        ssh("doas sh -c 'cat > /data/ssh/authorized_keys/admin'", stdin=f)
+        ssh("sudo sh -c 'cat > /data/ssh/authorized_keys/admin'", stdin=f)
     rc, out = ssh("id -un", key=data_key, check_rc=False)
     check("a key added in /data/ssh/authorized_keys works", rc == 0 and out.strip() == "admin", out.strip())
-    rc, out = ssh("doas grep -E '^(root|admin):' /etc/shadow")
+    rc, out = ssh("sudo grep -E '^(root|admin):' /etc/shadow")
     check("root is locked and admin has no password", "root:!:" in out and "admin:*:" in out, out.strip())
     rc, out = ssh("hostname; cat /etc/resolv.conf; ls -l /etc/resolv.conf; cat /etc/hosts")
     log(out)
     check("hostname and resolv.conf set up", out.startswith("blikvm") and "nameserver" in out, "")
-    rc, out = ssh("doas sysctl kernel.kptr_restrict kernel.dmesg_restrict net.ipv4.conf.all.accept_redirects user.max_user_namespaces")
+    rc, out = ssh("sudo sysctl kernel.kptr_restrict kernel.dmesg_restrict net.ipv4.conf.all.accept_redirects user.max_user_namespaces")
     check("hardening sysctls applied", "kernel.kptr_restrict = 2" in out and "user.max_user_namespaces = 0" in out, out.strip().replace("\n", "; "))
     rc, out = ssh("logread | tail -n 5")
     check("syslog keeps a RAM log readable with logread", rc == 0 and out.strip(), "")
@@ -292,12 +292,12 @@ def first_boot(q):
     check("serial console logs in as admin", m.group(1) == "admin", m.group(0))
     q.send("exit\r")
 
-    ssh("doas sh -c 'echo persist-123 > /data/persist-test'")
+    ssh("sudo sh -c 'echo persist-123 > /data/persist-test'")
     return host_key()
 
 
 def reboot(q):
-    ssh("doas reboot", check_rc=False)
+    ssh("sudo reboot", check_rc=False)
 
 
 def second_boot(q, key1):
@@ -310,7 +310,7 @@ def second_boot(q, key1):
     check("/data content survives a reboot", out.strip() == "persist-123", out.strip())
     key2 = host_key()
     check("SSH host key survives a reboot", key1 and key1 == key2, key2[:20])
-    rc, out = ssh("doas ls -l /data/ssh/")
+    rc, out = ssh("sudo ls -l /data/ssh/")
     log(out)
     return key2
 
@@ -319,9 +319,9 @@ def update_to_b(q, key):
     log("update: install a new image into slot B")
     d = make_bundle("good", "qemu-test-B")
     push_bundle(d)
-    rc, out = ssh("doas blikvm-slot install /data/update")
+    rc, out = ssh("sudo blikvm-slot install /data/update")
     log(out)
-    rc, out = ssh("doas blikvm-slot status")
+    rc, out = ssh("sudo blikvm-slot status")
     check("install switched the order to B first", "boot order:    B A" in out and "B attempts:    3" in out, out.replace("\n", "; "))
     reboot(q)
     counts = boot_slot(q, "B")
@@ -339,7 +339,7 @@ def broken_a(q):
     log("fallback: install an unbootable image into slot A")
     d = make_bundle("broken", garbage=True)
     push_bundle(d)
-    rc, out = ssh("doas blikvm-slot install /data/update")
+    rc, out = ssh("sudo blikvm-slot install /data/update")
     log(out)
     reboot(q)
     seen = []
@@ -352,7 +352,7 @@ def broken_a(q):
           seen == [("A B", "3", "3"), ("A B", "2", "3"), ("A B", "1", "3"), ("A B", "0", "3")], str(seen))
     q.expect(r"blikvm-slot: slot B confirmed")
     wait_ssh()
-    rc, out = ssh("doas blikvm-slot status")
+    rc, out = ssh("sudo blikvm-slot status")
     check("after fallback B is first and A has no attempts left",
           "booted slot:   B" in out and "boot order:    B A" in out and "A attempts:    0" in out, out.replace("\n", "; "))
 
@@ -366,7 +366,7 @@ def unhealthy_a(q):
 
     d = make_bundle("unhealthy", "qemu-test-unhealthy", mutate=break_sshd)
     push_bundle(d)
-    ssh("doas blikvm-slot install /data/update")
+    ssh("sudo blikvm-slot install /data/update")
     reboot(q)
     seen = []
     for _ in range(3):
@@ -389,7 +389,7 @@ def last_resort():
     q.expect(r"A/B: last resort, booting slot B without counting")
     q.expect(r"blikvm-slot: slot B confirmed")
     wait_ssh()
-    rc, out = ssh("cat /proc/cmdline; doas blikvm-slot status")
+    rc, out = ssh("cat /proc/cmdline; sudo blikvm-slot status")
     check("last-resort boot of B came up and confirmed B",
           "blikvm.lastresort" in out and "B attempts:    3" in out, out.replace("\n", "; "))
     return q
@@ -406,11 +406,11 @@ def main():
         update_to_b(q, key)
         broken_a(q)
         unhealthy_a(q)
-        ssh("doas poweroff", check_rc=False)
+        ssh("sudo poweroff", check_rc=False)
         q.wait_exit()
         log(f"ab.env after power-off: {read_ab(CARD)!r}")
         q = last_resort()
-        ssh("doas poweroff", check_rc=False)
+        ssh("sudo poweroff", check_rc=False)
         q.wait_exit()
         check("clean power-off", q.proc.returncode == 0, str(q.proc.returncode))
     except Exception as e:

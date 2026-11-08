@@ -92,7 +92,7 @@ The base is `alpine:3.24.4` (latest stable release). It provides musl, busybox (
 | `busybox-openrc` | OpenRC services for busybox `syslogd`, `klogd` and `ntpd` |
 | `openssh-server`, `openssh-server-common-openrc` | `sshd` and its OpenRC service |
 | `openssh-keygen` | creates the SSH host key on first boot |
-| `doas` | privilege escalation for the admin user |
+| `sudo` | privilege escalation for the admin user |
 | `ifupdown-ng` | `networking` service; runs busybox `udhcpc` for DHCP |
 | `e2fsprogs` | `mke2fs` on first boot and `e2fsck` at every boot for `/data` |
 | `sfdisk`, `partx` | grow the data partition on first boot while the root partition is in use |
@@ -164,7 +164,7 @@ The host key stays on `/data`, so it survives reboots and slot updates. It chang
 
 - Only `sshd` (TCP 22) and blikvmd listen on the network. `udhcpc` uses a raw socket and `ntpd` runs as a client only (no `-l`).
 - SSH: key only (`AuthenticationMethods publickey`, no password or keyboard-interactive), `AllowUsers admin`, `PermitRootLogin no`, no agent, X11 or tunnel forwarding, local TCP forwarding allowed (to reach a web UI through SSH). Authorized keys are in `/etc/ssh/authorized_keys/admin`, set at build time, read-only and root-owned. Root can add more keys in `/data/ssh/authorized_keys/admin`.
-- Accounts: root is locked (`!` in `/etc/shadow`). `admin` has no password (`*`), which blocks password login but allows key login. `admin` gets root through `doas` without a password (`permit nopass admin`), because the account has no password to ask for.
+- Accounts: root is locked (`!` in `/etc/shadow`). `admin` has no password (`*`), which blocks password login but allows key login. `admin` gets root through `sudo` without a password (`admin ALL=(ALL:ALL) NOPASSWD: ALL` in `/etc/sudoers.d/admin`), because the account has no password to ask for.
 - The root filesystem is read-only and is replaced as a whole on update. `/tmp`, `/var/log` and `/data` are `noexec`.
 - Sysctls in `/etc/sysctl.d/90-blikvm.conf`: `kptr_restrict=2`, `dmesg_restrict=1`, `yama.ptrace_scope=2`, unprivileged BPF off, BPF JIT hardening, `sysrq=0`, `protected_fifos` and `protected_regular`, no core dumps of setuid programs, no line discipline autoload, user namespaces off, no ICMP redirects or source routing, strict reverse path filter, SYN cookies.
 - No firewall. The kernel has no nftables (`# CONFIG_NF_TABLES is not set`) and the legacy iptables back end is also off (`# CONFIG_NETFILTER_XTABLES_LEGACY is not set`), so no packet filter can be loaded. Because only sshd and blikvmd listen, a firewall would be defense in depth only. To add one, enable these kernel options and add the `nftables` package with a ruleset in `/etc/nftables.d`:
@@ -214,7 +214,7 @@ blikvm-slot confirm         mark the booted slot good (blikvm-boot-ok runs this)
 Update flow:
 
 1. Copy `out/update/` to the box, for example to `/data/update/`.
-2. `doas blikvm-slot install /data/update`:
+2. `sudo blikvm-slot install /data/update`:
    1. checks that `SHA256SUMS` lists all three files and matches them, and that `root.sqfs` fits the slot;
    2. sets the inactive slot's counter to 0, so a half-written slot is never booted;
    3. writes `root.sqfs` to the inactive partition with `dd`, drops the page cache, and checks the data read back from the card against `SHA256SUMS`;
@@ -222,7 +222,7 @@ Update flow:
    5. sets `BOOT_ORDER` to `<new> <old>` and both counters to 3, so the running slot stays a valid fallback even after a last-resort boot.
 
    `blikvm-slot` holds a lock (`/run/blikvm/slot.lock`), so an install cannot overlap the boot-time `confirm`. It refuses to work if the slot on the kernel command line is not the slot of the mounted root, for example when a second card with the same disk ID is attached.
-3. `doas reboot`. U-Boot boots the new slot and counts the attempt.
+3. `sudo reboot`. U-Boot boots the new slot and counts the attempt.
 4. On the new slot, `blikvm-boot-ok` runs after all other services. If `eth0` exists (the Ethernet driver probed), `sshd` runs and, when installed, `blikvmd` runs, it confirms the slot: `BOOT_ORDER=<new> <old>`, counter 3. If the check fails, it reboots, so U-Boot counts another attempt.
 5. After 3 failed attempts U-Boot boots the old slot, which confirms itself. The failed slot keeps 0 attempts until the next install.
 
@@ -230,15 +230,15 @@ The running slot is never written, so a power loss during an update leaves the b
 
 ## Recovery over serial
 
-Connect to the UART at 115200 8N1. The console logs in as `admin` without a password (`getty -n` with `login -f admin`), and `doas` gives a root shell. There is no other way in without SSH keys, and root is locked.
+Connect to the UART at 115200 8N1. The console logs in as `admin` without a password (`getty -n` with `login -f admin`), and `sudo` gives a root shell. There is no other way in without SSH keys, and root is locked.
 
 This is a decision for the owner: anyone with physical access can already remove the SD card and read or change it, so a password on the serial console adds little. If the box is in a place where the UART is exposed but the card is not, replace `/usr/libexec/blikvm/serial-login` with a script that runs `login` (and give admin a password hash at build time).
 
 Useful commands on the console:
 
 ```
-doas blikvm-slot status
-doas blikvm-slot activate A        boot slot A next time
+sudo blikvm-slot status
+sudo blikvm-slot activate A        boot slot A next time
 logread                            system log since boot
 rc-status
 ```
