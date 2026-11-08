@@ -65,6 +65,8 @@ ENV KBUILD_BUILD_VERSION=0
 ENV KBUILD_BUILD_USER=linux
 ENV KBUILD_BUILD_HOST=linux
 
+COPY --from=linux-firmware-src /usr/src/linux-firmware/rtw88/rtw8723d_fw.bin extra-firmware/rtw88/rtw8723d_fw.bin
+COPY firmware/rtl_bt extra-firmware/rtl_bt
 COPY kernel.config .config
 RUN make olddefconfig
 
