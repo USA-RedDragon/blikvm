@@ -35,6 +35,8 @@ const (
 	ActCountdown
 	ActCancel
 	ActReboot
+	ActInfoClose
+	ActInfoOff
 )
 
 // Timing are the button timings.
@@ -59,6 +61,7 @@ type Buttons struct {
 	phaseAt   time.Time
 	infoUntil time.Time
 	infoDown  bool
+	infoShown bool
 }
 
 // Event handles a key press (down) or release.
@@ -73,6 +76,10 @@ func (b *Buttons) Event(code int, down bool, now time.Time) []Action {
 			b.phase = Idle
 			return []Action{ActCancel}
 		case Idle:
+			if now.Before(b.infoUntil) {
+				b.infoUntil = time.Time{}
+				return []Action{ActInfoOff}
+			}
 			return []Action{ActToggle}
 		}
 	case KeyInfo:
@@ -84,6 +91,7 @@ func (b *Buttons) Event(code int, down bool, now time.Time) []Action {
 				return []Action{ActCancel}
 			case Idle:
 				b.phase, b.pressAt = Pressed, now
+				b.infoShown = now.Before(b.infoUntil)
 			}
 			return nil
 		}
@@ -98,6 +106,10 @@ func (b *Buttons) Event(code int, down bool, now time.Time) []Action {
 				return []Action{ActCancel}
 			}
 			b.phase = Idle
+			if b.infoShown {
+				b.infoUntil = time.Time{}
+				return []Action{ActInfoClose}
+			}
 			b.infoUntil = now.Add(b.T.Info)
 			return []Action{ActInfo}
 		case Holding:
@@ -137,9 +149,11 @@ func (b *Buttons) Reset() { *b = Buttons{T: b.T} }
 // Phase returns the current phase.
 func (b *Buttons) Phase() Phase { return b.phase }
 
-// InfoActive reports whether the info view should show.
+// InfoActive reports whether the info view should show. It stays up while
+// the info button is down, so a press that closes it does not flash the
+// status view first.
 func (b *Buttons) InfoActive(now time.Time) bool {
-	return b.phase == Idle && now.Before(b.infoUntil)
+	return (b.phase == Idle || b.phase == Pressed) && now.Before(b.infoUntil)
 }
 
 // HoldProgress returns how full the hold bar is, from 0 to 1.

@@ -339,3 +339,56 @@ func TestRenderOtherViews(t *testing.T) {
 		t.Fatalf("QR code missing (%d white pixels)", white)
 	}
 }
+
+func TestScreenInfoClosesOnPress(t *testing.T) {
+	p := &fakePanel{}
+	st := sample()
+	s := newTestScreen(p, &st, nil, RebootDryRun, nil)
+	now := time.Unix(1000, 0)
+	s.Update(now)
+	s.Event(KeyInfo, true, now)
+	s.Event(KeyInfo, false, now.Add(100*time.Millisecond))
+	s.Update(now.Add(200 * time.Millisecond))
+	lastFrameIs(t, p, RenderInfo("192.0.2.7", "https://192.0.2.7/", 240, 240))
+
+	s.Event(KeyInfo, true, now.Add(2*time.Second))
+	s.Update(now.Add(2100 * time.Millisecond))
+	lastFrameIs(t, p, RenderInfo("192.0.2.7", "https://192.0.2.7/", 240, 240))
+	s.Event(KeyInfo, false, now.Add(2200*time.Millisecond))
+	s.Update(now.Add(2300 * time.Millisecond))
+	lastFrameIs(t, p, Render(st, 240, 240))
+	if !p.bl[len(p.bl)-1] {
+		t.Fatal("screen turned off when the info view closed")
+	}
+}
+
+func TestScreenToggleClosesInfo(t *testing.T) {
+	for _, startOn := range []bool{true, false} {
+		p := &fakePanel{}
+		st := sample()
+		s := newTestScreen(p, &st, nil, RebootDryRun, nil)
+		now := time.Unix(1000, 0)
+		s.Update(now)
+		if !startOn {
+			s.Event(KeyDisplayToggle, true, now)
+			s.Update(now)
+		}
+		s.Event(KeyInfo, true, now)
+		s.Event(KeyInfo, false, now.Add(100*time.Millisecond))
+		s.Update(now.Add(200 * time.Millisecond))
+		if !p.bl[len(p.bl)-1] {
+			t.Fatal("info view not lit")
+		}
+		s.Event(KeyDisplayToggle, true, now.Add(time.Second))
+		s.Update(now.Add(1100 * time.Millisecond))
+		if p.bl[len(p.bl)-1] {
+			t.Fatalf("start on %v: toggle during the info view left the screen lit", startOn)
+		}
+		s.Event(KeyDisplayToggle, true, now.Add(2*time.Second))
+		s.Update(now.Add(2100 * time.Millisecond))
+		if !p.bl[len(p.bl)-1] {
+			t.Fatalf("start on %v: second toggle did not turn the screen on", startOn)
+		}
+		lastFrameIs(t, p, Render(st, 240, 240))
+	}
+}

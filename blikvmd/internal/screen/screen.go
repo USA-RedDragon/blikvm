@@ -126,6 +126,12 @@ func (s *Screen) handle(acts []Action, now time.Time) {
 			s.log.Info("screen toggled", "on", s.userOn)
 		case ActInfo:
 			s.log.Info("showing the address view")
+		case ActInfoClose:
+			s.log.Info("address view closed")
+		case ActInfoOff:
+			s.userOn = false
+			s.offAt = now
+			s.log.Info("address view closed and screen toggled", "on", false)
 		case ActHoldStart:
 			if s.opt.RebootMode == RebootDisabled {
 				s.buttons.Reset()
