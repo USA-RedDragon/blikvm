@@ -18,7 +18,7 @@ RUN apk add --no-cache \
 WORKDIR /usr/src
 
 # renovate: datasource=github-tags extractVersion=^v(?<version>.*)$ versioning=regex depName=u-boot/u-boot
-ARG UBOOT_VERSION=2024.10
+ARG UBOOT_VERSION=2026.10
 
 RUN git clone --branch v${UBOOT_VERSION} --depth 1 --single-branch https://github.com/u-boot/u-boot.git
 
@@ -60,7 +60,8 @@ RUN apk add --no-cache \
     py3-setuptools \
     swig \
     gcc-aarch64-none-elf \
-    openssl-dev
+    openssl-dev \
+    bash
 
 COPY --from=src-uboot /usr/src/u-boot /usr/src/u-boot
 COPY --from=build-trusted-firmware-a /out/bl31.bin /usr/src/u-boot/bl31.bin
@@ -75,8 +76,7 @@ ENV CROSS_COMPILE=aarch64-none-elf-
 ENV LD=ld.lld
 
 COPY mangopi_mcore_defconfig /usr/src/u-boot/configs/mangopi_mcore_defconfig
-COPY sun50i-h616-mangopi-mcore.dts /usr/src/u-boot/arch/arm/dts/sun50i-h616-mangopi-mcore.dts
-RUN sed -i "s%sun50i-h616-orangepi-zero2.dtb \\\%sun50i-h616-orangepi-zero2.dtb \\\\\n\\tsun50i-h616-mangopi-mcore.dtb \\\%" /usr/src/u-boot/arch/arm/dts/Makefile
+COPY sun50i-h616-mangopi-mcore.dts /usr/src/u-boot/dts/upstream/src/arm64/allwinner/sun50i-h616-mangopi-mcore.dts
 RUN make -j$(nproc) mangopi_mcore_defconfig
 RUN make -j$(nproc)
 
