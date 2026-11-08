@@ -280,7 +280,7 @@
 };
 
 &usbotg {
-	dr_mode = "otg";	/* USB A type receptable */
+	dr_mode = "peripheral";
 	status = "okay";
 };
 
