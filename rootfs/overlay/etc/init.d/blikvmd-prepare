@@ -1,0 +1,51 @@
+#!/sbin/openrc-run
+
+description="Hand the devices and the USB gadget to the blikvmd user"
+
+daemon_user=blikvmd
+
+depend() {
+	need localmount
+	after blikvm-data sysfs
+	before blikvmd
+}
+
+give() {
+	[ -e "$1" ] || return 0
+	chown "$2" "$1" && chmod "$3" "$1"
+}
+
+start() {
+	[ -x /usr/sbin/blikvmd ] || return 0
+	local f
+
+	echo /sbin/mdev >/proc/sys/kernel/hotplug
+
+	if [ -d /data/blikvmd ] && touch /data/blikvmd/.probe 2>/dev/null; then
+		rm -f /data/blikvmd/.probe
+		chown -R "$daemon_user:$daemon_user" /data/blikvmd
+		chmod 0700 /data/blikvmd
+	fi
+
+	for f in /dev/video* /dev/fb0 /dev/gpiochip*; do
+		give "$f" "root:$daemon_user" 0660
+	done
+	for f in /sys/class/input/event*; do
+		[ "$(cat "$f/device/name" 2>/dev/null)" = gpio-keys ] || continue
+		give "/dev/input/${f##*/}" "root:$daemon_user" 0660
+	done
+	for f in brightness bl_power; do
+		give "/sys/class/backlight/backlight/$f" "$daemon_user:$daemon_user" 0644
+	done
+
+	ebegin "Setting up the USB gadget for $daemon_user"
+	/usr/sbin/blikvmd gadget-up -owner "$daemon_user" >/dev/null 2>/run/blikvmd-gadget.log
+	eend $? "USB gadget setup failed: $(tail -n 1 /run/blikvmd-gadget.log)"
+	return 0
+}
+
+stop() {
+	[ -x /usr/sbin/blikvmd ] || return 0
+	/usr/sbin/blikvmd gadget-down >/dev/null 2>&1
+	return 0
+}

@@ -1,0 +1,12 @@
+#!/sbin/openrc-run
+
+description="Reboot on request from blikvmd"
+
+supervisor=supervise-daemon
+command=/usr/libexec/blikvm/reboot-helper
+pidfile=/run/blikvm-reboot.pid
+
+depend() {
+	use logger
+	before blikvmd
+}

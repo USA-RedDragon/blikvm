@@ -253,6 +253,7 @@ def first_boot(q):
           all(int(l.split()[3].rsplit(':', 1)[1]) > 1023 or ":68 " in l for l in udp), str(udp))
     rc, out = ssh("rc-service blikvmd status", check_rc=False)
     check("blikvmd service is started", "started" in out, out.strip())
+    check_rootless()
     rc, out = ssh("sudo logread | grep blikvmd", check_rc=False)
     check("blikvmd waits for setup before serving the UI", "no password is set" in out and "code=" in out, out.strip()[-300:])
     check("blikvmd output is logged as daemon.info, not daemon.err",
@@ -305,6 +306,44 @@ def first_boot(q):
     global DHCP_MARK
     DHCP_MARK = check_dhcp_first_boot()
     return host_key()
+
+
+def check_rootless():
+    rc, out = ssh("pid=$(cat /run/blikvmd.pid); child=$(pgrep -P $pid | head -n 1); "
+                  "sudo grep -E '^(Uid|Gid|CapInh|CapPrm|CapEff|CapAmb|NoNewPrivs):' /proc/$child/status; id -u blikvmd")
+    st = dict(l.split(":", 1) for l in out.splitlines() if ":" in l)
+    uid = out.split()[-1]
+    check("blikvmd runs as the blikvmd user, not root",
+          st.get("Uid", "").split() == [uid] * 4 and uid != "0", st.get("Uid", "").strip())
+    caps = {k: st.get(k, "").strip() for k in ("CapPrm", "CapEff", "CapAmb")}
+    check("blikvmd has only CAP_NET_BIND_SERVICE (permitted, effective, ambient)",
+          set(caps.values()) == {"0000000000000400"}, str(caps))
+    check("blikvmd runs with no_new_privs", st.get("NoNewPrivs", "").strip() == "1", st.get("NoNewPrivs", ""))
+    rc, out = ssh("sudo netstat -tlnp | grep blikvmd")
+    ports = sorted({l.split()[3].rsplit(":", 1)[1] for l in out.splitlines()})
+    check("blikvmd without root still listens on 80 and 443", ports == ["443", "80"], str(ports))
+    rc, out = ssh("sudo stat -c '%U:%G %a' /data/blikvmd; sudo find /data/blikvmd ! -user blikvmd | wc -l")
+    check("the blikvmd state dir is blikvmd:blikvmd 0700 and owns all its files",
+          out.split() == ["blikvmd:blikvmd", "700", "0"], out.strip().replace("\n", "; "))
+    rc, out = ssh("cat /proc/sys/kernel/hotplug; rc-service blikvmd-prepare status")
+    check("mdev is the hotplug helper and blikvmd-prepare ran", out.startswith("/sbin/mdev") and "started" in out,
+          out.strip().replace("\n", "; "))
+    rc, out = ssh("stat -c '%F %U:%G %a' /run/blikvm/reboot; rc-service blikvm-reboot status")
+    check("the reboot FIFO is root:blikvmd 620 and its helper runs",
+          out.startswith("fifo root:blikvmd 620") and "started" in out, out.strip().replace("\n", "; "))
+    rc, out = ssh("printf reboot > /run/blikvm/reboot", check_rc=False)
+    check("another user cannot send a reboot request", rc != 0 and "Permission denied" in out, out.strip())
+    rc, out = ssh("sudo -u nobody sh -c 'printf reboot > /run/blikvm/reboot'", check_rc=False)
+    check("user nobody cannot send a reboot request either", rc != 0 and "Permission denied" in out, out.strip())
+    rc, out = ssh("sudo -u blikvmd test -w /run/blikvm/reboot && echo writable")
+    check("the blikvmd user can reach the reboot helper", out.strip() == "writable", out.strip())
+
+
+def reboot_via_helper(q):
+    log("reboot through the blikvmd reboot helper")
+    ssh("sudo -u blikvmd sh -c 'printf \"reboot\\n\" > /run/blikvm/reboot'", check_rc=False)
+    q.expect(r"U-Boot 20\d\d", timeout=300)
+    check("a request from the blikvmd user reboots through the helper", True, "")
 
 
 def reboot(q):
@@ -469,7 +508,7 @@ def main():
     q = Qemu()
     try:
         key = first_boot(q)
-        reboot(q)
+        reboot_via_helper(q)
         key = second_boot(q, key)
         update_to_b(q, key)
         broken_a(q)

@@ -60,7 +60,6 @@ start() {
 		mkdir -p /data/blikvmd/images /data/ssh/hostkeys /data/ssh/authorized_keys /data/wifi /data/dhcp
 		chmod 0755 /data/ssh /data/ssh/authorized_keys
 		chmod 0700 /data/ssh/hostkeys /data/wifi
-		chmod 0750 /data/blikvmd
 	fi
 	blikvm_clock_floor /data/.clock
 	return 0

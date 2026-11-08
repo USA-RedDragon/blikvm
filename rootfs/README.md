@@ -108,7 +108,7 @@ Not installed: a CA certificate bundle (nothing on the system makes TLS client c
 | --- | --- |
 | sysinit | `sysfs`, `devfs`, `dmesg` |
 | boot | `blikvm-clock`, `hostname`, `sysctl`, `localmount` (with `fsck` and `root` as dependencies), `syslog`, `klogd`, `networking`, `blikvm-data`, `blikvm-hostkeys` |
-| default | `sshd`, `ntpd`, `blikvmd`, `blikvm-wifi`, `blikvm-boot-ok` |
+| default | `sshd`, `ntpd`, `blikvm-reboot`, `blikvmd-prepare`, `blikvmd`, `blikvm-wifi`, `blikvm-boot-ok` |
 | shutdown | `killprocs`, `mount-ro` |
 
 Our services:
@@ -116,7 +116,9 @@ Our services:
 - `blikvm-clock` sets the clock to the image build time if the clock is older (the board has no RTC battery). `blikvm-data` then moves it forward to the time of the last clean shutdown, and `ntpd` sets the real time.
 - `blikvm-data` finds partition 4 on the disk that holds the root slot, formats it on first boot, runs `e2fsck -p`, and mounts it on `/data` with `nosuid,nodev,noexec,noatime`. If `e2fsck` cannot repair it, it mounts `/data` read-only so that the system still boots.
 - `blikvm-hostkeys` keeps the SSH host key in `/data/ssh/hostkeys` and links `/run/ssh` to it. If `/data` is not writable and has no key, it creates a temporary key in `/run` so that SSH still works for recovery.
-- `blikvmd` runs `/usr/sbin/blikvmd` under `supervise-daemon` (restart on crash). Its stdout and stderr both go to syslog as `daemon.info`, because blikvmd writes every message to stderr and puts the real level (`level=INFO`, `WARN`, `ERROR`) in the line itself. If the binary is not installed, the service prints "not installed, skipping" and does nothing. Arguments go in `blikvmd_args` in `/etc/conf.d/blikvmd`.
+- `blikvmd-prepare` (root, runs once before blikvmd) gives the `blikvmd` user what the daemon needs: it sets busybox `mdev` as the kernel hotplug helper (`/etc/mdev.conf` gives `/dev/hidg*` and `/dev/video*` to group `blikvmd`, mode 0660, also when the gadget binds later or the capture device reconnects), gives `/dev/video*`, `/dev/fb0`, `/dev/gpiochip*` and the `gpio-keys` input device to group `blikvmd`, gives the backlight `brightness` and `bl_power` attributes to `blikvmd`, makes `/data/blikvmd` and everything in it `blikvmd:blikvmd` with mode 0700, and runs `blikvmd gadget-up -owner blikvmd`, which creates and binds the USB gadget as root and gives the daemon the `/dev/hidg*` nodes and the mass storage `file`, `cdrom`, `ro` and `forced_eject` attributes. At shutdown it runs `blikvmd gadget-down`. The gadget therefore stays bound while blikvmd restarts.
+- `blikvm-reboot` (root) is the only way blikvmd can reboot the box (front button hold). `/usr/libexec/blikvm/reboot-helper` makes the FIFO `/run/blikvm/reboot` (owner `root:blikvmd`, mode 0620, so only root and the `blikvmd` group can write), reads at most 7 bytes per request, runs `/sbin/reboot` (a clean OpenRC shutdown) only for the exact text `reboot`, logs every request, and waits 2 seconds after an invalid one. A FIFO is used instead of a Unix socket because busybox has no socket server, file permissions give the same access control, and the helper is a dozen lines of shell that never parses its input. A sudo rule would not work: the daemon runs with `no_new_privs`, which blocks sudo.
+- `blikvmd` runs `/usr/sbin/blikvmd` under `supervise-daemon` (restart on crash) as user and group `blikvmd` (a system account with no login and no home), with `no_new_privs` and only `CAP_NET_BIND_SERVICE` (for ports 80 and 443) as its permitted, effective and ambient capability. Its stdout and stderr both go to syslog as `daemon.info`, because blikvmd writes every message to stderr and puts the real level (`level=INFO`, `WARN`, `ERROR`) in the line itself. If the binary is not installed, the service prints "not installed, skipping" and does nothing. Arguments go in `blikvmd_args` in `/etc/conf.d/blikvmd`.
 - `blikvm-wifi` starts `wpa_supplicant` and DHCP on `wlan0` only if `/data/wifi/wpa_supplicant.conf` exists. Wi-Fi is off by default.
 - `blikvm-boot-ok` runs last. See "Updates".
 
@@ -253,7 +255,7 @@ The rootfs expects:
 - `blikvmd/Dockerfile` with a final stage that contains `/usr/sbin/blikvmd` (static, linux/arm64) and optionally `/etc/blikvmd/`;
 - the daemon keeps state under `/var/lib/blikvmd` (on `/data/blikvmd`) and virtual-media images under `/var/lib/blikvmd/images`;
 - `/etc/blikvmd/` is read-only at runtime. Settings that users change must be stored under `/var/lib/blikvmd`.
-- The daemon runs as root (it needs the USB gadget, video capture and GPIO devices).
+- The daemon runs as user `blikvmd` (see `blikvmd-prepare`). Set its password with `sudo blikvmd passwd`; the file gets the owner of `/data/blikvmd`. `blikvmd atx-release` still runs as root in the service's `stop_post`.
 
 ## Testing in QEMU
 
@@ -267,4 +269,5 @@ The test covers: boot to the default runlevel, read-only squashfs root, first-bo
 - No hardware watchdog. A kernel that hangs without a panic (for example in a driver) stays hung and the attempt is never finished. To fix it, enable `CONFIG_WATCHDOG_AUTOSTART` with `CONFIG_WDT_SUNXI` in U-Boot, set `CONFIG_WATCHDOG_OPEN_TIMEOUT` in the kernel (`CONFIG_WATCHDOG_HANDLE_BOOT_ENABLED=y` is already set), and run busybox `watchdog` from sysinit.
 - The health check does not check DHCP or a working network path, only that `eth0` exists, so a missing DHCP server does not cause reboots. It checks that the blikvmd supervisor runs, not that the daemon stays up.
 - If power fails during the first-boot `mke2fs`, the marker is gone and p4 has no filesystem. `/data` then stays unmounted (the box still boots with a temporary host key). Recover by writing the card again or by running `mke2fs -t ext4 -L blikvm-data` on p4 from the serial console.
-- `blikvmd` is not in the image yet. Update bundles are not signed.
+- Update bundles are not signed.
+- QEMU has no USB device controller, capture device, GPIO, framebuffer or backlight, so the rootless device hand-over in `blikvmd-prepare` and the `mdev` rules are verified only on the board.

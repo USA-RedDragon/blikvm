@@ -20,6 +20,8 @@ RUN apk add --no-cache \
 COPY overlay/ /
 
 RUN adduser -S -D -H -h /dev/null -s /sbin/nologin klogd \
+    && addgroup -S blikvmd \
+    && adduser -S -D -H -h /dev/null -s /sbin/nologin -G blikvmd blikvmd \
     && adduser -D -u 1000 -h /home/${ADMIN_USER} -s /bin/sh -G wheel ${ADMIN_USER} \
     && sed -i -e "s/^${ADMIN_USER}:[^:]*:/${ADMIN_USER}:*:/" -e 's/^root:[^:]*:/root:!:/' /etc/shadow \
     && sed -i "s/@ADMIN_USER@/${ADMIN_USER}/g" /etc/ssh/sshd_config /etc/sudoers.d/admin /usr/libexec/blikvm/serial-login \
@@ -32,7 +34,7 @@ RUN adduser -S -D -H -h /dev/null -s /sbin/nologin klogd \
     && rm -rf /var/tmp && ln -s /tmp /var/tmp \
     && for s in sysfs devfs dmesg; do rc-update add $s sysinit; done \
     && for s in blikvm-clock hostname sysctl localmount syslog klogd networking blikvm-data blikvm-hostkeys; do rc-update add $s boot; done \
-    && for s in sshd ntpd blikvmd blikvm-wifi blikvm-boot-ok; do rc-update add $s default; done \
+    && for s in sshd ntpd blikvm-reboot blikvmd-prepare blikvmd blikvm-wifi blikvm-boot-ok; do rc-update add $s default; done \
     && for s in killprocs mount-ro; do rc-update add $s shutdown; done
 
 COPY --from=keys --chmod=0644 authorized_keys /etc/ssh/authorized_keys/${ADMIN_USER}

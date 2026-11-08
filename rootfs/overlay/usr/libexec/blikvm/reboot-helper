@@ -1,0 +1,20 @@
+#!/bin/sh
+# Reboots when the blikvmd group writes "reboot" to the FIFO. Nothing else is
+# read from the request, and requests are handled at most every 2 seconds.
+fifo=/run/blikvm/reboot
+
+mkdir -p /run/blikvm
+rm -f "$fifo"
+mkfifo -m 0600 "$fifo"
+chown root:blikvmd "$fifo"
+chmod 0620 "$fifo"
+
+while :; do
+	req=$(dd bs=7 count=1 2>/dev/null <"$fifo")
+	if [ "$req" = reboot ]; then
+		logger -t blikvm-reboot -p daemon.notice "reboot requested through $fifo"
+		exec /sbin/reboot
+	fi
+	logger -t blikvm-reboot -p daemon.warning "ignored an invalid request on $fifo"
+	sleep 2
+done
