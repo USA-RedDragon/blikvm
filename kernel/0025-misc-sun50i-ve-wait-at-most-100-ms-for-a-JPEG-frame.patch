@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 16:50:11 -0600
+Subject: [PATCH] misc: sun50i-ve: wait at most 100 ms for a JPEG frame
+
+A 1920x1080 4:4:4 frame takes the engine 18 ms on the board. Corrupt frames that never finish (236 of 3000 fuzzed frames) held the engine for the full 200 ms each; 100 ms halves that and still leaves five times the slowest measured frame.
+---
+ drivers/misc/sun50i-ve/sun50i_ve.c | 3 ++-
+ drivers/misc/sun50i-ve/sun50i_ve.h | 1 +
+ 2 files changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve.c b/drivers/misc/sun50i-ve/sun50i_ve.c
+index 6289f5bbe..87acc152f 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve.c
++++ b/drivers/misc/sun50i-ve/sun50i_ve.c
+@@ -183,7 +183,8 @@ int ve_run(struct ve_dev *ve, enum ve_engine engine, u32 reg, u32 val,
+ 	spin_unlock_irqrestore(&ve->irq_lock, flags);
+ 
+ 	left = wait_for_completion_timeout(&ve->done,
+-					   msecs_to_jiffies(VE_TIMEOUT_MS));
++		msecs_to_jiffies(engine == VE_ENGINE_JPEG ? VE_JPEG_TIMEOUT_MS :
++							    VE_TIMEOUT_MS));
+ 
+ 	if (!left) {
+ 		u32 status = engine == VE_ENGINE_JPEG ?
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve.h b/drivers/misc/sun50i-ve/sun50i_ve.h
+index 343df3548..ac0a1e2e9 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve.h
++++ b/drivers/misc/sun50i-ve/sun50i_ve.h
+@@ -151,6 +151,7 @@
+ #define VE_MOD_RATE			600000000
+ #define VE_REGS_SIZE			0xc00
+ #define VE_TIMEOUT_MS			200
++#define VE_JPEG_TIMEOUT_MS		100
+ #define VE_MAX_SESSIONS			2
+ #define VE_MAX_JPEG_BYTES		SZ_4M
+ #define VE_MIN_WIDTH			16
+-- 
+2.56.0
+
