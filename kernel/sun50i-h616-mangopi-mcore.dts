@@ -239,9 +239,9 @@
 	display@0 {
 		compatible = "blikvm,v4-lcd", "panel-mipi-dbi-spi";
 		reg = <0>;
-		spi-max-frequency = <40000000>;
+		spi-max-frequency = <16000000>;
 		dc-gpios = <&pio 8 3 GPIO_ACTIVE_HIGH>;	/* PI3 */
-		reset-gpios = <&pio 8 6 GPIO_ACTIVE_LOW>;	/* PI6 */
+		reset-gpios = <&pio 8 6 GPIO_ACTIVE_HIGH>;	/* PI6 */
 		backlight = <&lcd_backlight>;
 		write-only;
 		format = "r5g6b5";
