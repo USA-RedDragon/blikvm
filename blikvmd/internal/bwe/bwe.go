@@ -40,6 +40,11 @@ type Config struct {
 	UseLinkRate bool
 	LinkShare   float64
 	LinkCap     float64
+	// FrameShare, if not 0, also keeps the estimate below this share of
+	// the measured link rate: a frame of rate/fps bits takes
+	// FrameShare/fps seconds on the link, so FrameShare = transfer time
+	// times fps bounds the time one frame adds to the latency.
+	FrameShare float64
 }
 
 // Feedback is what the transport saw since the last update.
@@ -85,6 +90,7 @@ const (
 	ReasonApproach = "probing near the last congestion"
 	ReasonCeiling  = "at the ceiling"
 	ReasonLinkCap  = "at 95% of the measured link rate"
+	ReasonGuard    = "at the latency guard (frame transfer time)"
 	ReasonNoDelay  = "no delay feedback: at most the start rate"
 )
 
@@ -223,6 +229,31 @@ func (c *Controller) Update(f Feedback) int {
 		c.reason = reason
 		return int(c.est)
 	}
+	limit := float64(c.cfg.Max)
+	if !f.Detector {
+		limit = min(limit, float64(c.cfg.Start))
+	}
+	guarded := false
+	if c.link > 0 {
+		limit = max(min(limit, c.cfg.LinkCap*c.link), float64(c.cfg.Min))
+		if g := c.cfg.FrameShare * c.link; c.cfg.FrameShare > 0 && g < limit {
+			limit, guarded = max(g, float64(c.cfg.Min)), true
+		}
+	}
+	if c.est >= limit {
+		c.est = limit
+		c.reason = ReasonCeiling
+		if c.link > 0 && limit < float64(c.cfg.Max) {
+			c.reason = ReasonLinkCap
+		}
+		if guarded {
+			c.reason = ReasonGuard
+		}
+		if !f.Detector && limit < float64(c.cfg.Max) {
+			c.reason = ReasonNoDelay
+		}
+		return int(c.est)
+	}
 	switch {
 	case f.Underuse || (f.HasDelay && queue > target/2):
 		c.reason = ReasonDrain
@@ -232,24 +263,6 @@ func (c *Controller) Update(f Feedback) int {
 		return int(c.est)
 	case !c.lastDown.IsZero() && f.Now.Sub(c.lastDown) < c.cfg.Hold:
 		c.reason = ReasonSettle
-		return int(c.est)
-	}
-	limit := float64(c.cfg.Max)
-	if !f.Detector {
-		limit = min(limit, float64(c.cfg.Start))
-	}
-	if c.link > 0 {
-		limit = max(min(limit, c.cfg.LinkCap*c.link), float64(c.cfg.Min))
-	}
-	if c.est >= limit {
-		c.est = limit
-		c.reason = ReasonCeiling
-		if c.link > 0 && limit < float64(c.cfg.Max) {
-			c.reason = ReasonLinkCap
-		}
-		if !f.Detector && limit < float64(c.cfg.Max) {
-			c.reason = ReasonNoDelay
-		}
 		return int(c.est)
 	}
 	if c.cfg.UseLinkRate && f.LinkRate > 0 && c.est < c.cfg.LinkShare*f.LinkRate {
@@ -310,6 +323,17 @@ func (d *DelayTracker) Add(now time.Time, minDelay time.Duration) time.Duration 
 // queue and the link rate from receiver feedback (both blikvmd
 // transports): the estimate jumps to 90% of the measured link rate, then
 // probes slowly.
-func MeasuredConfig(start, minRate, maxRate int) Config {
-	return Config{Start: start, Min: minRate, Max: maxRate, UseLinkRate: true, LinkShare: 0.9}
+//
+// frameShare is the latency guard (see Config.FrameShare); 0 turns it off.
+func MeasuredConfig(start, minRate, maxRate int, frameShare float64) Config {
+	return Config{Start: start, Min: minRate, Max: maxRate, UseLinkRate: true, LinkShare: 0.9, FrameShare: frameShare}
+}
+
+// FrameShare returns Config.FrameShare for a frame transfer time limit at
+// fps frames a second.
+func FrameShare(transfer time.Duration, fps int) float64 {
+	if transfer <= 0 || fps <= 0 {
+		return 0
+	}
+	return transfer.Seconds() * float64(fps)
 }

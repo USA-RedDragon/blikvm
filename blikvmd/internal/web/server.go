@@ -76,6 +76,8 @@ type Deps struct {
 	// H264StartBitrate is where a new viewer's link estimate starts, in
 	// bit/s, unless its preset is lower or its last estimate is known.
 	H264StartBitrate int
+	// H264FrameTransfer is the latency guard (config frame_transfer).
+	H264FrameTransfer time.Duration
 	// RTC is the WebRTC server; nil disables WebRTC.
 	RTC *rtc.Server
 }

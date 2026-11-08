@@ -175,7 +175,7 @@ func always(time.Duration) bool { return true }
 func TestSimulatedLink(t *testing.T) {
 	for _, gcc := range []bool{false, true} {
 		name := map[bool]string{false: "measured feedback", true: "overuse detector only"}[gcc]
-		cfg := MeasuredConfig(4_000_000, 500_000, 50_000_000)
+		cfg := MeasuredConfig(4_000_000, 500_000, 50_000_000, 0)
 		if gcc {
 			cfg = Config{Start: 4_000_000, Min: 500_000, Max: 50_000_000, StartGrowth: 0.3}
 		}
@@ -303,7 +303,7 @@ func TestDelayTracker(t *testing.T) {
 // TestOneLateReport: a single report with a large queue (a busy receiver)
 // does not cut; two in a row do.
 func TestOneLateReport(t *testing.T) {
-	c := New(MeasuredConfig(8_000_000, 500_000, 20_000_000))
+	c := New(MeasuredConfig(8_000_000, 500_000, 20_000_000, 0))
 	t0 := time.Unix(0, 0)
 	at := func(i int) time.Time { return t0.Add(time.Duration(i) * 100 * time.Millisecond) }
 	fb := func(i int, q time.Duration) int {
@@ -317,5 +317,19 @@ func TestOneLateReport(t *testing.T) {
 	fb(4, 50*time.Millisecond)
 	if e := fb(5, 60*time.Millisecond); e >= 8_000_000 {
 		t.Fatalf("a standing queue in two reports did not cut: %d", e)
+	}
+}
+
+// TestLatencyGuard: with an 8 ms frame transfer guard at 30 fps the
+// estimate stays at 24% of the measured link rate, also while it holds.
+func TestLatencyGuard(t *testing.T) {
+	c := New(MeasuredConfig(20_000_000, 500_000, 50_000_000, FrameShare(8*time.Millisecond, 30)))
+	t0 := time.Unix(0, 0)
+	for i := 1; i < 50; i++ {
+		c.Update(Feedback{Now: t0.Add(time.Duration(i) * 100 * time.Millisecond), Sent: 100_000, Detector: true,
+			HasDelay: true, Received: 80_000_000, LinkRate: 80_000_000})
+	}
+	if e := c.Estimate(); e != 19_200_000 || c.Reason() != ReasonGuard {
+		t.Fatalf("estimate %d (%s), want 19.2 Mbit/s at the guard", e, c.Reason())
 	}
 }

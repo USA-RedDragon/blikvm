@@ -100,20 +100,24 @@ const (
 
 // H264 holds the H.264 encoder settings. Bit rates are in kbit/s.
 type H264 struct {
-	Enabled     bool           `toml:"enabled"`
-	Engine      string         `toml:"engine"`
-	Device      string         `toml:"device"`
-	Profile     string         `toml:"profile"`
-	Preset      string         `toml:"preset"`
-	Presets     map[string]int `toml:"presets"`
-	StartRate   int            `toml:"start_bitrate"`
-	MinBitrate  int            `toml:"min_bitrate"`
-	MaxBitrate  int            `toml:"max_bitrate"`
-	Buffer      Duration       `toml:"buffer"`
-	QPMin       int            `toml:"qp_min"`
-	QPMax       int            `toml:"qp_max"`
-	IDRInterval Duration       `toml:"idr_interval"`
-	MaxViewers  int            `toml:"max_viewers"`
+	Enabled   bool           `toml:"enabled"`
+	Engine    string         `toml:"engine"`
+	Device    string         `toml:"device"`
+	Profile   string         `toml:"profile"`
+	Preset    string         `toml:"preset"`
+	Presets   map[string]int `toml:"presets"`
+	StartRate int            `toml:"start_bitrate"`
+	// FrameTransfer is the latency guard: the bit rate stays low enough
+	// that one frame takes at most this long on the measured link. 0
+	// turns the guard off.
+	FrameTransfer Duration `toml:"frame_transfer"`
+	MinBitrate    int      `toml:"min_bitrate"`
+	MaxBitrate    int      `toml:"max_bitrate"`
+	Buffer        Duration `toml:"buffer"`
+	QPMin         int      `toml:"qp_min"`
+	QPMax         int      `toml:"qp_max"`
+	IDRInterval   Duration `toml:"idr_interval"`
+	MaxViewers    int      `toml:"max_viewers"`
 }
 
 // WebRTC holds the WebRTC transport settings.
@@ -201,18 +205,19 @@ func Default() Config {
 			DropSameFrames: 30,
 			IdleStop:       Duration{3 * time.Second},
 			H264: H264{
-				Enabled:    true,
-				Engine:     EngineVE,
-				Profile:    ProfileMain,
-				Preset:     "default",
-				Presets:    map[string]int{"default": 8000, "high": 20000, "max": 0},
-				StartRate:  20000,
-				MinBitrate: 500,
-				MaxBitrate: 50000,
-				Buffer:     Duration{500 * time.Millisecond},
-				QPMin:      0,
-				QPMax:      51,
-				MaxViewers: 4,
+				Enabled:       true,
+				Engine:        EngineVE,
+				Profile:       ProfileMain,
+				Preset:        "default",
+				Presets:       map[string]int{"default": 0, "low": 8000, "high": 20000},
+				FrameTransfer: Duration{8 * time.Millisecond},
+				StartRate:     20000,
+				MinBitrate:    500,
+				MaxBitrate:    50000,
+				Buffer:        Duration{500 * time.Millisecond},
+				QPMin:         0,
+				QPMax:         51,
+				MaxViewers:    4,
 			},
 			WebRTC: WebRTC{Enabled: true},
 		},
@@ -382,6 +387,9 @@ func (h *H264) check() error {
 	}
 	if h.StartRate < h.MinBitrate || h.StartRate > h.MaxBitrate {
 		return errors.New("video.h264.start_bitrate must be between min_bitrate and max_bitrate")
+	}
+	if h.FrameTransfer.Duration < 0 || h.FrameTransfer.Duration > time.Second {
+		return errors.New("video.h264.frame_transfer must be between 0 and 1s")
 	}
 	if h.QPMin < 0 || h.QPMax < 1 || h.QPMax > 51 || h.QPMin > h.QPMax {
 		return errors.New("video.h264 needs 0 <= qp_min <= qp_max <= 51 and qp_max >= 1")

@@ -556,7 +556,8 @@ func serve(args []string) error {
 		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { vinfoMu.Lock(); defer vinfoMu.Unlock(); return vinfo },
 		HID: ctrl, USBState: usbState, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
 		H264: hub, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
-		H264Profile: c.Video.H264.Profile, H264StartBitrate: c.Video.H264.StartRate * 1000, RTC: rtcSrv,
+		H264Profile: c.Video.H264.Profile, H264StartBitrate: c.Video.H264.StartRate * 1000,
+		H264FrameTransfer: c.Video.H264.FrameTransfer.Duration, RTC: rtcSrv,
 	})
 	defer srv.Close()
 	srvRef.Store(srv)
@@ -639,7 +640,7 @@ func setupH264(c config.Config, broker *stream.Broker, logger *slog.Logger) (*h2
 		return hub, nil, nil
 	}
 	p := h264.Params{Entropy: entropy}
-	srv, err := rtc.New(rtc.Config{UDPPort: c.Video.WebRTC.UDPPort, ProfileLevelID: p.ProfileLevelID(),
+	srv, err := rtc.New(rtc.Config{UDPPort: c.Video.WebRTC.UDPPort, ProfileLevelID: p.ProfileLevelID(), FrameTransfer: hc.FrameTransfer.Duration,
 		MinBitrate: hc.MinBitrate * 1000, MaxBitrate: hc.MaxBitrate * 1000, Log: logger.With("sub", "webrtc")})
 	if err != nil {
 		return nil, nil, err

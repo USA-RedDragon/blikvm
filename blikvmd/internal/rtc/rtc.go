@@ -40,6 +40,8 @@ type Config struct {
 	ProfileLevelID string
 	// MinBitrate and MaxBitrate bound the bandwidth estimate.
 	MinBitrate, MaxBitrate int
+	// FrameTransfer is the latency guard (see bwe.Config.FrameShare).
+	FrameTransfer time.Duration
 	// Loopback gathers loopback candidates too (for tests).
 	Loopback bool
 	Log      *slog.Logger
@@ -225,7 +227,7 @@ func (s *Server) Answer(ctx context.Context, offer string, hub *h264enc.Hub, r R
 		return nil, "", err
 	}
 	sess := &Session{s: s, pc: pc, hub: hub, done: make(chan struct{}), rates: r,
-		ctl: bwe.New(bwe.MeasuredConfig(r.Start, s.cfg.MinBitrate, r.Ceiling))}
+		ctl: bwe.New(bwe.MeasuredConfig(r.Start, s.cfg.MinBitrate, r.Ceiling, bwe.FrameShare(s.cfg.FrameTransfer, hub.Options().FPS)))}
 	obs.mu.Lock()
 	obs.report = sess.feedback
 	obs.mu.Unlock()

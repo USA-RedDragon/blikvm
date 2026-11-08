@@ -85,6 +85,7 @@ func TestParseErrors(t *testing.T) {
 		"tiny buffer":    "[video.h264]\nbuffer = \"1ms\"",
 		"zero qp_max":    "[video.h264]\nqp_max = 0",
 		"start too high": "[video.h264]\nstart_bitrate = 90000",
+		"long transfer":  "[video.h264]\nframe_transfer = \"5s\"",
 		"bad udp port":   "[video.webrtc]\nudp_port = 70000",
 	}
 	for name, text := range cases {
@@ -116,8 +117,8 @@ func TestH264Presets(t *testing.T) {
 	if err := Parse(&c, "[video.h264]\npreset = \"low\"\n[video.h264.presets]\nlow = 2000\nhigh = 15000"); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"default": 8000, "high": 15000, "low": 2000, "max": 0}
-	if len(c.Video.H264.Presets) != 4 {
+	want := map[string]int{"default": 0, "high": 15000, "low": 2000}
+	if len(c.Video.H264.Presets) != 3 {
 		t.Fatalf("presets %v", c.Video.H264.Presets)
 	}
 	for k, v := range want {
@@ -128,7 +129,7 @@ func TestH264Presets(t *testing.T) {
 	if d := Default(); d.Video.H264.Presets["high"] != 20000 {
 		t.Fatal("defaults share the presets map")
 	}
-	if c.Video.H264.PresetRate("max") != 50000 || c.Video.H264.PresetRate("low") != 2000 {
+	if c.Video.H264.PresetRate("default") != 50000 || c.Video.H264.PresetRate("low") != 2000 {
 		t.Fatal("PresetRate")
 	}
 }

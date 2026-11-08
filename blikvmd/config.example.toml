@@ -64,6 +64,11 @@ preset = "default"
 # Where the link estimate of a new viewer starts, in kbit/s, unless its
 # preset is lower or the viewer's last good estimate is known.
 start_bitrate = 20000
+# Latency guard: the bit rate stays low enough that one frame takes at most
+# this long on the measured link (at 30 fps, 8ms allows 24% of the link
+# rate). Higher bit rates give a sharper moving picture but every frame
+# arrives later. "0s" turns the guard off.
+frame_transfer = "8ms"
 # Bit rate bounds in kbit/s. Presets, viewer requests and link estimates
 # are kept within them. max_bitrate is also the ceiling of a preset of 0.
 min_bitrate = 500
@@ -85,12 +90,13 @@ max_viewers = 4
 [video.h264.presets]
 # Bit rate presets in kbit/s. A preset is the ceiling for the viewer's link
 # estimate: the estimate rises while the link carries more without delay
-# and falls when queuing delay or loss appears. 0 means max_bitrate. Keys
-# in this table are added to the defaults. With several viewers the
-# encoder uses the lowest rate.
-default = 8000
+# and falls when queuing delay or loss appears, and the latency guard
+# applies to every preset. 0 means max_bitrate. Keys in this table are
+# added to the defaults. With several viewers the encoder uses the lowest
+# rate.
+default = 0
+low = 8000
 high = 20000
-max = 0
 
 [video.webrtc]
 enabled = true

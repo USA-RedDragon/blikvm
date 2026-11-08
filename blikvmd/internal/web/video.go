@@ -289,7 +289,7 @@ func (v *videoConn) handle(m videoIn) bool {
 			return true
 		}
 		opt := v.s.d.H264.Options()
-		v.est = bwe.New(bwe.MeasuredConfig(v.s.startRate(v.key, b), opt.MinBitrate, b))
+		v.est = bwe.New(bwe.MeasuredConfig(v.s.startRate(v.key, b), opt.MinBitrate, b, bwe.FrameShare(v.s.d.H264FrameTransfer, opt.FPS)))
 		vw.SetLimit(v.est.Estimate())
 		v.viewer, v.ceiling, v.preset = vw, b, name
 		v.lastUp = time.Now()
