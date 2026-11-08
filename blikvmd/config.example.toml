@@ -83,3 +83,9 @@ input = ""
 rotation = 270
 interval = "3s"
 title = "BliKVM v4"
+# Holding the lower front button (KEY_INFO) for 5.5 s and letting a 5 s
+# countdown run reboots the box: "enabled", "dry-run" (show the views and
+# log, but do not reboot) or "disabled". A short press shows the address
+# and a QR code.
+reboot = "enabled"
+reboot_command = ["/sbin/reboot"]

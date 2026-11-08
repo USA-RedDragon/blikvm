@@ -127,6 +127,10 @@ type Screen struct {
 	Rotation  int      `toml:"rotation"`
 	Interval  Duration `toml:"interval"`
 	Title     string   `toml:"title"`
+	// Reboot is "enabled", "dry-run" or "disabled" for the hold-to-reboot
+	// gesture on the info button.
+	Reboot        string   `toml:"reboot"`
+	RebootCommand []string `toml:"reboot_command"`
 }
 
 // Default returns the built-in defaults.
@@ -172,12 +176,14 @@ func Default() Config {
 			ResetPress: Duration{500 * time.Millisecond},
 		},
 		Screen: Screen{
-			Enabled:   true,
-			FB:        "/dev/fb0",
-			Backlight: "/sys/class/backlight/backlight",
-			Rotation:  270,
-			Interval:  Duration{3 * time.Second},
-			Title:     "BliKVM v4",
+			Enabled:       true,
+			FB:            "/dev/fb0",
+			Backlight:     "/sys/class/backlight/backlight",
+			Rotation:      270,
+			Interval:      Duration{3 * time.Second},
+			Title:         "BliKVM v4",
+			Reboot:        "enabled",
+			RebootCommand: []string{"/sbin/reboot"},
 		},
 	}
 }
@@ -224,6 +230,14 @@ func (c *Config) finish() error {
 	case 0, 90, 180, 270:
 	default:
 		return errors.New("screen.rotation must be 0, 90, 180 or 270")
+	}
+	switch c.Screen.Reboot {
+	case "enabled", "dry-run", "disabled":
+	default:
+		return errors.New("screen.reboot must be \"enabled\", \"dry-run\" or \"disabled\"")
+	}
+	if c.Screen.Reboot == "enabled" && len(c.Screen.RebootCommand) == 0 {
+		return errors.New("screen.reboot_command must be set when screen.reboot is enabled")
 	}
 	if c.Video.Width <= 0 || c.Video.Height <= 0 || c.Video.FPS <= 0 {
 		return errors.New("video width, height and fps must be positive")

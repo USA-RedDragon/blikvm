@@ -14,9 +14,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -317,7 +319,20 @@ func serve(args []string) error {
 
 	var scr *screen.Screen
 	var fb *screen.FB
+	var srvRef atomic.Pointer[web.Server]
 	screenDone := make(chan struct{})
+	_, httpsPort, _ := net.SplitHostPort(c.Server.Listen)
+	address := func() (string, string) {
+		ips := sysinfo.IPv4s()
+		if len(ips) == 0 {
+			return "", ""
+		}
+		host := ips[0]
+		if httpsPort != "" && httpsPort != "443" {
+			host = net.JoinHostPort(host, httpsPort)
+		}
+		return ips[0], "https://" + host + "/"
+	}
 	if c.Screen.Enabled {
 		fb, err = screen.OpenFB(c.Screen.FB, c.Screen.Backlight)
 		if err != nil {
@@ -342,7 +357,29 @@ func serve(args []string) error {
 				}
 				return st
 			}
-			scr = screen.New(fb, status, c.Screen.Rotation, c.Screen.Interval.Duration, logger.With("sub", "screen"))
+			setup := func() (screen.SetupView, bool) {
+				srv := srvRef.Load()
+				if srv == nil {
+					return screen.SetupView{}, false
+				}
+				code, expires := srv.SetupState()
+				if code == "" {
+					return screen.SetupView{}, false
+				}
+				_, url := address()
+				return screen.SetupView{URL: url, Code: code, Left: max(0, time.Until(expires)), Life: web.SetupRotate}, true
+			}
+			reboot := func() error {
+				cmd := exec.Command(c.Screen.RebootCommand[0], c.Screen.RebootCommand[1:]...)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					return fmt.Errorf("%v: %w: %s", c.Screen.RebootCommand, err, strings.TrimSpace(string(out)))
+				}
+				return nil
+			}
+			scr = screen.New(fb, screen.Source{Status: status, Setup: setup, Address: address}, screen.Options{
+				Rotation: c.Screen.Rotation, Interval: c.Screen.Interval.Duration, RebootMode: c.Screen.Reboot, Reboot: reboot,
+			}, logger.With("sub", "screen"))
 			go func() {
 				scr.Run(ctx)
 				close(screenDone)
@@ -352,11 +389,11 @@ func serve(args []string) error {
 				btn, err = screen.FindButton()
 			}
 			if err != nil {
-				logger.Warn("front button unavailable", "err", err)
+				logger.Warn("front buttons unavailable", "err", err)
 			} else {
 				go func() {
-					if err := screen.WatchButton(ctx, btn, screen.KeyDisplayToggle, scr.Toggle); err != nil {
-						logger.Warn("front button stopped", "err", err)
+					if err := screen.WatchButtons(ctx, btn, scr.Key); err != nil {
+						logger.Warn("front buttons stopped", "err", err)
 					}
 				}()
 			}
@@ -387,13 +424,22 @@ func serve(args []string) error {
 		}
 	}()
 	srv := web.New(web.Deps{
+		SetupChanged: func() {
+			if scr != nil {
+				scr.Poke()
+			}
+		},
 		Log: logger.With("sub", "web"), PasswdFile: passwdPath(c), Sessions: sessions,
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow.Duration, c.Auth.LoginLockout.Duration),
 		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { return vinfo },
 		HID: ctrl, USBState: usbState, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
 	})
 	defer srv.Close()
+	srvRef.Store(srv)
 	srv.SetupCode()
+	if scr != nil {
+		scr.Poke()
+	}
 
 	hs := newHTTPServer(c.Server.Listen, srv, cert, logger)
 	var rs *http.Server

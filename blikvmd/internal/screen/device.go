@@ -148,8 +148,9 @@ func FindButton() (string, error) {
 	return "", errors.New("no input device with KEY_DISPLAYTOGGLE")
 }
 
-// WatchButton calls fn on each press of code on the event device until ctx ends.
-func WatchButton(ctx context.Context, path string, code int, fn func()) error {
+// WatchButtons calls fn for each press (down) and release of a key on the
+// event device until ctx ends. Auto-repeat events are skipped.
+func WatchButtons(ctx context.Context, path string, fn func(code int, down bool)) error {
 	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return err
@@ -171,8 +172,8 @@ func WatchButton(ctx context.Context, path string, code int, fn func()) error {
 			typ := binary.LittleEndian.Uint16(buf[o+16:])
 			c := binary.LittleEndian.Uint16(buf[o+18:])
 			val := int32(binary.LittleEndian.Uint32(buf[o+20:]))
-			if typ == 1 && int(c) == code && val == 1 {
-				fn()
+			if typ == 1 && (val == 0 || val == 1) {
+				fn(int(c), val == 1)
 			}
 		}
 	}

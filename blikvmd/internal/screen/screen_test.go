@@ -129,22 +129,153 @@ func (f *fakePanel) SetBacklight(on bool) error {
 	return nil
 }
 
+func newTestScreen(p *fakePanel, st *Status, setup *SetupView, mode string, reboot func() error) *Screen {
+	src := Source{
+		Status:  func() Status { return *st },
+		Address: func() (string, string) { return "192.0.2.7", "https://192.0.2.7/" },
+		Setup: func() (SetupView, bool) {
+			if setup == nil || setup.Code == "" {
+				return SetupView{}, false
+			}
+			return *setup, true
+		},
+	}
+	return New(p, src, Options{Rotation: 270, Interval: 3 * time.Second, RebootMode: mode, Reboot: reboot},
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
 func TestScreenSkipsUnchanged(t *testing.T) {
 	p := &fakePanel{}
 	st := sample()
-	s := New(p, func() Status { return st }, 270, 1e9, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := newTestScreen(p, &st, nil, "", nil)
+	now := time.Unix(1000, 0)
 	for i := 0; i < 3; i++ {
-		if err := s.Draw(); err != nil {
-			t.Fatal(err)
+		if d := s.Update(now); d != 3*time.Second {
+			t.Fatalf("status page interval %v", d)
 		}
 	}
 	if len(p.frames) != 1 || len(p.frames[0]) != 240*480 {
 		t.Fatalf("%d frames written", len(p.frames))
 	}
 	st.Viewers = 3
-	s.Draw()
+	s.Update(now)
 	if len(p.frames) != 2 {
 		t.Fatal("change not written")
+	}
+}
+
+func lastFrameIs(t *testing.T, p *fakePanel, img *image.RGBA) {
+	t.Helper()
+	if len(p.frames) == 0 || string(p.frames[len(p.frames)-1]) != string(ToRGB565(img, 270, 480)) {
+		t.Fatal("unexpected view on the panel")
+	}
+}
+
+func TestScreenSetupView(t *testing.T) {
+	p := &fakePanel{}
+	st := sample()
+	setup := &SetupView{URL: "https://192.0.2.7/", Code: "K7RWD", Left: time.Minute, Life: 3 * time.Minute}
+	s := newTestScreen(p, &st, setup, "", nil)
+	now := time.Unix(1000, 0)
+	if d := s.Update(now); d != time.Second {
+		t.Fatalf("setup view interval %v", d)
+	}
+	lastFrameIs(t, p, RenderSetup(*setup, 240, 240))
+
+	s.Event(KeyDisplayToggle, true, now)
+	s.Update(now)
+	if p.bl[len(p.bl)-1] {
+		t.Fatal("toggle did not turn the screen off")
+	}
+	now = now.Add(29 * time.Second)
+	s.Update(now)
+	if p.bl[len(p.bl)-1] {
+		t.Fatal("setup view came back early")
+	}
+	now = now.Add(time.Second)
+	s.Update(now)
+	if !p.bl[len(p.bl)-1] {
+		t.Fatal("setup view did not come back after 30 s")
+	}
+
+	s.Event(KeyDisplayToggle, true, now)
+	s.Update(now)
+	setup.Code = "WXYZ3"
+	s.Update(now.Add(time.Second))
+	if !p.bl[len(p.bl)-1] {
+		t.Fatal("new code did not turn the screen on")
+	}
+	lastFrameIs(t, p, RenderSetup(*setup, 240, 240))
+
+	setup.Code = ""
+	s.Update(now.Add(2 * time.Second))
+	lastFrameIs(t, p, Render(st, 240, 240))
+}
+
+func TestScreenInfoLightsBacklight(t *testing.T) {
+	p := &fakePanel{}
+	st := sample()
+	s := newTestScreen(p, &st, nil, RebootDryRun, nil)
+	now := time.Unix(1000, 0)
+	s.Update(now)
+	s.Event(KeyDisplayToggle, true, now)
+	s.Update(now)
+	s.Event(KeyInfo, true, now)
+	s.Event(KeyInfo, false, now.Add(100*time.Millisecond))
+	s.Update(now.Add(200 * time.Millisecond))
+	if !p.bl[len(p.bl)-1] {
+		t.Fatal("info view did not turn the backlight on")
+	}
+	lastFrameIs(t, p, RenderInfo("192.0.2.7", "https://192.0.2.7/", 240, 240))
+	s.Update(now.Add(11 * time.Second))
+	if p.bl[len(p.bl)-1] {
+		t.Fatal("screen not back off after the info view")
+	}
+}
+
+func TestScreenRebootModes(t *testing.T) {
+	for _, mode := range []string{RebootEnabled, RebootDryRun, RebootDisabled} {
+		p := &fakePanel{}
+		st := sample()
+		calls := make(chan struct{}, 2)
+		s := newTestScreen(p, &st, nil, mode, func() error { calls <- struct{}{}; return nil })
+		now := time.Unix(1000, 0)
+		s.Update(now)
+		s.Event(KeyInfo, true, now)
+		now = now.Add(2500 * time.Millisecond)
+		s.Update(now)
+		if mode == RebootDisabled {
+			if s.buttons.Phase() != Idle {
+				t.Fatal("disabled mode started the hold")
+			}
+			continue
+		}
+		lastFrameIs(t, p, RenderHold(0.4, 240, 240))
+		now = now.Add(3 * time.Second)
+		s.Update(now)
+		s.Event(KeyInfo, false, now)
+		now = now.Add(2 * time.Second)
+		if d := s.Update(now); d != 100*time.Millisecond {
+			t.Fatalf("countdown interval %v", d)
+		}
+		lastFrameIs(t, p, RenderCountdown(3, 240, 240))
+		now = now.Add(3 * time.Second)
+		s.Update(now)
+		lastFrameIs(t, p, RenderRebooting(mode != RebootEnabled, 240, 240))
+		select {
+		case <-calls:
+			if mode != RebootEnabled {
+				t.Fatalf("%s: reboot called", mode)
+			}
+		case <-time.After(200 * time.Millisecond):
+			if mode == RebootEnabled {
+				t.Fatal("reboot not called")
+			}
+		}
+		if mode == RebootDryRun {
+			s.Update(now.Add(4 * time.Second))
+			lastFrameIs(t, p, Render(st, 240, 240))
+		}
 	}
 }
 
