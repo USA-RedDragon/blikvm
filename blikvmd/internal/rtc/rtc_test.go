@@ -67,6 +67,9 @@ func newClient(t *testing.T, profile string) *client {
 	if err := webrtc.ConfigureTWCCSender(me, reg); err != nil {
 		t.Fatal(err)
 	}
+	if err := webrtc.ConfigureRTCPReports(reg); err != nil {
+		t.Fatal(err)
+	}
 	se := webrtc.SettingEngine{}
 	se.SetIncludeLoopbackCandidate(true)
 	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
@@ -80,7 +83,8 @@ func newClient(t *testing.T, profile string) *client {
 	if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
 		t.Fatal(err)
 	}
-	pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+	pc.OnTrack(func(tr *webrtc.TrackRemote, rcv *webrtc.RTPReceiver) {
+		go drainRTCP(rcv)
 		c.mu.Lock()
 		c.ssrc = tr.SSRC()
 		c.mu.Unlock()
@@ -274,5 +278,16 @@ func TestOffersProfile(t *testing.T) {
 	}
 	if offersProfile("a=fmtp:1 packetization-mode=1;profile-level-id=42e01f0", "42e01f") {
 		t.Fatal("bad profile-level-id length accepted")
+	}
+}
+
+// drainRTCP reads the receiver's RTCP, as a browser does; pion runs the
+// receive-side report interceptor (which answers sender reports) only
+// for RTCP that is read.
+func drainRTCP(r *webrtc.RTPReceiver) {
+	for {
+		if _, _, err := r.ReadRTCP(); err != nil {
+			return
+		}
 	}
 }

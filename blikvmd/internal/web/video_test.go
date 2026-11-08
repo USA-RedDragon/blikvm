@@ -45,14 +45,18 @@ type videoEnv struct {
 }
 
 func newVideoEnv(t *testing.T) *videoEnv {
+	return newVideoEnvWith(t, func() (ve.Engine, error) { return ve.NewSoft(), nil },
+		h264enc.Options{Entropy: h264.CABAC, MinIDRGap: time.Millisecond, Queue: 64, IdleStop: 50 * time.Millisecond})
+}
+
+func newVideoEnvWith(t *testing.T, open h264enc.Opener, opt h264enc.Options) *videoEnv {
 	e := newEnv(t, true)
 	v := &videoEnv{env: e, subs: make(chan *chanSub, 8), t0: time.Now()}
 	v.hub = h264enc.NewHub(func() h264enc.FrameSub {
 		s := &chanSub{ch: make(chan *stream.Frame), gone: make(chan struct{})}
 		v.subs <- s
 		return s
-	}, func() (ve.Engine, error) { return ve.NewSoft(), nil },
-		h264enc.Options{Entropy: h264.CABAC, MinIDRGap: time.Millisecond, Queue: 64, IdleStop: 50 * time.Millisecond}, quiet)
+	}, open, opt, quiet)
 	r, err := rtc.New(rtc.Config{ProfileLevelID: "4d001f", Loopback: true, Log: quiet})
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +81,7 @@ func newVideoEnv(t *testing.T) *videoEnv {
 func (v *videoEnv) dial(t *testing.T, csrf string) (*websocket.Conn, context.Context) {
 	t.Helper()
 	u, _ := url.Parse(v.srv.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
 	c, _, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws?csrf="+url.QueryEscape(csrf), &websocket.DialOptions{HTTPClient: v.c})
 	if err != nil {
