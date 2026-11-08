@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 16:50:01 -0600
+Subject: [PATCH] misc: sun50i-ve: give the encoder its row buffer at 0xb9c
+
+On the board the engine read the address in 0xb9c on every frame (the enc_probe fault came at the address given to 0xb9c, in both probe modes). The vendor library gives that register a buffer of 12 bytes per macroblock row and 500 more for its rate control; the engine reads it at a fixed QP too. Give it a buffer of that size, keep the other unused registers on a smaller scratch buffer, and drop the enc_probe parameter.
+---
+ drivers/misc/sun50i-ve/sun50i_ve_h264.c | 46 ++++++++-----------------
+ 1 file changed, 15 insertions(+), 31 deletions(-)
+
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve_h264.c b/drivers/misc/sun50i-ve/sun50i_ve_h264.c
+index 9f7a03677..3b50d0e8c 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve_h264.c
++++ b/drivers/misc/sun50i-ve/sun50i_ve_h264.c
+@@ -13,7 +13,6 @@
+ 
+ #include <linux/dma-mapping.h>
+ #include <linux/iopoll.h>
+-#include <linux/moduleparam.h>
+ #include <linux/reset.h>
+ #include <linux/sizes.h>
+ #include <linux/slab.h>
+@@ -28,9 +27,10 @@
+ /*
+  * Address registers that the plan leaves at zero or does not write. Behind
+  * the IOMMU a read of address 0 faults, so they point at a scratch buffer
+- * of the session instead. With the enc_probe parameter set, each gets an
+- * address of its own that is never mapped (1 MiB apart from 1 MiB), so
+- * the IOMMU fault says which one the engine uses.
++ * of the session instead. The board showed that the engine reads 0xb9c,
++ * the buffer that the vendor library gives its rate control, 12 bytes for
++ * every row of macroblocks and 500 more, also at a fixed QP; it gets a
++ * buffer of that size.
+  */
+ static const struct {
+ 	u16 reg;
+@@ -39,18 +39,14 @@ static const struct {
+ 	{ 0xb60, true },	/* motion vectors */
+ 	{ 0xbc4, true },	/* deblocking */
+ 	{ 0xbc8, true },	/* temporal filter */
+-	{ 0xb9c, true },	/* rate control */
+ 	{ 0xba8, true },	/* second reference, luma */
+ 	{ 0xbac, true },	/* second reference, chroma */
+ 	{ 0xa70, false },	/* input stage output, luma */
+ 	{ 0xa74, false },	/* input stage output, chroma */
+ };
+ 
+-#define VE_H264_SCRATCH_BYTES	SZ_2M
+-
+-static unsigned int enc_probe;
+-module_param(enc_probe, uint, 0644);
+-MODULE_PARM_DESC(enc_probe, "debug: unmapped addresses in unused encoder registers (1: known, 2: also unknown)");
++#define VE_AVC_ROW_BUF		0xb9c
++#define VE_H264_SCRATCH_BYTES	SZ_64K
+ 
+ struct ve_h264 {
+ 	struct ve_enc_geometry geometry;
+@@ -60,6 +56,7 @@ struct ve_h264 {
+ 	struct ve_buf subpixel[VE_ENC_SETS];
+ 	struct ve_buf mb_info;
+ 	struct ve_buf scratch;
++	struct ve_buf rows;
+ 	struct ve_enc_sets sets;
+ 	/* The pass numbers of the sets' reference, last and earlier pass. */
+ 	u32 reference_id;
+@@ -110,6 +107,7 @@ void ve_h264_free(struct ve_session *s)
+ 	}
+ 	ve_buf_free(s->ve, &h->mb_info);
+ 	ve_buf_free(s->ve, &h->scratch);
++	ve_buf_free(s->ve, &h->rows);
+ 	kfree(h);
+ 	s->h264 = NULL;
+ }
+@@ -146,6 +144,9 @@ int ve_h264_alloc(struct ve_session *s)
+ 	if (!ret)
+ 		ret = ve_h264_buf(s, &h->scratch, VE_BUF_COHERENT,
+ 				  VE_H264_SCRATCH_BYTES);
++	if (!ret)
++		ret = ve_h264_buf(s, &h->rows, VE_BUF_COHERENT,
++				  12 * h->geometry.rows + 500 + VE_ENC_PAGE);
+ 	if (ret)
+ 		goto err;
+ 
+@@ -205,30 +206,13 @@ static int ve_h264_run_plan(struct ve_dev *ve, const struct ve_enc_op *ops,
+ 
+ static void ve_h264_write_spare(struct ve_dev *ve, struct ve_h264 *h)
+ {
++	u32 scratch = lower_32_bits(h->scratch.dma);
+ 	unsigned int i;
+ 
+-	for (i = 0; i < ARRAY_SIZE(ve_h264_spare); i++) {
+-		u32 addr = enc_probe ? (i + 1) * SZ_1M :
+-				       lower_32_bits(h->scratch.dma);
+-
++	for (i = 0; i < ARRAY_SIZE(ve_h264_spare); i++)
+ 		ve_write(ve, ve_h264_spare[i].reg,
+-			 ve_h264_spare[i].block ? addr >> 8 : addr);
+-	}
+-
+-	/*
+-	 * enc_probe 2 also marks the encoder registers no map names, at
+-	 * 16 MiB and up, 1 MiB apart in register order.
+-	 */
+-	if (enc_probe == 2) {
+-		static const u16 unknown[] = {
+-			0xb64, 0xb68, 0xb6c, 0xb70, 0xb74, 0xb78, 0xb7c,
+-			0xb94, 0xb98, 0xbe0, 0xbe4, 0xbe8, 0xbec, 0xbf0,
+-			0xbf4, 0xbf8, 0xbfc,
+-		};
+-
+-		for (i = 0; i < ARRAY_SIZE(unknown); i++)
+-			ve_write(ve, unknown[i], (SZ_16M + i * SZ_1M) >> 8);
+-	}
++			 ve_h264_spare[i].block ? scratch >> 8 : scratch);
++	ve_write(ve, VE_AVC_ROW_BUF, lower_32_bits(h->rows.dma) >> 8);
+ }
+ 
+ static bool ve_h264_nal_ok(u8 header, bool last, bool key)
+-- 
+2.56.0
+
