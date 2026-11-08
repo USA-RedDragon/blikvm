@@ -23,25 +23,18 @@ grow_part() {
 		partx -u -n 4 "/dev/$disk"
 }
 
-start() {
-	. /usr/libexec/blikvm/common.sh
-	local disk part dev opts="noatime,nosuid,nodev,noexec" rc
+format_data() {
+	ebegin "First boot: growing $dev to the end of /dev/$disk"
+	grow_part "$disk" "$part"
+	eend $? "Could not grow $dev, keeping its size"
+	ebegin "First boot: creating the data filesystem on $dev"
+	mke2fs -q -F -t ext4 -L blikvm-data -m 0 "$dev"
+	eend $?
+}
 
-	disk=$(blikvm_disk) && part=$(blikvm_part "$disk" 4) || {
-		eerror "Cannot find partition 4 on the boot disk"
-		return 1
-	}
-	dev="/dev/$part"
-
-	if data_unformatted "$dev"; then
-		ebegin "First boot: growing $dev to the end of /dev/$disk"
-		grow_part "$disk" "$part"
-		eend $? "Could not grow $dev, keeping its size"
-		ebegin "First boot: creating the data filesystem on $dev"
-		mke2fs -q -F -t ext4 -L blikvm-data -m 0 "$dev"
-		eend $? || return 1
-	fi
-
+mount_data() {
+	local rc
+	opts="noatime,nosuid,nodev,noexec"
 	ebegin "Checking $dev"
 	e2fsck -p "$dev" >/dev/null 2>&1
 	rc=$?
@@ -54,11 +47,38 @@ start() {
 
 	ebegin "Mounting $dev on /data"
 	mount -t ext4 -o "$opts" "$dev" /data
-	eend $? || return 1
+	eend $?
+}
+
+start() {
+	. /usr/libexec/blikvm/common.sh
+	local disk part dev opts
+
+	disk=$(blikvm_disk) && part=$(blikvm_part "$disk" 4) || {
+		eerror "Cannot find partition 4 on the boot disk"
+		return 1
+	}
+	dev="/dev/$part"
+
+	if data_unformatted "$dev"; then
+		format_data || return 1
+	fi
+	mount_data || return 1
+
+	# A factory reset from the web UI leaves this marker. The marker is the
+	# point of no return: the magic is written only after /data is unmounted,
+	# and a power loss at any step formats the partition at the next boot.
+	if [ "${opts%%,*}" != ro ] && [ -e /data/.factory-reset ]; then
+		ewarn "Factory reset requested: erasing all settings and data on $dev"
+		umount /data || return 1
+		printf '%s\n' "$BLIKVM_DATA_MAGIC" | dd of="$dev" bs=512 count=1 conv=sync,fsync 2>/dev/null
+		format_data || return 1
+		mount_data || return 1
+	fi
 
 	if [ "${opts%%,*}" != ro ]; then
-		mkdir -p /data/blikvmd/images /data/ssh/hostkeys /data/ssh/authorized_keys /data/wifi /data/dhcp
-		chmod 0755 /data/ssh /data/ssh/authorized_keys
+		mkdir -p /data/blikvmd/images /data/ssh/hostkeys /data/ssh/authorized_keys /data/wifi /data/dhcp /data/system
+		chmod 0755 /data/ssh /data/ssh/authorized_keys /data/system
 		chmod 0700 /data/ssh/hostkeys /data/wifi
 	fi
 	blikvm_clock_floor /data/.clock
