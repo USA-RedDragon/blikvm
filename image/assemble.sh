@@ -62,9 +62,7 @@ SQFS_SIZE=$(stat -c %s "$OUT/update/root.sqfs")
 [ "$SQFS_SIZE" -le $((SLOT_MIB * 1024 * 1024)) ] || { echo "root.sqfs does not fit a ${SLOT_MIB} MiB slot" >&2; exit 1; }
 
 mkimage -C none -A arm64 -T script -d "$SRC/u-boot/boot.cmd" "$OUT/boot.scr" >/dev/null
-mkimage -C none -A arm64 -T script -d "$SRC/u-boot/boot.existing.cmd" "$OUT/boot.existing.scr" >/dev/null
 cp "$SRC/u-boot/boot.cmd" "$OUT/boot.cmd"
-cp "$SRC/u-boot/boot.existing.cmd" "$OUT/boot.existing.cmd"
 
 printf 'BOOT_A_LEFT=3\nBOOT_B_LEFT=3\nBOOT_ORDER=A B\n' >"$WORK/ab.env"
 BOOT_IMG="$WORK/boot.vfat"
@@ -108,8 +106,8 @@ printf '%s\n' "$DATA_MAGIC" | dd of="$IMG" bs=1M seek="$P4" conv=notrunc status=
 
 zstd -q -T"$JOBS" -10 "$IMG" -o "$IMG.zst"
 
-chown -R "$HOST_UID:$HOST_GID" "$OUT/update" "$OUT/boot.scr" "$OUT/boot.existing.scr" \
-	"$OUT/boot.cmd" "$OUT/boot.existing.cmd" "$IMG" "$IMG.zst"
+chown -R "$HOST_UID:$HOST_GID" "$OUT/update" "$OUT/boot.scr" \
+	"$OUT/boot.cmd" "$IMG" "$IMG.zst"
 rm -rf "$WORK"
 
 echo "disk id:   0x$DISK_ID"

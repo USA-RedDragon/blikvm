@@ -54,7 +54,7 @@ The tools container fixes what `docker export` leaves wrong, then builds the ima
 - checks that `/etc/inittab` is ours;
 - adds the kernel's `out/modules/lib/modules` tree and writes `/etc/blikvm-release` (build ID and date);
 - builds `out/update/root.sqfs` with mksquashfs (zstd level 19, 256 KiB blocks, timestamps clamped to `SOURCE_DATE_EPOCH`);
-- builds the FAT boot partition with mtools, compiles `boot.scr` and `boot.existing.scr` with mkimage, partitions the card image with sfdisk and writes all parts with dd.
+- builds the FAT boot partition with mtools, compiles `boot.scr` with mkimage, partitions the card image with sfdisk and writes all parts with dd.
 
 Arm64 emulation: `rootfs/Dockerfile` has `RUN` steps for linux/arm64. With a `docker-container` buildx builder this works without host configuration, because BuildKit uses its bundled QEMU. With the default `docker` driver the host needs binfmt_misc registered with the F (fix binary) flag.
 
@@ -67,7 +67,6 @@ Outputs in `out/`:
 | `update/root.sqfs`, `update/Image`, `update/board.dtb`, `update/SHA256SUMS` | update bundle for `blikvm-slot install` |
 | `rootfs.tar` | the `docker export` output |
 | `boot.scr`, `boot.cmd` | A/B boot script |
-| `boot.existing.scr`, `boot.existing.cmd` | boot script for the old Armbian card path in `build.sh` |
 
 Set `DISK_ID` (8 hex digits) to fix the MBR disk ID. Otherwise each build gets a random one. The kernel finds the root slot by `PARTUUID=<disk id>-02` or `-03`, so two cards with the same disk ID in one machine would be ambiguous.
 
