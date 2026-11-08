@@ -23,6 +23,18 @@ WORKDIR /usr/src
 
 RUN git clone --branch ${LINUX_FIRMWARE_VERSION} --depth 1 --single-branch git://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
 
+FROM alpine AS wireless-regdb-src
+
+# renovate: datasource=git-tags depName=https://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git
+ARG WIRELESS_REGDB_VERSION=master-2026-09-03
+
+RUN apk add --no-cache \
+    git
+
+WORKDIR /usr/src
+
+RUN git clone --branch ${WIRELESS_REGDB_VERSION} --depth 1 --single-branch git://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git
+
 FROM alpine AS build
 
 RUN apk add --no-cache \
@@ -66,6 +78,7 @@ ENV KBUILD_BUILD_HOST=linux
 
 COPY --from=linux-firmware-src /usr/src/linux-firmware/rtw88/rtw8723d_fw.bin extra-firmware/rtw88/rtw8723d_fw.bin
 COPY firmware/rtl_bt extra-firmware/rtl_bt
+COPY --from=wireless-regdb-src /usr/src/wireless-regdb/regulatory.db /usr/src/wireless-regdb/regulatory.db.p7s extra-firmware/
 COPY kernel.config .config
 RUN make olddefconfig
 
