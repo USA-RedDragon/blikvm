@@ -1,1 +1,6 @@
-@ADMIN_USER@ ALL=(ALL:ALL) NOPASSWD: ALL
+# The lecture state would go to the read-only root, so it would show every time.
+Defaults lecture=never
+@ADMIN_USER@ ALL=(ALL:ALL) ALL
+# While the admin password is locked (before setup), blikvm-system allows sudo
+# without a password here. The rule is removed when the password is set.
+@includedir /run/blikvm/sudoers.d

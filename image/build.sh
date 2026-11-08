@@ -3,14 +3,12 @@ set -euo pipefail
 
 OUT="$(realpath "${1:?usage: image/build.sh OUTDIR}")"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-: "${AUTHORIZED_KEYS:=$HOME/.ssh/id_ed25519.pub $HOME/.ssh/id_blikvm.pub}"
 : "${BUILD_ID:=$(git -C "$REPO" describe --always --dirty 2>/dev/null || echo unknown)}"
 : "${SOURCE_DATE_EPOCH:=$(git -C "$REPO" log -1 --format=%ct 2>/dev/null || date +%s)}"
 export BUILD_ID SOURCE_DATE_EPOCH
 
 rm -rf "$OUT/keys" "$OUT/blikvmd-root" "$OUT/blikvmd-build"
-mkdir -p "$OUT/keys" "$OUT/blikvmd-root"
-cat $AUTHORIZED_KEYS >"$OUT/keys/authorized_keys"
+mkdir -p "$OUT/blikvmd-root"
 
 if [ -f "$REPO/blikvmd/Dockerfile" ]; then
     docker buildx build --platform linux/arm64 --target rootfs --build-arg VERSION="$BUILD_ID" --output "type=local,dest=$OUT/blikvmd-build" "$REPO/blikvmd"
@@ -23,7 +21,6 @@ if [ -f "$REPO/blikvmd/Dockerfile" ]; then
 fi
 
 docker buildx build --platform linux/arm64 --load -t blikvm-rootfs \
-    --build-context keys="$OUT/keys" \
     --build-context blikvmd="$OUT/blikvmd-root" \
     "$REPO/rootfs"
 CID="$(docker create --platform linux/arm64 blikvm-rootfs)"

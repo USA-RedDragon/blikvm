@@ -9,11 +9,14 @@ PubkeyAuthentication yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitEmptyPasswords no
-AuthorizedKeysFile /etc/ssh/authorized_keys/%u /data/ssh/authorized_keys/%u
+AuthorizedKeysFile /data/ssh/authorized_keys/%u
 StrictModes yes
 MaxAuthTries 3
 MaxSessions 4
 LoginGraceTime 30
+MaxStartups 10:30:60
+PerSourceMaxStartups 4
+PerSourcePenalties authfail:15s noauth:2s grace-exceeded:15s max:10m
 ClientAliveInterval 60
 ClientAliveCountMax 3
 UseDNS no

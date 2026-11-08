@@ -14,4 +14,4 @@ done
 if [ -z "$tty" ] || [ ! -c "/dev/$tty" ]; then
 	exec sleep 2147483647
 fi
-exec /sbin/getty -n -l /usr/libexec/blikvm/serial-login "${baud:-115200}" "$tty" vt100
+exec /sbin/getty "${baud:-115200}" "$tty" vt100

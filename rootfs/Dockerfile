@@ -14,6 +14,8 @@ RUN apk add --no-cache \
     sfdisk \
     partx \
     wpa_supplicant \
+    iw \
+    linux-pam \
     && apk del --no-cache apk-tools \
     && rm -rf /var/cache/apk /etc/apk/cache
 
@@ -24,7 +26,8 @@ RUN adduser -S -D -H -h /dev/null -s /sbin/nologin klogd \
     && adduser -S -D -H -h /dev/null -s /sbin/nologin -G blikvmd blikvmd \
     && adduser -D -u 1000 -h /home/${ADMIN_USER} -s /bin/sh -G wheel ${ADMIN_USER} \
     && sed -i -e "s/^${ADMIN_USER}:[^:]*:/${ADMIN_USER}:*:/" -e 's/^root:[^:]*:/root:!:/' /etc/shadow \
-    && sed -i "s/@ADMIN_USER@/${ADMIN_USER}/g" /etc/ssh/sshd_config /etc/sudoers.d/admin /usr/libexec/blikvm/serial-login \
+    && sed -i "s/@ADMIN_USER@/${ADMIN_USER}/g" /etc/ssh/sshd_config /etc/sudoers.d/admin \
+    && echo "${ADMIN_USER}" > /etc/blikvm/admin-user \
     && chmod 0440 /etc/sudoers.d/admin \
     && visudo -c -q \
     && rm -f /etc/init.d/acpid /etc/init.d/hwdrivers /etc/init.d/machine-id /etc/init.d/watchdog /etc/conf.d/acpid /etc/conf.d/watchdog \
@@ -35,14 +38,16 @@ RUN adduser -S -D -H -h /dev/null -s /sbin/nologin klogd \
        done \
     && rm -f /etc/network/if-up.d/dad \
     && rm -rf /etc/ssh/sshd_config.d /etc/motd.d /etc/periodic /etc/crontabs /var/spool/cron \
-    && mkdir -p /data /var/lib/misc /etc/ssh/authorized_keys \
+    && mkdir -p /data /var/lib/misc \
     && ln -s /data/blikvmd /var/lib/blikvmd \
     && for c in reboot poweroff halt; do ln -sf /usr/libexec/blikvm/shutdown-request /sbin/$c; done \
     && rm -rf /var/tmp && ln -s /tmp /var/tmp \
     && for s in sysfs devfs dmesg; do rc-update add $s sysinit; done \
-    && for s in blikvm-clock hostname sysctl localmount syslog klogd networking blikvm-data blikvm-hostkeys; do rc-update add $s boot; done \
-    && for s in sshd ntpd blikvm-reboot blikvmd-prepare blikvmd blikvm-wifi blikvm-boot-ok; do rc-update add $s default; done \
-    && for s in killprocs mount-ro; do rc-update add $s shutdown; done
-
-COPY --from=keys --chmod=0644 authorized_keys /etc/ssh/authorized_keys/${ADMIN_USER}
+    && for s in blikvm-clock hostname sysctl localmount syslog klogd networking blikvm-data blikvm-system blikvm-hostkeys; do rc-update add $s boot; done \
+    && for s in sshd ntpd blikvm-reboot blikvm-helper blikvmd-prepare blikvmd blikvm-wifi blikvm-boot-ok; do rc-update add $s default; done \
+    && for s in killprocs mount-ro; do rc-update add $s shutdown; done \
+    && test -x /usr/sbin/unix_chkpwd && test -x /usr/sbin/iw && test -x /usr/sbin/chpasswd \
+    && mv /etc/shadow /etc/shadow.image \
+    && rm -f /etc/shadow- \
+    && ln -s /data/system/shadow /etc/shadow
 COPY --from=blikvmd . /
