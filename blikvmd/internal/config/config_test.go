@@ -75,6 +75,15 @@ func TestParseErrors(t *testing.T) {
 		"no command":    "[screen]\nreboot_command = []\nreboot_request = \"\"",
 		"zero press":    "[atx]\nreset = \"0s\"",
 		"endless press": "[atx]\npower_long = \"1m\"",
+		"bad engine":    "[video.h264]\nengine = \"gpu\"",
+		"bad profile":   "[video.h264]\nprofile = \"high\"",
+		"no preset":     "[video.h264]\npreset = \"ultra\"",
+		"preset range":  "[video.h264.presets]\nhuge = 900000",
+		"preset name":   "[video.h264.presets]\n\"Bad Name\" = 1000",
+		"qp range":      "[video.h264]\nqp_min = 40\nqp_max = 30",
+		"short idr":     "[video.h264]\nidr_interval = \"100ms\"",
+		"tiny buffer":   "[video.h264]\nbuffer = \"1ms\"",
+		"bad udp port":  "[video.webrtc]\nudp_port = 70000",
 	}
 	for name, text := range cases {
 		c := Default()
@@ -97,5 +106,24 @@ func TestLoad(t *testing.T) {
 	os.WriteFile(p, []byte("[video]\nfps = -1\n"), 0o600)
 	if _, err := Load(p); err == nil || !strings.Contains(err.Error(), p) {
 		t.Fatal(err)
+	}
+}
+
+func TestH264Presets(t *testing.T) {
+	c := Default()
+	if err := Parse(&c, "[video.h264]\npreset = \"low\"\n[video.h264.presets]\nlow = 2000\nhigh = 15000"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"default": 8000, "high": 15000, "low": 2000}
+	if len(c.Video.H264.Presets) != 3 {
+		t.Fatalf("presets %v", c.Video.H264.Presets)
+	}
+	for k, v := range want {
+		if c.Video.H264.Presets[k] != v {
+			t.Fatalf("presets %v", c.Video.H264.Presets)
+		}
+	}
+	if d := Default(); d.Video.H264.Presets["high"] != 20000 {
+		t.Fatal("defaults share the presets map")
 	}
 }

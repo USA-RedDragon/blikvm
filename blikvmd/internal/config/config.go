@@ -82,6 +82,43 @@ type Video struct {
 	Buffers        int      `toml:"buffers"`
 	DropSameFrames int      `toml:"drop_same_frames"`
 	IdleStop       Duration `toml:"idle_stop"`
+	H264           H264     `toml:"h264"`
+	WebRTC         WebRTC   `toml:"webrtc"`
+}
+
+// H.264 engines.
+const (
+	EngineVE   = "ve"
+	EngineSoft = "soft"
+)
+
+// H.264 profiles.
+const (
+	ProfileMain     = "main"
+	ProfileBaseline = "baseline"
+)
+
+// H264 holds the H.264 encoder settings. Bit rates are in kbit/s.
+type H264 struct {
+	Enabled     bool           `toml:"enabled"`
+	Engine      string         `toml:"engine"`
+	Device      string         `toml:"device"`
+	Profile     string         `toml:"profile"`
+	Preset      string         `toml:"preset"`
+	Presets     map[string]int `toml:"presets"`
+	MinBitrate  int            `toml:"min_bitrate"`
+	MaxBitrate  int            `toml:"max_bitrate"`
+	Buffer      Duration       `toml:"buffer"`
+	QPMin       int            `toml:"qp_min"`
+	QPMax       int            `toml:"qp_max"`
+	IDRInterval Duration       `toml:"idr_interval"`
+	MaxViewers  int            `toml:"max_viewers"`
+}
+
+// WebRTC holds the WebRTC transport settings.
+type WebRTC struct {
+	Enabled bool `toml:"enabled"`
+	UDPPort int  `toml:"udp_port"`
 }
 
 // HID holds USB gadget settings.
@@ -162,6 +199,20 @@ func Default() Config {
 			Buffers:        4,
 			DropSameFrames: 30,
 			IdleStop:       Duration{3 * time.Second},
+			H264: H264{
+				Enabled:    true,
+				Engine:     EngineVE,
+				Profile:    ProfileMain,
+				Preset:     "default",
+				Presets:    map[string]int{"default": 8000, "high": 20000},
+				MinBitrate: 500,
+				MaxBitrate: 20000,
+				Buffer:     Duration{500 * time.Millisecond},
+				QPMin:      0,
+				QPMax:      51,
+				MaxViewers: 4,
+			},
+			WebRTC: WebRTC{Enabled: true},
 		},
 		HID: HID{
 			Enabled:      true,
@@ -261,6 +312,12 @@ func (c *Config) finish() error {
 	if c.Video.DropSameFrames < 0 {
 		return errors.New("video.drop_same_frames must not be negative")
 	}
+	if err := c.Video.H264.check(); err != nil {
+		return err
+	}
+	if c.Video.WebRTC.UDPPort < 0 || c.Video.WebRTC.UDPPort > 65535 {
+		return errors.New("video.webrtc.udp_port must be 0 to 65535")
+	}
 	if (c.TLS.Cert == "") != (c.TLS.Key == "") {
 		return errors.New("tls.cert and tls.key must be set together")
 	}
@@ -277,6 +334,61 @@ func (c *Config) finish() error {
 	}
 	if c.DataDir == "" {
 		return errors.New("data_dir must be set")
+	}
+	return nil
+}
+
+func validPreset(name string) bool {
+	if name == "" || len(name) > 32 {
+		return false
+	}
+	for _, r := range name {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *H264) check() error {
+	switch h.Engine {
+	case EngineVE, EngineSoft:
+	default:
+		return fmt.Errorf("video.h264.engine must be %q or %q", EngineVE, EngineSoft)
+	}
+	switch h.Profile {
+	case ProfileMain, ProfileBaseline:
+	default:
+		return fmt.Errorf("video.h264.profile must be %q or %q", ProfileMain, ProfileBaseline)
+	}
+	if h.MinBitrate < 100 || h.MaxBitrate > 100000 || h.MinBitrate > h.MaxBitrate {
+		return errors.New("video.h264 needs 100 <= min_bitrate <= max_bitrate <= 100000 (kbit/s)")
+	}
+	if len(h.Presets) == 0 {
+		return errors.New("video.h264.presets must not be empty")
+	}
+	for name, kbps := range h.Presets {
+		if !validPreset(name) {
+			return fmt.Errorf("video.h264.presets: bad name %q (use a-z, 0-9, - and _)", name)
+		}
+		if kbps < h.MinBitrate || kbps > h.MaxBitrate {
+			return fmt.Errorf("video.h264.presets.%s must be between min_bitrate and max_bitrate", name)
+		}
+	}
+	if _, ok := h.Presets[h.Preset]; !ok {
+		return fmt.Errorf("video.h264.preset %q is not in video.h264.presets", h.Preset)
+	}
+	if h.QPMin < 0 || h.QPMax > 51 || h.QPMin > h.QPMax {
+		return errors.New("video.h264 needs 0 <= qp_min <= qp_max <= 51")
+	}
+	if h.Buffer.Duration < 100*time.Millisecond || h.Buffer.Duration > 5*time.Second {
+		return errors.New("video.h264.buffer must be between 100ms and 5s")
+	}
+	if h.IDRInterval.Duration != 0 && h.IDRInterval.Duration < time.Second {
+		return errors.New("video.h264.idr_interval must be 0 or at least 1s")
+	}
+	if h.MaxViewers < 0 {
+		return errors.New("video.h264.max_viewers must not be negative")
 	}
 	return nil
 }
