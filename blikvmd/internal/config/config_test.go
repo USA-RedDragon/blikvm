@@ -83,6 +83,7 @@ func TestParseErrors(t *testing.T) {
 		"qp range":      "[video.h264]\nqp_min = 40\nqp_max = 30",
 		"short idr":     "[video.h264]\nidr_interval = \"100ms\"",
 		"tiny buffer":   "[video.h264]\nbuffer = \"1ms\"",
+		"zero qp_max":   "[video.h264]\nqp_max = 0",
 		"bad udp port":  "[video.webrtc]\nudp_port = 70000",
 	}
 	for name, text := range cases {

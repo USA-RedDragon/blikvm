@@ -378,8 +378,8 @@ func (h *H264) check() error {
 	if _, ok := h.Presets[h.Preset]; !ok {
 		return fmt.Errorf("video.h264.preset %q is not in video.h264.presets", h.Preset)
 	}
-	if h.QPMin < 0 || h.QPMax > 51 || h.QPMin > h.QPMax {
-		return errors.New("video.h264 needs 0 <= qp_min <= qp_max <= 51")
+	if h.QPMin < 0 || h.QPMax < 1 || h.QPMax > 51 || h.QPMin > h.QPMax {
+		return errors.New("video.h264 needs 0 <= qp_min <= qp_max <= 51 and qp_max >= 1")
 	}
 	if h.Buffer.Duration < 100*time.Millisecond || h.Buffer.Duration > 5*time.Second {
 		return errors.New("video.h264.buffer must be between 100ms and 5s")
