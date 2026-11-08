@@ -221,10 +221,10 @@ func (v *Viewer) Close() {
 }
 
 // RequestKeyframe asks for an IDR frame, for example after a decoder
-// error or a picture loss report.
+// error or a picture loss report. The viewer keeps getting the frames
+// before it; a decoder skips them until the IDR frame.
 func (v *Viewer) RequestKeyframe() {
 	v.h.mu.Lock()
-	v.waitKey = true
 	v.h.wantIDR = true
 	v.h.mu.Unlock()
 }
