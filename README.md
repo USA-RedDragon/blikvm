@@ -6,12 +6,10 @@ This project is an experiment to build the complete software stack from U-Boot t
 
 `blikvmd/` holds blikvmd, our own KVM-over-IP daemon that replaces the vendor application. See [blikvmd/README.md](blikvmd/README.md).
 
+`rootfs/` and `image/` build the read-only Alpine root filesystem and the A/B card image. See [rootfs/README.md](rootfs/README.md).
+
 ## TODOs
 
-- Ethernet: the internal 100M PHY (AC300) on emac1 is not initialized, so emac1 fails with "EMAC reset timeout"
-- Replace the Armbian rootfs (pack KVMD into initramfs and boot using an overlayfs rootfs)
-- Test GPIOs
-  - fan (`GPIOI13(269)`)
-  - buzzer (`GPIOI15(271)`)
-  - ATX control
+- H.264 video in the web UI (hardware encoder on the H616 video engine)
+- Raise the capture card's JPEG quality to what the link allows
 - Minify kernel
