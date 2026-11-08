@@ -1,0 +1,390 @@
+package helper
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// Handle runs one request. file is a descriptor passed with the request
+// (only OpUpdateInstall takes one); Handle owns it. after runs once the
+// response is sent, for actions that may end the caller, such as a restart.
+func (h *Helper) Handle(ctx context.Context, req Request, file *os.File) (resp Response, after func()) {
+	if file != nil && req.Op != OpUpdateInstall {
+		file.Close()
+		file = nil
+		return errResp(invalidf("this op takes no file")), nil
+	}
+	result, after, err := h.dispatch(ctx, req, file)
+	if err != nil {
+		return errResp(err), nil
+	}
+	resp.OK = true
+	if result != nil {
+		resp.Result, _ = json.Marshal(result)
+	}
+	return resp, after
+}
+
+func errResp(err error) Response {
+	r := Response{Error: err.Error(), Code: CodeInternal}
+	var oe opError
+	var le limitedError
+	switch {
+	case errors.As(err, &le):
+		r.Code, r.Retry = CodeLimited, int(le.wait.Seconds())+1
+	case errors.Is(err, errWrongPassword):
+		r.Code = CodeDenied
+	case errors.As(err, &oe):
+		r.Code = oe.code
+	}
+	return r
+}
+
+func (h *Helper) dispatch(ctx context.Context, req Request, file *os.File) (any, func(), error) {
+	switch req.Op {
+	case OpAuthState:
+		st, err := h.authState()
+		return st, nil, err
+	case OpVerify:
+		var a VerifyArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		if err := h.checkPassword(ctx, a.User, a.Password); err != nil {
+			return nil, nil, err
+		}
+		st, err := h.authState()
+		return st, nil, err
+	case OpUpdateStatus:
+		return h.updateStatus(), nil, nil
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch req.Op {
+	case OpGet:
+		r, err := h.get()
+		return r, nil, err
+	case OpSetInitial:
+		var a SetInitialArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		st, err := h.authState()
+		if err != nil {
+			return nil, nil, err
+		}
+		if st.HasPassword {
+			return nil, nil, opError{CodeDenied, errors.New("a password is already set")}
+		}
+		if err := h.setPassword(ctx, a.Password); err != nil {
+			return nil, nil, err
+		}
+		h.log.Warn("initial password set from the web UI setup", "user", st.User)
+		st, err = h.authState()
+		return st, nil, err
+	case OpChangePassword:
+		var a ChangePasswordArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		if err := CheckPasswordText(a.New); err != nil {
+			return nil, nil, invalid(err)
+		}
+		if err := h.requirePassword(ctx, a.Current); err != nil {
+			return nil, nil, err
+		}
+		if err := h.setPassword(ctx, a.New); err != nil {
+			return nil, nil, err
+		}
+		h.log.Warn("password changed from the web UI")
+		st, err := h.authState()
+		return st, nil, err
+	case OpSetWiFi:
+		var a SetWiFiArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		after, err := h.setWiFi(ctx, a)
+		return nil, after, err
+	case OpSetRegion:
+		var a SetRegionArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		after, err := h.setRegion(ctx, a)
+		return nil, after, err
+	case OpSetNetwork:
+		var a SetNetworkArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		p, err := h.setNetwork(ctx, a)
+		return p, nil, err
+	case OpConfirmNetwork:
+		if err := decodeArgs(req.Args, &struct{}{}); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, h.confirmNetwork()
+	case OpRevertNetwork:
+		if err := decodeArgs(req.Args, &struct{}{}); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, h.revertNetwork(ctx)
+	case OpSetSSH:
+		var a SetSSHArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		after, err := h.setSSH(ctx, a)
+		return nil, after, err
+	case OpAddKey:
+		var a AddKeyArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, h.addKey(ctx, a)
+	case OpRemoveKey:
+		var a RemoveKeyArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, h.removeKey(ctx, a)
+	case OpSetDevice:
+		var a SetDeviceArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		r, after, err := h.setDevice(a)
+		return r, after, err
+	case OpUpdateInstall:
+		var a Password
+		if err := decodeArgs(req.Args, &a); err != nil {
+			if file != nil {
+				file.Close()
+			}
+			return nil, nil, err
+		}
+		return nil, nil, h.startUpdate(ctx, a, file)
+	case OpReboot, OpPoweroff:
+		var a ConfirmArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		cmd := "/sbin/reboot"
+		if req.Op == OpPoweroff {
+			cmd = "/sbin/poweroff"
+		}
+		after, err := h.power(ctx, a, cmd)
+		return nil, after, err
+	case OpFactoryReset:
+		var a FactoryResetArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		after, err := h.factoryReset(ctx, a)
+		return nil, after, err
+	}
+	return nil, nil, invalidf("unknown op %q", req.Op)
+}
+
+// Server accepts connections on a Unix socket and serves one request per
+// connection, from the allowed user IDs only.
+type Server struct {
+	H *Helper
+	// AllowUID lists the peer user IDs that may connect, besides root.
+	AllowUID []int
+}
+
+// Listen creates the socket at path with owner root and group gid, mode 0660.
+func Listen(path string, gid int) (*net.UnixListener, error) {
+	if err := os.MkdirAll(dirOf(path), 0o755); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(path)
+	old := unix.Umask(0o177)
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	unix.Umask(old)
+	if err != nil {
+		return nil, err
+	}
+	ln.SetUnlinkOnClose(true)
+	if err := os.Chown(path, -1, gid); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o660); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+func dirOf(p string) string {
+	for i := len(p) - 1; i >= 0; i-- {
+		if p[i] == '/' {
+			return p[:i]
+		}
+	}
+	return "."
+}
+
+// Serve handles connections until ctx ends.
+func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
+	go func() {
+		<-ctx.Done()
+		ln.Close()
+	}()
+	for {
+		c, err := ln.AcceptUnix()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue
+			}
+			return err
+		}
+		go s.conn(ctx, c)
+	}
+}
+
+func (s *Server) allowed(uid int) bool {
+	if uid == 0 {
+		return true
+	}
+	for _, u := range s.AllowUID {
+		if u == uid {
+			return true
+		}
+	}
+	return false
+}
+
+func peerUID(c *net.UnixConn) (int, error) {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return -1, err
+	}
+	var cred *unix.Ucred
+	var cerr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, cerr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	}); err != nil {
+		return -1, err
+	}
+	if cerr != nil {
+		return -1, cerr
+	}
+	return int(cred.Uid), nil
+}
+
+func (s *Server) conn(ctx context.Context, c *net.UnixConn) {
+	defer c.Close()
+	uid, err := peerUID(c)
+	if err != nil || !s.allowed(uid) {
+		s.H.log.Warn("helper connection refused", "uid", uid, "err", err)
+		return
+	}
+	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	line, file, err := readRequest(c)
+	if err != nil {
+		if file != nil {
+			file.Close()
+		}
+		writeResponse(c, errResp(invalidf("bad request: %v", err)))
+		return
+	}
+	var req Request
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		if file != nil {
+			file.Close()
+		}
+		writeResponse(c, errResp(invalidf("bad request: %v", err)))
+		return
+	}
+	resp, after := s.H.Handle(ctx, req, file)
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	writeResponse(c, resp)
+	if after != nil {
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			after()
+		}()
+	}
+}
+
+// readRequest reads one newline-terminated request of at most MaxRequest
+// bytes and at most one passed file descriptor.
+func readRequest(c *net.UnixConn) ([]byte, *os.File, error) {
+	buf := make([]byte, MaxRequest+1)
+	oob := make([]byte, unix.CmsgSpace(4*4))
+	var file *os.File
+	n := 0
+	for {
+		m, oobn, _, _, err := c.ReadMsgUnix(buf[n:], oob)
+		if oobn > 0 {
+			f, ferr := parseRights(oob[:oobn])
+			if ferr != nil || file != nil {
+				if f != nil {
+					f.Close()
+				}
+				return nil, file, errors.New("unexpected file descriptors")
+			}
+			file = f
+		}
+		n += m
+		if i := bytes.IndexByte(buf[:n], '\n'); i >= 0 {
+			if i != n-1 {
+				return nil, file, errors.New("data after the request line")
+			}
+			return buf[:i], file, nil
+		}
+		if n > MaxRequest {
+			return nil, file, errors.New("request too long")
+		}
+		if err != nil || m == 0 {
+			return nil, file, fmt.Errorf("incomplete request: %v", err)
+		}
+	}
+}
+
+func parseRights(oob []byte) (*os.File, error) {
+	msgs, err := unix.ParseSocketControlMessage(oob)
+	if err != nil {
+		return nil, err
+	}
+	var fds []int
+	for _, m := range msgs {
+		r, err := unix.ParseUnixRights(&m)
+		if err != nil {
+			return nil, err
+		}
+		fds = append(fds, r...)
+	}
+	if len(fds) != 1 {
+		for _, fd := range fds {
+			unix.Close(fd)
+		}
+		return nil, errors.New("expected one file descriptor")
+	}
+	unix.CloseOnExec(fds[0])
+	return os.NewFile(uintptr(fds[0]), "passed"), nil
+}
+
+func writeResponse(c net.Conn, r Response) {
+	b, _ := json.Marshal(r)
+	_, _ = c.Write(append(b, '\n'))
+}
