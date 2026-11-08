@@ -166,19 +166,29 @@ func (b *Broker) setErr(err error) {
 	b.mu.Unlock()
 }
 
-func (b *Broker) idle() bool {
+// stopIfIdle marks the broker stopped if nobody has subscribed for at
+// least d since *since. The check and the state change happen under one
+// lock so a concurrent Subscribe either sees running == false and starts a
+// new capture, or is seen here and keeps this one alive.
+func (b *Broker) stopIfIdle(since *time.Time, d time.Duration) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.subs) == 0
+	if len(b.subs) > 0 {
+		*since = time.Time{}
+		return false
+	}
+	if since.IsZero() {
+		*since = time.Now()
+	}
+	if time.Since(*since) < d {
+		return false
+	}
+	b.running = false
+	b.latest = nil
+	return true
 }
 
 func (b *Broker) run() {
-	defer func() {
-		b.mu.Lock()
-		b.running = false
-		b.latest = nil
-		b.mu.Unlock()
-	}()
 	var idleSince time.Time
 	for {
 		dev, err := b.open()
@@ -186,7 +196,7 @@ func (b *Broker) run() {
 			b.log.Warn("video open failed", "err", err)
 			b.setErr(err)
 			for i := 0; i < 10; i++ {
-				if b.idle() {
+				if b.stopIfIdle(&idleSince, 0) {
 					return
 				}
 				time.Sleep(100 * time.Millisecond)
@@ -211,14 +221,8 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 	var seq uint64
 	timeouts := 0
 	for {
-		if b.idle() {
-			if idleSince.IsZero() {
-				*idleSince = time.Now()
-			} else if time.Since(*idleSince) >= b.idleStop {
-				return true
-			}
-		} else {
-			*idleSince = time.Time{}
+		if b.stopIfIdle(idleSince, b.idleStop) {
+			return true
 		}
 		data, err := dev.Read(nil, 500)
 		if errors.Is(err, ErrTimeout) {
