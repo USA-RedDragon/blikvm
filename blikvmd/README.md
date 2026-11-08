@@ -5,6 +5,7 @@ blikvmd is a KVM-over-IP daemon for the BliKVM v4 (MangoPi MCore, Allwinner H616
 ## What it does
 
 - Video: captures MJPEG from the HDMI capture chip (MacroSilicon MS2131, UVC) with native V4L2 mmap capture and sends the frames to browsers without re-encoding, as a multipart MJPEG stream and as single snapshots. The capture runs only while at least one viewer or snapshot request is active, and stops `video.idle_stop` after the last viewer leaves. Identical consecutive frames can be dropped to save bandwidth.
+- H.264 video: in addition to MJPEG (the "full quality" mode), blikvmd can encode the captured frames to H.264 with the H616 video engine and send them over a WebSocket for WebCodecs or over WebRTC. See [H.264 video](#h264-video).
 - Keyboard and mouse: creates a USB gadget through configfs with a boot keyboard, an absolute mouse, an optional relative mouse, and a mass storage function. The browser sends input over a WebSocket. Keys are mapped from `KeyboardEvent.code` to HID usages, so the result does not depend on the browser's keyboard layout. The host's Num, Caps and Scroll Lock LEDs are shown in the UI. Text can be typed into the host as keystrokes (ASCII, US layout).
 - Virtual media: stores images in a data directory. Upload, list, delete, and attach an image as a read-only CD-ROM or as a disk (read-only or read-write). Eject.
 - ATX: short press and long press of the power button, reset, and the power and disk LED state. The UI asks for confirmation before each press, and the API refuses requests without `"confirm": true`.
@@ -75,6 +76,16 @@ Important keys:
 | `video.capture_fps` | 0 | Rate asked of the device; 0 is the highest it offers at the size (50 at 1080p). A frame takes about one capture period to cross USB, so a faster capture means fresher frames |
 | `video.fps` | 30 | Most frames a second sent to a viewer; the newest frame is sent at each slot. 0 sends as many as the viewer's connection carries |
 | `video.drop_same_frames` | 30 | Drop up to N identical frames in a row; 0 sends all |
+| `video.h264.enabled` | true | Offer H.264 next to MJPEG |
+| `video.h264.engine` | `ve` | `ve` (H616 video engine) or `soft` (software stand-in for development) |
+| `video.h264.profile` | `main` | `main` (CABAC) or `baseline` (Constrained Baseline, CAVLC) |
+| `video.h264.preset` | `default` | Preset of a viewer that does not ask for one |
+| `video.h264.presets` | `default` 8000, `high` 20000 | Bit rate presets in kbit/s |
+| `video.h264.min_bitrate`, `max_bitrate` | 500, 20000 | Bit rate bounds in kbit/s |
+| `video.h264.buffer` | `500ms` | Burst allowance at the target rate |
+| `video.h264.idr_interval` | `0s` | Periodic IDR frames; 0 sends them only on join and loss |
+| `video.webrtc.enabled` | true | Offer WebRTC |
+| `video.webrtc.udp_port` | 0 | One UDP port for all WebRTC sessions; 0 uses random ports |
 | `hid.relative_mouse` | false | Add a relative mouse (uses the fourth IN endpoint) |
 | `hid.takeover` | true | Unbind another gadget from the UDC at start and rebind it at exit |
 | `atx.mode` | `enabled` | `enabled`, `dry-run` or `disabled` |
@@ -124,6 +135,7 @@ All endpoints are HTTPS. Everything under `/api/` except `/api/login` needs a se
 | `GET /api/stream.mjpeg` | `multipart/x-mixed-replace` MJPEG stream |
 | `GET /api/snapshot.jpg` | One JPEG frame |
 | `GET /api/ws?csrf=<token>` | WebSocket for keyboard and mouse input. Sends status every second and LED changes at once |
+| `GET /api/video/ws?csrf=<token>` | WebSocket for H.264 video (WebCodecs) and WebRTC signaling. See [H.264 video](#h264-video) |
 | `POST /api/hid/paste` | `{"text"}`. Types the text in the background |
 | `POST /api/hid/paste/cancel` | Stops a running paste |
 | `POST /api/hid/release` | Releases all keys and buttons |
@@ -135,6 +147,75 @@ All endpoints are HTTPS. Everything under `/api/` except `/api/login` needs a se
 | `POST /api/msd/eject` | Eject |
 
 WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, `c` = `KeyboardEvent.code`, `d` = down), `m` (absolute move, `x`, `y` in 0..32767), `b` (absolute buttons bitmask), `w` (wheel, `dy` positive is up, `dx`), `r` (relative move `dx`, `dy` with buttons `b`), `release`. When the WebSocket closes, all keys and buttons are released.
+
+## H.264 video
+
+The encoder subscribes to the capture only while at least one H.264 viewer is connected, and stops `video.idle_stop` after the last one leaves. MJPEG viewers are not affected, and both modes can run at the same time. All H.264 viewers share one encoder: the encoder uses the lowest bit rate that any viewer asks for or that the congestion control of any viewer allows, within `min_bitrate` and `max_bitrate`.
+
+### Encoder
+
+The H616 video engine (`/dev/sun50i-ve`, kernel ABI version 1) decodes each JPEG frame into an NV12 surface in the kernel and encodes the surface to H.264. The CPU does not touch the pixels. blikvmd writes all headers itself (SPS, PPS, slice headers, from ITU-T H.264) and does the rate control. Each frame is one slice, I or P, with no B frames, and pic_order_cnt_type 2, so decoders output each picture at once. The VUI states full-range BT.601 YCbCr (as in the JPEG source) of sRGB pictures, and `max_num_reorder_frames` 0.
+
+Rate control:
+
+- A leaky bucket of `buffer` at the target rate caps bursts. The budget of a P frame shrinks as the bucket fills.
+- The QP rises at once when a frame is larger than planned. If a frame is much too large, it is encoded again at a higher QP (the engine keeps the reference until a pass is sent).
+- While the picture rests, each frame refines the previous one: the QP falls by up to 3 per frame down to `qp_min`, so still text becomes sharp. The design target is about one second at 8 Mbit/s (met in the rate control tests with a synthetic frame size model; not yet measured on the hardware). When the QP cannot fall more, blikvmd sends frames in which every macroblock is skipped (under 50 bytes at 1080p). It writes these frames itself, without the engine.
+- An IDR frame is sent when a viewer joins, when a viewer asks for one (WebRTC PLI or FIR, or a `keyframe` message), and when a viewer's queue overflows. These requests are combined to at most one IDR frame per 500 ms. Periodic IDR frames are off unless `idr_interval` is set.
+
+A viewer that cannot keep up loses frames up to the next IDR frame; the capture and the other viewers do not wait for it.
+
+`engine = "soft"` is a software stand-in with the same interface. It codes every changed macroblock losslessly as I_PCM and every other one as P_Skip, so its bit rate is far above any preset. Use it only for development on small pictures.
+
+### WebSocket protocol
+
+Connect to `/api/video/ws?csrf=<token>` with the session cookie. The checks are the same as for `/api/ws`: a valid session, the CSRF token, and a same-origin request. The socket closes when the session ends. Text messages are JSON objects with a type `t`.
+
+From the browser:
+
+| Message | Meaning |
+| --- | --- |
+| `{"t":"webcodecs","preset":"high"}` | Start H.264 frames on this socket. `preset` is optional |
+| `{"t":"offer","sdp":"...","preset":"high"}` | Start WebRTC with this offer (receive-only video) |
+| `{"t":"candidate","candidate":{...}}` | A trickled ICE candidate (`RTCIceCandidateInit`) |
+| `{"t":"preset","preset":"default"}` | Change the bit rate preset |
+| `{"t":"keyframe"}` | Ask for an IDR frame, for example after a decoder error |
+| `{"t":"ping","id":N}` | Answered with `{"t":"pong","id":N,"server_us":...}` for clock offset |
+
+From the server:
+
+| Message | Meaning |
+| --- | --- |
+| `{"t":"hello","presets":{...},"preset":...,"profile":...,"webrtc":true,"header_len":24}` | First message. Presets are in bit/s |
+| `{"t":"started","transport":"webcodecs","preset":...}` | Frames follow |
+| `{"t":"config","format":"annexb","codec":"avc1.4D0029","width","height","coded_width","coded_height","avcc":"<base64>","id"}` | Before the first frame and when the stream changes |
+| binary | One frame, see below |
+| `{"t":"answer","sdp":"...","preset":...}` | The WebRTC answer, with all server candidates |
+| `{"t":"closed"}` | The WebRTC session ended |
+| `{"t":"stats","h264":{...}}` | Encoder statistics, every second |
+| `{"t":"error","error":"..."}` | A request failed |
+
+A binary message is a 24-byte header and then one access unit as an Annex B byte stream (an IDR frame starts with SPS and PPS). Use the `codec` string without a `description` in `VideoDecoder.configure()`, or convert to length-prefixed NAL units and use `avcc`. Header fields, big endian:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | Version, 1 |
+| 1 | 1 | Flags: bit 0 key frame (IDR), bit 1 skip frame (repeats the picture) |
+| 2 | 1 | QP |
+| 3 | 1 | Zero |
+| 4 | 4 | Sequence number |
+| 8 | 8 | Capture time, Unix microseconds, server clock (as `X-Capture-Time` of the MJPEG stream) |
+| 16 | 8 | Send time, Unix microseconds, server clock |
+
+WebCodecs needs a secure context, which the HTTPS origin gives. While a viewer's queue overflows, blikvmd caps its bit rate at 80% of what the socket delivered and raises the cap by 20% per second.
+
+### WebRTC
+
+The WebRTC session lives as long as the WebSocket that made it, so only a logged in user with the CSRF token can open one. blikvmd answers a receive-only video offer with one H.264 track (`profile-level-id` 4d001f for `main`, 42e01f for `baseline`, `packetization-mode=1`). Only host candidates are gathered (no STUN or TURN), mDNS is not used, and container and VPN interfaces are left out; a browser that hides its own address behind an mDNS name still connects, because blikvmd learns the peer address from the connectivity checks. Set `udp_port` to use one fixed UDP port for all sessions, for example for a firewall rule.
+
+PLI and FIR from the browser ask for an IDR frame. NACK retransmission is on. The send-side bandwidth estimate (GCC on transport-wide congestion control feedback) is used as a congestion signal: on overuse or more than 10% loss the bit rate is capped at the estimate, and the cap rises by 10% per 500 ms after that. The estimate is not used as a cap on its own, because GCC holds it near 1.5 times the received rate, which is a few kbit/s while the picture rests.
+
+Firefox's WebRTC decoder may not decode Main profile; use `profile = "baseline"` for it.
 
 ## Security model
 
@@ -149,10 +230,11 @@ WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, 
 - Image names are restricted to `[A-Za-z0-9][A-Za-z0-9._+-]*` (up to 200 characters), so uploads cannot leave the image directory. Uploads go to a temporary file and are renamed when complete.
 - Every logged in user has full control. There are no roles.
 - The daemon runs as root because of configfs, GPIO, the framebuffer and port 443.
+- WebRTC media goes only to the peer that signaled over an authenticated WebSocket; the media is encrypted with DTLS-SRTP.
 
 ## What v1 does not do
 
-- H.264 or WebRTC video. Video is MJPEG only, which needs more bandwidth.
+- A browser UI for H.264 video. The server side (WebCodecs frames and WebRTC) is in place; the UI still plays MJPEG only.
 - Audio (the MS2131 has a UAC audio interface; it is not used).
 - EDID control (UVC has none).
 - Keyboard layouts other than US for paste. Live typing does not depend on the layout.
