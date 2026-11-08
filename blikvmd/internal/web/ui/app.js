@@ -107,8 +107,10 @@ const mjpegSource = {
     const reader = r.body.getReader();
     let buf = new Uint8Array(1 << 20);
     let len = 0;
+    let headAt = null;
     for (;;) {
       const { value, done } = await reader.read();
+      const chunkAt = performance.now();
       if (done) throw new Error("stream ended");
       if (len + value.length > buf.length) {
         const n = new Uint8Array(Math.max(buf.length * 2, len + value.length));
@@ -121,18 +123,24 @@ const mjpegSource = {
       for (;;) {
         const h = indexOf(buf, len, CRLF2, off);
         if (h < 0) break;
+        if (headAt === null) headAt = chunkAt;
         const head = new TextDecoder().decode(buf.subarray(off, h));
         const m = /Content-Length:\s*(\d+)/i.exec(head);
         if (!m) throw new Error("bad part");
         const size = parseInt(m[1], 10);
         const start = h + 4;
         if (start + size > len) break;
-        const cap = /X-Capture-Time:\s*(\d+)/i.exec(head);
+        const us = (name) => {
+          const m = new RegExp(name + ":\\s*(\\d+)", "i").exec(head);
+          return m ? parseInt(m[1], 10) / 1000 : null;
+        };
         const data = buf.slice(start, start + size);
         onFrame({
           decode: () => createImageBitmap(new Blob([data], { type: "image/jpeg" })),
-          capMs: cap ? parseInt(cap[1], 10) / 1000 : null,
+          capMs: us("X-Capture-Time"),
+          t: { deq: us("X-Dequeue-Time"), send: us("X-Send-Time"), first: headAt, last: chunkAt, size },
         });
+        headAt = null;
         off = start + size;
       }
       if (off > 0) {
@@ -146,7 +154,9 @@ const mjpegSource = {
 const renderer = {
   pending: null,
   busy: false,
+  skipped: 0,
   push(frame) {
+    if (this.pending) this.skipped++;
     this.pending = frame;
     if (!this.busy) this.next();
   },
@@ -155,8 +165,10 @@ const renderer = {
     if (!f) return;
     this.pending = null;
     this.busy = true;
+    const decStart = performance.now();
     try {
       const img = await f.decode();
+      const decEnd = performance.now();
       const w = img.displayWidth || img.width;
       const h = img.displayHeight || img.height;
       if (video.width !== w || video.height !== h) {
@@ -165,11 +177,30 @@ const renderer = {
       }
       vctx.drawImage(img, 0, 0);
       img.close();
+      const drawn = performance.now();
       player.shown();
       if (f.capMs !== null) {
-        requestAnimationFrame((ts) => {
-          if (clock.offset === null) return;
-          latSamples.push({ at: performance.now(), ms: performance.timeOrigin + ts + clock.offset - f.capMs });
+        requestAnimationFrame(() => {
+          // The rAF callback runs just before the frame that shows the
+          // canvas update is composited; the next one is when it is shown.
+          requestAnimationFrame((ts) => {
+            if (clock.offset === null) return;
+            const b = (t) => performance.timeOrigin + t + clock.offset;
+            const t = f.t || {};
+            latSamples.push({
+              at: performance.now(),
+              ms: b(ts) - f.capMs,
+              device: t.deq !== null && t.deq !== undefined ? t.deq - f.capMs : null,
+              server: t.send && t.deq ? t.send - t.deq : null,
+              network: t.send && t.last !== undefined ? b(t.last) - t.send : null,
+              transfer: t.first !== undefined && t.last !== undefined ? t.last - t.first : null,
+              queue: t.last !== undefined ? decStart - t.last : null,
+              decode: decEnd - decStart,
+              draw: drawn - decEnd,
+              display: ts - drawn,
+              size: t.size,
+            });
+          });
         });
       }
     } catch (_) {
@@ -239,12 +270,39 @@ setInterval(() => player.watch(), 1000);
 function startVideo() { player.start(); }
 function stopVideo() { player.stop(); }
 
-function latencyMedian() {
+const STAGES = [
+  ["device", "capture to read on the board"],
+  ["server", "read to sent"],
+  ["network", "sent to last byte here"],
+  ["transfer", "first to last byte here"],
+  ["queue", "waiting for the decoder"],
+  ["decode", "JPEG decode"],
+  ["draw", "draw on the canvas"],
+  ["display", "draw to shown"],
+];
+
+function median(v) {
+  const s = v.filter((x) => x !== null && x !== undefined && isFinite(x)).sort((a, b) => a - b);
+  return s.length ? s[Math.floor(s.length / 2)] : null;
+}
+
+function latencyWindow() {
   const cut = performance.now() - 1000;
   while (latSamples.length && latSamples[0].at < cut) latSamples.shift();
-  if (!latSamples.length) return null;
-  const v = latSamples.map((s) => s.ms).sort((a, b) => a - b);
-  return v[Math.floor(v.length / 2)];
+  return latSamples;
+}
+
+function latencyMedian() {
+  const w = latencyWindow();
+  return w.length ? median(w.map((s) => s.ms)) : null;
+}
+
+function latencyBreakdown() {
+  const w = latencyWindow();
+  if (!w.length) return null;
+  const out = { total: median(w.map((s) => s.ms)), frames: w.length, kb: median(w.map((s) => s.size)) / 1024 };
+  for (const [k] of STAGES) out[k] = median(w.map((s) => s[k]));
+  return out;
 }
 
 function clockPing() {
@@ -271,16 +329,28 @@ function clockPong(m) {
 setInterval(clockPing, 2000);
 
 let lastLatency = null;
+const latDebug = new URLSearchParams(location.search).has("debug");
+
+function fmtMs(v) { return v === null || v === undefined ? "?" : `${v.toFixed(1)} ms`; }
 
 function showLatency() {
   const el = $("chip-latency");
-  const med = latencyMedian();
-  if (med !== null) lastLatency = med;
-  el.textContent = lastLatency === null ? "-- ms" : `${Math.max(0, Math.round(lastLatency))} ms`;
-  el.title = "Latency from the frame reaching the board to the browser showing it, median over 1 s" +
-    (med === null && lastLatency !== null ? " (no new frames; last value)" : "") +
-    (clock.rtt !== null ? `. Network round trip: ${Math.round(clock.rtt)} ms` : "") +
-    (clock.offset === null ? ". Waiting for clock sync" : "");
+  const br = latencyBreakdown();
+  if (br) lastLatency = br;
+  const l = lastLatency;
+  el.textContent = l === null || l.total === null ? "-- ms" : `${Math.max(0, Math.round(l.total))} ms`;
+  const lines = ["Capture to display, median over 1 s" + (!br && l ? " (no new frames; last value)" : "")];
+  if (l) {
+    for (const [k, label] of STAGES) lines.push(`${label}: ${fmtMs(l[k])}`);
+    lines.push(`frames in the last second: ${l.frames}, median size ${l.kb ? l.kb.toFixed(0) : "?"} KB, skipped by the renderer: ${renderer.skipped}`);
+  }
+  lines.push(clock.rtt !== null ? `network round trip: ${Math.round(clock.rtt)} ms` : "waiting for clock sync");
+  el.title = lines.join("\n");
+  if (latDebug) {
+    const box = $("lat-debug");
+    box.hidden = false;
+    box.textContent = lines.join("\n");
+  }
 }
 
 setInterval(showLatency, 500);

@@ -131,6 +131,18 @@ textarea { width: 100%; font-family: ui-monospace, monospace; resize: vertical; 
   color: var(--muted);
   pointer-events: none;
 }
+.lat-debug {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  margin: 0;
+  padding: 6px 8px;
+  background: rgba(0, 0, 0, 0.7);
+  color: #e6e9ef;
+  font: 12px/1.35 ui-monospace, monospace;
+  pointer-events: none;
+  z-index: 2;
+}
 .panel {
   width: 360px;
   max-width: 45vw;
