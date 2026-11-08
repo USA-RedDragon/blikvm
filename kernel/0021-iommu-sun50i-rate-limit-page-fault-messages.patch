@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 16:06:38 -0600
+Subject: [PATCH 21/22] iommu: sun50i: rate-limit page fault messages
+
+A device that faults in a loop, for example a video engine fed hostile data by user space, floods the kernel log with one message per fault.
+---
+ drivers/iommu/sun50i-iommu.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/iommu/sun50i-iommu.c b/drivers/iommu/sun50i-iommu.c
+index be3f1ce69..ba0a616bf 100644
+--- a/drivers/iommu/sun50i-iommu.c
++++ b/drivers/iommu/sun50i-iommu.c
+@@ -868,7 +868,7 @@ static void sun50i_iommu_report_fault(struct sun50i_iommu *iommu,
+ 				      unsigned master, phys_addr_t iova,
+ 				      unsigned prot)
+ {
+-	dev_err(iommu->dev, "Page fault for %pad (master %d, dir %s)\n",
++	dev_err_ratelimited(iommu->dev, "Page fault for %pad (master %d, dir %s)\n",
+ 		&iova, master, (prot == IOMMU_FAULT_WRITE) ? "wr" : "rd");
+ 
+ 	if (iommu->domain)
+-- 
+2.56.0
+
