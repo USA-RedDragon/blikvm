@@ -122,9 +122,6 @@ func (fb *FB) Close() error {
 	return fb.f.Close()
 }
 
-// KeyDisplayToggle is the Linux input code KEY_DISPLAYTOGGLE.
-const KeyDisplayToggle = 431
-
 // HasKey parses a sysfs "capabilities/key" bitmap and reports whether code is set.
 func HasKey(bitmap string, code int) bool {
 	words := strings.Fields(bitmap)
