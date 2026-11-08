@@ -514,6 +514,8 @@ function renderInfo(s) {
     ["Avg frame", fmtBytes(st.avg_frame_size)],
     ["Max frame", fmtBytes(st.max_frame_size)],
     ["Same frames dropped", st.dropped_same],
+    ["Capture to read", st.running && st.device_ms !== undefined ? st.device_ms.toFixed(1) + " ms" : "idle"],
+    ["Stale frames skipped", st.stale_skipped],
     ["Video error", st.error || "none"],
     ["USB", s.hid.enabled ? s.hid.usb : "disabled"],
     ["Version", s.version],
