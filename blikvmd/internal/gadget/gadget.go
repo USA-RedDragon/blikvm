@@ -44,6 +44,9 @@ type Gadget struct {
 	udc  string
 	log  *slog.Logger
 	prev []string
+	// attached is set when the gadget was created by someone else (Prepare
+	// run as root) and Close must leave it in place.
+	attached bool
 
 	Keyboard *Endpoint
 	AbsMouse *Endpoint
@@ -111,8 +114,89 @@ func SerialFromSeed(seed []byte) string {
 	return strings.ToUpper(hex.EncodeToString(sum[:8]))
 }
 
-// Setup creates and binds the gadget.
+// Setup creates and binds the gadget and opens its endpoints.
 func Setup(o Options, log *slog.Logger) (*Gadget, error) {
+	g, err := bind(o, log)
+	if err != nil {
+		return nil, err
+	}
+	if err := g.openEndpoints(); err != nil {
+		g.Close()
+		return nil, err
+	}
+	log.Info("usb gadget bound", "udc", g.udc, "serial", g.opts.Serial, "relative_mouse", o.RelativeMouse, "mass_storage", o.MassStorage)
+	return g, nil
+}
+
+// Prepare creates and binds the gadget, then gives uid and gid the HID
+// device nodes and the mass storage attributes that the daemon writes, so
+// that a daemon without root can Attach to it.
+func Prepare(o Options, uid, gid int, log *slog.Logger) error {
+	g, err := bind(o, log)
+	if err != nil {
+		return err
+	}
+	var paths []string
+	for _, fn := range g.hidFunctions() {
+		p, err := g.devNode(fn)
+		if err != nil {
+			return err
+		}
+		paths = append(paths, p)
+	}
+	if o.MassStorage {
+		lun := filepath.Join(g.dir, "functions", "mass_storage.disk", "lun.0")
+		for _, a := range []string{"file", "cdrom", "ro", "forced_eject"} {
+			paths = append(paths, filepath.Join(lun, a))
+		}
+	}
+	for _, p := range paths {
+		if err := os.Chown(p, uid, gid); err != nil {
+			return fmt.Errorf("chown %s: %w", p, err)
+		}
+		if err := os.Chmod(p, 0o660); err != nil {
+			return fmt.Errorf("chmod %s: %w", p, err)
+		}
+	}
+	log.Info("usb gadget prepared", "udc", g.udc, "serial", g.opts.Serial, "uid", uid, "gid", gid)
+	return nil
+}
+
+// Attach opens the endpoints of a gadget that Prepare already created and
+// bound. Close leaves the gadget in place.
+func Attach(o Options, log *slog.Logger) (*Gadget, error) {
+	if o.Root == "" {
+		o.Root = DefaultRoot
+	}
+	g := &Gadget{opts: o, dir: filepath.Join(o.Root, o.Name), log: log, attached: true}
+	g.udc = readAttr(filepath.Join(g.dir, "UDC"))
+	if g.udc == "" {
+		return nil, fmt.Errorf("gadget %s is not set up or not bound; run \"blikvmd gadget-up\" as root first", g.dir)
+	}
+	if err := g.openEndpoints(); err != nil {
+		g.Close()
+		if errors.Is(err, os.ErrPermission) {
+			return nil, fmt.Errorf("%w (run \"blikvmd gadget-up -owner <user>\" as root to hand the devices over)", err)
+		}
+		return nil, err
+	}
+	log.Info("usb gadget attached", "udc", g.udc, "relative_mouse", o.RelativeMouse, "mass_storage", o.MassStorage)
+	return g, nil
+}
+
+// Remove unbinds and removes the gadget.
+func Remove(o Options, log *slog.Logger) {
+	if o.Root == "" {
+		o.Root = DefaultRoot
+	}
+	g := &Gadget{opts: o, dir: filepath.Join(o.Root, o.Name), log: log}
+	if _, err := os.Stat(g.dir); err == nil {
+		g.teardown()
+		log.Info("usb gadget removed")
+	}
+}
+
+func bind(o Options, log *slog.Logger) (*Gadget, error) {
 	if o.Root == "" {
 		o.Root = DefaultRoot
 	}
@@ -152,12 +236,15 @@ func Setup(o Options, log *slog.Logger) (*Gadget, error) {
 		g.restore()
 		return nil, err
 	}
-	if err := g.openEndpoints(); err != nil {
-		g.Close()
-		return nil, err
-	}
-	log.Info("usb gadget bound", "udc", udc, "serial", o.Serial, "relative_mouse", o.RelativeMouse, "mass_storage", o.MassStorage)
 	return g, nil
+}
+
+func (g *Gadget) hidFunctions() []string {
+	fns := []string{"hid.keyboard", "hid.mouse"}
+	if g.opts.RelativeMouse {
+		fns = append(fns, "hid.mouse_rel")
+	}
+	return fns
 }
 
 func (g *Gadget) claimUDC() error {
@@ -391,6 +478,10 @@ func (g *Gadget) Close() error {
 	}
 	if g.Lun != nil {
 		_ = g.Lun.Eject()
+	}
+	if g.attached {
+		g.log.Info("usb gadget detached")
+		return nil
 	}
 	g.teardown()
 	g.restore()

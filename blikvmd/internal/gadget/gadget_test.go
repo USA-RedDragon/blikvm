@@ -1,6 +1,10 @@
 package gadget
 
 import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -33,5 +37,19 @@ func TestEndpointBudget(t *testing.T) {
 	}
 	if in > 4 {
 		t.Fatalf("%d IN endpoints, the musb UDC has 4", in)
+	}
+}
+
+func TestAttachNeedsBoundGadget(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "g"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "g", "UDC"), []byte("\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Attach(Options{Root: root, Name: "g"}, slog.New(slog.DiscardHandler))
+	if err == nil || !strings.Contains(err.Error(), "gadget-up") {
+		t.Fatalf("Attach on an unbound gadget: %v", err)
 	}
 }

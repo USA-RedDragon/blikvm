@@ -16,7 +16,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -48,6 +50,11 @@ commands:
   probe    list video capture devices and their MJPEG modes
   atx-release
            drive the ATX button lines low and exit (for a service stop hook)
+  gadget-up
+           as root: create and bind the USB gadget and hand it to -owner,
+           so that "serve" can run without root
+  gadget-down
+           as root: unbind and remove the USB gadget
   version  print the version
 
 Run "blikvmd <command> -h" for the flags of a command.
@@ -70,6 +77,10 @@ func main() {
 		err = probe(args)
 	case "atx-release":
 		err = atxRelease(args)
+	case "gadget-up":
+		err = gadgetUp(args)
+	case "gadget-down":
+		err = gadgetDown(args)
 	case "version":
 		fmt.Println(version)
 	case "help":
@@ -136,8 +147,86 @@ func passwd(args []string) error {
 	if err := auth.SetPassword(passwdPath(c), *user, h); err != nil {
 		return err
 	}
+	if err := matchDirOwner(passwdPath(c)); err != nil {
+		return err
+	}
 	fmt.Fprintf(os.Stderr, "password for %s saved to %s\n", *user, passwdPath(c))
 	return nil
+}
+
+// matchDirOwner gives path the owner of its directory when root writes it,
+// so that "sudo blikvmd passwd" leaves a file the daemon user can read.
+func matchDirOwner(path string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	var st syscall.Stat_t
+	if err := syscall.Stat(filepath.Dir(path), &st); err != nil {
+		return err
+	}
+	if st.Uid == 0 {
+		return nil
+	}
+	return os.Chown(path, int(st.Uid), int(st.Gid))
+}
+
+func gadgetOptions(c config.Config) gadget.Options {
+	return gadget.Options{
+		Name: c.HID.Gadget, UDC: c.HID.UDC, VendorID: c.HID.VendorID, ProductID: c.HID.ProductID,
+		Manufacturer: c.HID.Manufacturer, Product: c.HID.Product, Serial: c.HID.Serial,
+		RelativeMouse: c.HID.RelativeMouse, MassStorage: c.MSD.Enabled, Takeover: c.HID.Takeover,
+	}
+}
+
+func gadgetUp(args []string) error {
+	fs := flag.NewFlagSet("gadget-up", flag.ExitOnError)
+	cfgPath := fs.String("config", config.DefaultPath, "configuration file")
+	owner := fs.String("owner", "", "user that runs \"serve\" (name or uid); its primary group gets the devices too")
+	_ = fs.Parse(args)
+	c, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if !c.HID.Enabled {
+		fmt.Fprintln(os.Stderr, "hid.enabled is false; no gadget to set up")
+		return nil
+	}
+	uid, gid, err := lookupOwner(*owner)
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	return gadget.Prepare(gadgetOptions(c), uid, gid, logger)
+}
+
+func gadgetDown(args []string) error {
+	fs := flag.NewFlagSet("gadget-down", flag.ExitOnError)
+	cfgPath := fs.String("config", config.DefaultPath, "configuration file")
+	_ = fs.Parse(args)
+	c, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	gadget.Remove(gadgetOptions(c), slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	return nil
+}
+
+func lookupOwner(name string) (int, int, error) {
+	if name == "" {
+		return 0, 0, nil
+	}
+	u, err := user.Lookup(name)
+	if err != nil {
+		if u, err = user.LookupId(name); err != nil {
+			return 0, 0, fmt.Errorf("unknown user %q", name)
+		}
+	}
+	uid, err1 := strconv.Atoi(u.Uid)
+	gid, err2 := strconv.Atoi(u.Gid)
+	if err1 != nil || err2 != nil {
+		return 0, 0, fmt.Errorf("user %q has a non-numeric id", name)
+	}
+	return uid, gid, nil
 }
 
 func atxRelease(args []string) error {
@@ -269,11 +358,11 @@ func serve(args []string) error {
 	var g *gadget.Gadget
 	var ctrl *hid.Controller
 	if c.HID.Enabled {
-		g, err = gadget.Setup(gadget.Options{
-			Name: c.HID.Gadget, UDC: c.HID.UDC, VendorID: c.HID.VendorID, ProductID: c.HID.ProductID,
-			Manufacturer: c.HID.Manufacturer, Product: c.HID.Product, Serial: c.HID.Serial,
-			RelativeMouse: c.HID.RelativeMouse, MassStorage: c.MSD.Enabled, Takeover: c.HID.Takeover,
-		}, logger.With("sub", "gadget"))
+		if os.Geteuid() == 0 {
+			g, err = gadget.Setup(gadgetOptions(c), logger.With("sub", "gadget"))
+		} else {
+			g, err = gadget.Attach(gadgetOptions(c), logger.With("sub", "gadget"))
+		}
 		if err != nil {
 			logger.Error("usb gadget setup failed; HID and mass storage are disabled", "err", err)
 			g = nil
@@ -534,3 +623,4 @@ func (w slogWriter) Write(p []byte) (int, error) {
 	w.l.Debug("http", "msg", strings.TrimSpace(string(p)))
 	return len(p), nil
 }
+
