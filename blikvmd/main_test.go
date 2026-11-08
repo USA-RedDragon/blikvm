@@ -1,7 +1,14 @@
 package main
 
 import (
+	"crypto/tls"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
 	"testing"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/tlscert"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/v4l2"
 )
@@ -24,5 +31,40 @@ func TestPickFPS(t *testing.T) {
 		if got != c.got || ok != c.ok {
 			t.Errorf("pickFPS(%dx%d@%d) = %d %v, want %d %v", c.w, c.h, c.want, got, ok, c.got, c.ok)
 		}
+	}
+}
+
+func TestServerSpeaksOnlyHTTP1(t *testing.T) {
+	dir := t.TempDir()
+	cert, _, err := tlscert.Load("", "", dir, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := newHTTPServer("127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, r.Proto)
+	}), cert, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go hs.ServeTLS(ln, "", "")
+	defer hs.Close()
+	conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2", "http/1.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if p := conn.ConnectionState().NegotiatedProtocol; p == "h2" {
+		t.Fatalf("server negotiated %q", p)
+	}
+	c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}}
+	resp, err := c.Get("https://" + ln.Addr().String() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(b) != "HTTP/1.1" {
+		t.Fatalf("request used %s", b)
 	}
 }

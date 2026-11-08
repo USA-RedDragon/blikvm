@@ -389,18 +389,7 @@ func serve(args []string) error {
 	})
 	defer srv.Close()
 
-	hs := &http.Server{
-		Addr:              c.Server.Listen,
-		Handler:           srv,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-		MaxHeaderBytes:    32 << 10,
-		ErrorLog:          log.New(slogWriter{logger}, "", 0),
-		TLSConfig: &tls.Config{
-			MinVersion:   tls.VersionTLS12,
-			Certificates: []tls.Certificate{cert},
-		},
-	}
+	hs := newHTTPServer(c.Server.Listen, srv, cert, logger)
 	errc := make(chan error, 1)
 	go func() {
 		logger.Info("listening", "addr", c.Server.Listen, "version", version)
@@ -424,6 +413,28 @@ func serve(args []string) error {
 		err = nil
 	}
 	return err
+}
+
+// newHTTPServer returns the HTTPS server. HTTP/2 is turned off: with it the
+// browser sends API requests over the same TCP connection as the MJPEG
+// stream, so on a link that the stream fills every API response waits
+// behind the queued video data. With HTTP/1.1 the stream has its own
+// connection.
+func newHTTPServer(addr string, h http.Handler, cert tls.Certificate, logger *slog.Logger) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    32 << 10,
+		ErrorLog:          log.New(slogWriter{logger}, "", 0),
+		TLSNextProto:      map[string]func(*http.Server, *tls.Conn, http.Handler){},
+		TLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+			NextProtos:   []string{"http/1.1"},
+		},
+	}
 }
 
 type slogWriter struct{ l *slog.Logger }
