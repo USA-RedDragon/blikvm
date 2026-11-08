@@ -3,6 +3,9 @@ package h264test
 
 import (
 	"bytes"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,4 +106,26 @@ func Probe(t testing.TB, stream []byte) map[string]string {
 		}
 	}
 	return m
+}
+
+// JPEG returns a baseline JPEG of a w x h gradient with a white box whose
+// position depends on variant.
+func JPEG(t testing.TB, w, h, variant int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{byte(x * 4), byte(y * 4), byte((x + y) * 2), 255})
+		}
+	}
+	for y := 8; y < 24 && y < h; y++ {
+		for x := variant * 8; x < variant*8+12 && x < w; x++ {
+			img.Set(x, y, color.RGBA{255, 255, 255, 255})
+		}
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
 }
