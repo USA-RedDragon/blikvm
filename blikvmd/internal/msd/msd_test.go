@@ -55,6 +55,15 @@ func TestStore(t *testing.T) {
 			t.Errorf("Upload(%q): %v", bad, err)
 		}
 	}
+	if _, err := s.Upload("chunked.img", strings.NewReader("abc"), -1); !errors.Is(err, ErrNoLength) {
+		t.Fatal(err)
+	}
+	if _, err := s.Upload("long.img", strings.NewReader("abcdef"), 3); err == nil {
+		t.Fatal("body longer than size accepted")
+	}
+	if _, err := s.Upload("huge.img", strings.NewReader(""), 1<<62); !errors.Is(err, ErrNoSpace) {
+		t.Fatal(err)
+	}
 	imgs, _ := s.List()
 	if len(imgs) != 1 || imgs[0].Name != "debian.iso" || imgs[0].Size != 7 {
 		t.Fatalf("list %+v", imgs)

@@ -411,6 +411,8 @@ func msdErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, msd.ErrBadName), errors.Is(err, msd.ErrBadMode):
 		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, msd.ErrNoLength):
+		writeErr(w, http.StatusLengthRequired, err.Error())
 	case errors.Is(err, msd.ErrNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, msd.ErrExists), errors.Is(err, msd.ErrInUse), errors.Is(err, msd.ErrUploading):

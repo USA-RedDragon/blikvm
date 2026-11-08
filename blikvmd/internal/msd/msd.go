@@ -64,6 +64,7 @@ var (
 	ErrNoSpace   = errors.New("msd: not enough free space")
 	ErrBadMode   = errors.New("msd: mode must be cdrom or disk")
 	ErrUploading = errors.New("msd: image is being uploaded")
+	ErrNoLength  = errors.New("msd: upload size must be given")
 )
 
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$`)
@@ -83,7 +84,11 @@ type Store struct {
 	mu        sync.Mutex
 	attached  *Attached
 	uploading map[string]bool
+	reserved  uint64
 }
+
+// Headroom is the space an upload must leave free on the filesystem.
+const Headroom = 64 << 20
 
 // New opens dir, creating it, and removes leftover partial uploads.
 // lun may be nil when mass storage is disabled.
@@ -154,10 +159,13 @@ func (s *Store) State() State {
 	return st
 }
 
-// Upload writes r to a new image. size is the expected length or -1.
+// Upload writes exactly size bytes from r to a new image.
 func (s *Store) Upload(name string, r io.Reader, size int64) (int64, error) {
 	if !ValidName(name) {
 		return 0, ErrBadName
+	}
+	if size < 0 {
+		return 0, ErrNoLength
 	}
 	final := filepath.Join(s.dir, name)
 	s.mu.Lock()
@@ -169,15 +177,17 @@ func (s *Store) Upload(name string, r io.Reader, size int64) (int64, error) {
 		s.mu.Unlock()
 		return 0, ErrExists
 	}
-	if size > 0 && uint64(size)+(64<<20) > s.Free() {
+	if free := s.Free(); free < s.reserved || uint64(size)+Headroom > free-s.reserved {
 		s.mu.Unlock()
 		return 0, ErrNoSpace
 	}
 	s.uploading[name] = true
+	s.reserved += uint64(size)
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.uploading, name)
+		s.reserved -= uint64(size)
 		s.mu.Unlock()
 	}()
 
@@ -186,8 +196,8 @@ func (s *Store) Upload(name string, r io.Reader, size int64) (int64, error) {
 		return 0, err
 	}
 	tmp := f.Name()
-	n, err := io.Copy(f, r)
-	if err == nil && size >= 0 && n != size {
+	n, err := io.Copy(f, io.LimitReader(r, size+1))
+	if err == nil && n != size {
 		err = fmt.Errorf("msd: upload ended after %d of %d bytes", n, size)
 	}
 	if err == nil {
