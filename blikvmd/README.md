@@ -80,9 +80,10 @@ Important keys:
 | `video.h264.engine` | `ve` | `ve` (H616 video engine) or `soft` (software stand-in for development) |
 | `video.h264.profile` | `main` | `main` (CABAC) or `baseline` (Constrained Baseline, CAVLC) |
 | `video.h264.preset` | `default` | Preset of a viewer that does not ask for one |
-| `video.h264.presets` | `default` 8000, `high` 20000 | Bit rate presets in kbit/s |
-| `video.h264.min_bitrate`, `max_bitrate` | 500, 20000 | Bit rate bounds in kbit/s |
-| `video.h264.buffer` | `500ms` | Burst allowance at the target rate |
+| `video.h264.presets` | `default` 8000, `high` 20000, `max` 0 | Bit rate ceilings in kbit/s; 0 means `max_bitrate` |
+| `video.h264.start_bitrate` | 20000 | Where a new viewer's link estimate starts, in kbit/s |
+| `video.h264.min_bitrate`, `max_bitrate` | 500, 50000 | Bit rate bounds in kbit/s |
+| `video.h264.buffer` | `500ms` | Bucket size of the rate control |
 | `video.h264.idr_interval` | `0s` | Periodic IDR frames; 0 sends them only on join and loss |
 | `video.webrtc.enabled` | true | Offer WebRTC |
 | `video.webrtc.udp_port` | 0 | One UDP port for all WebRTC sessions; 0 uses random ports |
@@ -150,7 +151,22 @@ WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, 
 
 ## H.264 video
 
-The encoder subscribes to the capture only while at least one H.264 viewer is connected, and stops `video.idle_stop` after the last one leaves. MJPEG viewers are not affected, and both modes can run at the same time. All H.264 viewers share one encoder: the encoder uses the lowest bit rate that any viewer asks for or that the congestion control of any viewer allows, within `min_bitrate` and `max_bitrate`.
+The encoder subscribes to the capture only while at least one H.264 viewer is connected, and stops `video.idle_stop` after the last one leaves. MJPEG viewers are not affected, and both modes can run at the same time. All H.264 viewers share one encoder: the encoder uses the lowest link estimate of all viewers, within `min_bitrate` and `max_bitrate`.
+
+### Link adaptation
+
+Each viewer has a link estimate that sets the bit rate, the way video calls work: it rises while the link carries more without delay, and falls quickly when queuing delay or loss appears.
+
+- The preset is the ceiling. `default` (8 Mbit/s) and `high` (20 Mbit/s) stop there; `max` goes up to `max_bitrate` (50 Mbit/s, level 4.1). The estimate starts at the viewer's last estimate (kept 10 minutes per client address and user) or at `start_bitrate`, but never above the ceiling.
+- Both transports get receiver feedback with arrival times (see the protocols below). From it blikvmd measures the standing queue (the delay ahead of a frame, above the smallest delay seen in the last 30 s) and the link rate (bytes of a frame over the time its data took to arrive).
+- Up: the estimate jumps to 90% of the measured link rate, never goes above 95% of it, and otherwise grows by 15% per second, or 5% per second near the rate where congestion was last seen. It grows only while the encoder fills the estimate; while the picture rests, the estimate holds.
+- Down: a standing queue of 10 ms or more, more than 10% loss, or data piling up at the sender cuts the estimate, deeply enough to drain the queue in about a second (but not below half the measured link rate), at most every 500 ms, and holds it for a second.
+- Without feedback (a client that does not send it) the estimate stays at its start and only falls on sender backlog.
+- No frame is planned larger than 100 ms at the target rate, and after a large frame the next frames are smaller until the debt is repaid. A key frame on a link that runs at the bit rate still delays the next frames once, by up to about 80 ms in the simulation; feedback for the 100 ms after a key frame has drained does not count as a queue.
+
+Measured with real TCP and UDP through a netem-shaped loopback link (8 Mbit/s, 5 ms one-way delay, 300 packet queue, 4 Mbit/s from 15 s to 25 s), see `TestWebSocketLink` and `TestWebRTCLink`; the numbers are in the test logs. The target there is a standing queue below 30 ms outside the first seconds after a step.
+
+`/api/status` (`video.h264`) and the `stats` message show, per viewer in `links`, the ceiling, the estimate, the reason for the last change (`reason`), the queue, the measured link rate and the sent rate; `limit` says what sets the encoder's rate.
 
 ### Encoder
 
@@ -180,40 +196,43 @@ From the browser:
 | `{"t":"candidate","candidate":{...}}` | A trickled ICE candidate (`RTCIceCandidateInit`) |
 | `{"t":"preset","preset":"default"}` | Change the bit rate preset |
 | `{"t":"keyframe"}` | Ask for an IDR frame, for example after a decoder error |
+| `{"t":"fb","f":[[seq,header_us,data_us],...]}` | Arrival feedback, every 100 to 200 ms: for each frame since the last report, its sequence number and the receiver's clock in microseconds (any offset, for example `performance.timeOrigin + performance.now()` times 1000) when the header message and when the data message arrived |
 | `{"t":"ping","id":N}` | Answered with `{"t":"pong","id":N,"server_us":...}` for clock offset |
 
 From the server:
 
 | Message | Meaning |
 | --- | --- |
-| `{"t":"hello","presets":{...},"preset":...,"profile":...,"webrtc":true,"header_len":24}` | First message. Presets are in bit/s |
+| `{"t":"hello","presets":{...},"preset":...,"profile":...,"webrtc":true,"header_len":40}` | First message. Presets are the ceilings in bit/s |
 | `{"t":"started","transport":"webcodecs","preset":...}` | Frames follow |
 | `{"t":"config","format":"annexb","codec":"avc1.4D0029","width","height","coded_width","coded_height","avcc":"<base64>","id"}` | Before the first frame and when the stream changes |
-| binary | One frame, see below |
+| binary, binary | One frame: the header message, then the data message, see below |
 | `{"t":"answer","sdp":"...","preset":...}` | The WebRTC answer, with all server candidates |
 | `{"t":"closed"}` | The WebRTC session ended |
 | `{"t":"stats","h264":{...}}` | Encoder statistics, every second |
 | `{"t":"error","error":"..."}` | A request failed |
 
-A binary message is a 24-byte header and then one access unit as an Annex B byte stream (an IDR frame starts with SPS and PPS). Use the `codec` string without a `description` in `VideoDecoder.configure()`, or convert to length-prefixed NAL units and use `avcc`. Header fields, big endian:
+A frame is two binary messages: a 40-byte header, then the access unit as an Annex B byte stream (an IDR frame starts with SPS and PPS). They are separate so the browser can tell when the first and the last bytes of the frame arrived; take the time in `onmessage` of each and report it in `fb`. Use the `codec` string without a `description` in `VideoDecoder.configure()`, or convert to length-prefixed NAL units and use `avcc`. Header fields, big endian:
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 0 | 1 | Version, 1 |
+| 0 | 1 | Version, 2 |
 | 1 | 1 | Flags: bit 0 key frame (IDR), bit 1 skip frame (repeats the picture) |
 | 2 | 1 | QP |
 | 3 | 1 | Zero |
 | 4 | 4 | Sequence number |
 | 8 | 8 | Capture time, Unix microseconds, server clock (as `X-Capture-Time` of the MJPEG stream) |
 | 16 | 8 | Send time, Unix microseconds, server clock |
+| 24 | 8 | Time the frame was read from the capture device (as `X-Dequeue-Time`), or 0 |
+| 32 | 8 | Time the encoder finished the frame, or 0 |
 
-WebCodecs needs a secure context, which the HTTPS origin gives. While a viewer's queue overflows, blikvmd caps its bit rate at 80% of what the socket delivered and raises the cap by 20% per second.
+WebCodecs needs a secure context, which the HTTPS origin gives. A write that blocks for 100 ms, three frames waiting for the socket, or a queue overflow count as sender backlog.
 
 ### WebRTC
 
 The WebRTC session lives as long as the WebSocket that made it, so only a logged in user with the CSRF token can open one. blikvmd answers a receive-only video offer with one H.264 track (`profile-level-id` 4d001f for `main`, 42e01f for `baseline`, `packetization-mode=1`). Only host candidates are gathered (no STUN or TURN), mDNS is not used, and container and VPN interfaces are left out; a browser that hides its own address behind an mDNS name still connects, because blikvmd learns the peer address from the connectivity checks. Set `udp_port` to use one fixed UDP port for all sessions, for example for a firewall rule.
 
-PLI and FIR from the browser ask for an IDR frame. NACK retransmission is on. The send-side bandwidth estimate (GCC on transport-wide congestion control feedback) is used as a congestion signal: on overuse or more than 10% loss the bit rate is capped at the estimate, and the cap rises by 10% per 500 ms after that. The estimate is not used as a cap on its own, because GCC holds it near 1.5 times the received rate, which is a few kbit/s while the picture rests.
+PLI and FIR from the browser ask for an IDR frame. NACK retransmission is on. The RTP timestamp of a frame is its capture time in the server clock at 90 kHz (modulo 2^32), so a browser can read the capture time from `requestVideoFrameCallback` metadata (`rtpTimestamp`) for the latency readout. Link adaptation uses transport-wide congestion control feedback (`transport-cc`, which browsers send every 50 to 100 ms): blikvmd records when each packet left and reads when it arrived, which gives the standing queue, the loss and the link rate inside frames, the same signals as the WebSocket path. GCC is not used: on unpaced frame bursts its delay detector raises false alarms, and it does not see a queue that is full and no longer grows.
 
 Firefox's WebRTC decoder may not decode Main profile; use `profile = "baseline"` for it.
 
