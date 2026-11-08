@@ -15,9 +15,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ErrQueueFull is returned when the host is not reading reports.
-var ErrQueueFull = errors.New("hid: report queue full")
-
 // Endpoint writes reports to a /dev/hidgN node from a single goroutine.
 type Endpoint struct {
 	f      *os.File
@@ -36,7 +33,7 @@ func openEndpoint(path string, readLEDs bool, log *slog.Logger) (*Endpoint, erro
 	if err != nil {
 		return nil, err
 	}
-	e := &Endpoint{f: f, ch: make(chan []byte, 64), done: make(chan struct{}), log: log}
+	e := &Endpoint{f: f, ch: make(chan []byte, 16), done: make(chan struct{}), log: log}
 	e.wg.Add(1)
 	go e.writer()
 	if readLEDs {
@@ -53,15 +50,22 @@ func (e *Endpoint) OnOutput(fn func(byte)) {
 	e.ledMu.Unlock()
 }
 
-// WriteReport queues one report.
+// WriteReport queues one report. When the queue is full the oldest report
+// is dropped, so the newest state (for example a key release) always
+// reaches the host.
 func (e *Endpoint) WriteReport(r []byte) error {
 	b := append([]byte(nil), r...)
-	select {
-	case e.ch <- b:
-		return nil
-	default:
-		e.drops.Add(1)
-		return ErrQueueFull
+	for {
+		select {
+		case e.ch <- b:
+			return nil
+		default:
+		}
+		select {
+		case <-e.ch:
+			e.drops.Add(1)
+		default:
+		}
 	}
 }
 
