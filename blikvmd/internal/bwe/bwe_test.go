@@ -197,7 +197,7 @@ func TestSimulatedLink(t *testing.T) {
 			switch {
 			case r.nearKey[i]:
 				keyQ = max(keyQ, r.queue[i])
-			case i < 300 || i >= 310:
+			case i < 300 || i >= 320:
 				maxQ = max(maxQ, r.queue[i])
 			}
 			if (i >= 200 && i < 300) || (i >= 500 && i < 600) || i >= 800 {
@@ -206,7 +206,7 @@ func TestSimulatedLink(t *testing.T) {
 			}
 		}
 		var stepQ time.Duration
-		for i := 300; i < 310; i++ {
+		for i := 300; i < 320; i++ {
 			stepQ = max(stepQ, r.queue[i])
 		}
 		t.Logf("%s: 75%% of 10 Mbit/s after %.1f s and 90%% after %.1f s from 4 Mbit/s; 75%% again %.1f s after the step up;", name, float64(up75)/10, float64(up)/10, float64(back75-600)/10)
@@ -215,7 +215,7 @@ func TestSimulatedLink(t *testing.T) {
 		if limit := map[bool]int{false: 50, true: 120}[gcc]; up < 0 || up > limit {
 			t.Errorf("%s: 90%% reached at %d", name, up)
 		}
-		if down < 0 || down > 10 {
+		if down < 0 || down > 15 {
 			t.Errorf("%s: step down handled in %d reports", name, down)
 		}
 		if back < 0 || back-600 > 150 {
@@ -297,5 +297,25 @@ func TestDelayTracker(t *testing.T) {
 	}
 	if q := d.Add(t0.Add(40*time.Second), 60*ms); q != 0 {
 		t.Fatalf("old base kept: %v", q)
+	}
+}
+
+// TestOneLateReport: a single report with a large queue (a busy receiver)
+// does not cut; two in a row do.
+func TestOneLateReport(t *testing.T) {
+	c := New(MeasuredConfig(8_000_000, 500_000, 20_000_000))
+	t0 := time.Unix(0, 0)
+	at := func(i int) time.Time { return t0.Add(time.Duration(i) * 100 * time.Millisecond) }
+	fb := func(i int, q time.Duration) int {
+		return c.Update(Feedback{Now: at(i), Sent: 8_000_000, Detector: true, HasDelay: true, QueueDelay: q})
+	}
+	fb(1, 0)
+	if e := fb(2, 400*time.Millisecond); e < 8_000_000 {
+		t.Fatalf("one late report cut to %d", e)
+	}
+	fb(3, 0)
+	fb(4, 50*time.Millisecond)
+	if e := fb(5, 60*time.Millisecond); e >= 8_000_000 {
+		t.Fatalf("a standing queue in two reports did not cut: %d", e)
 	}
 }

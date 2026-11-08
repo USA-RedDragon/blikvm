@@ -97,6 +97,10 @@ type Controller struct {
 	mark     float64
 	reason   string
 	link     float64
+	// lastQueue is the queue delay of the previous report with delay, so
+	// a cut needs a queue in two reports in a row; one late report (the
+	// receiver was busy) looks like a large queue that is not there.
+	lastQueue time.Duration
 }
 
 // New returns a controller.
@@ -171,12 +175,17 @@ func (c *Controller) Update(f Feedback) int {
 		c.link = f.LinkRate
 	}
 	target := c.cfg.QueueTarget
-	severe := f.Backlog || (f.HasDelay && f.QueueDelay >= 4*target)
+	queue := time.Duration(0)
+	if f.HasDelay {
+		queue = min(f.QueueDelay, c.lastQueue)
+		c.lastQueue = f.QueueDelay
+	}
+	severe := f.Backlog || (f.HasDelay && queue >= 4*target)
 	reason := ""
 	switch {
 	case f.Backlog:
 		reason = ReasonBacklog
-	case f.HasDelay && f.QueueDelay >= target:
+	case f.HasDelay && queue >= target:
 		reason = ReasonDelay
 	case f.Loss > 0.1:
 		reason = ReasonLoss
@@ -200,7 +209,7 @@ func (c *Controller) Update(f Feedback) int {
 		factor := 0.85
 		switch {
 		case f.HasDelay:
-			factor = max(0.5, 0.9-f.QueueDelay.Seconds())
+			factor = max(0.5, 0.9-queue.Seconds())
 		case severe:
 			factor = 0.7
 		}
@@ -215,7 +224,7 @@ func (c *Controller) Update(f Feedback) int {
 		return int(c.est)
 	}
 	switch {
-	case f.Underuse || (f.HasDelay && f.QueueDelay > target/2):
+	case f.Underuse || (f.HasDelay && queue > target/2):
 		c.reason = ReasonDrain
 		return int(c.est)
 	case f.Sent < 0.6*c.est:
