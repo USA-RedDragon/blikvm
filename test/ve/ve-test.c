@@ -578,22 +578,9 @@ static void good_decode(int fd, const uint8_t *jpg, size_t len, const char *what
 	       strerror(err), d.status, d.hw_status);
 }
 
-static volatile int stop_signals;
-
 static void on_signal(int sig)
 {
 	(void)sig;
-}
-
-static void *signal_thread(void *arg)
-{
-	pthread_t t = *(pthread_t *)arg;
-
-	while (!stop_signals) {
-		pthread_kill(t, SIGUSR1);
-		usleep(200);
-	}
-	return NULL;
 }
 
 struct worker {
@@ -602,7 +589,21 @@ struct worker {
 	size_t len;
 	int iters;
 	unsigned ok, eintr, other;
+	pthread_t thread;
+	volatile int done;
 };
+
+/* Signals a worker until it is done; the worker is joined only after. */
+static void *signal_thread(void *arg)
+{
+	struct worker *w = arg;
+
+	while (!w->done) {
+		pthread_kill(w->thread, SIGUSR1);
+		usleep(200);
+	}
+	return NULL;
+}
 
 static void *decode_worker(void *arg)
 {
@@ -621,6 +622,7 @@ static void *decode_worker(void *arg)
 		else
 			w->other++;
 	}
+	w->done = 1;
 	return NULL;
 }
 
@@ -874,17 +876,16 @@ static int cmd_hostile(int n, const char *in)
 			{ .fd = fd, .jpg = jpg, .len = len, .iters = 300 },
 			{ .fd = fd, .jpg = jpg, .len = len, .iters = 300 },
 		};
-		pthread_t t[2], s[2];
+		pthread_t s[2];
 
 		for (i = 0; i < 2; i++)
-			pthread_create(&t[i], NULL, decode_worker, &wk[i]);
+			pthread_create(&wk[i].thread, NULL, decode_worker, &wk[i]);
 		for (i = 0; i < 2; i++)
-			pthread_create(&s[i], NULL, signal_thread, &t[i]);
-		for (i = 0; i < 2; i++)
-			pthread_join(t[i], NULL);
-		stop_signals = 1;
+			pthread_create(&s[i], NULL, signal_thread, &wk[i]);
 		for (i = 0; i < 2; i++)
 			pthread_join(s[i], NULL);
+		for (i = 0; i < 2; i++)
+			pthread_join(wk[i].thread, NULL);
 		printf("signals: %u ok, %u EINTR, %u other\n",
 		       wk[0].ok + wk[1].ok, wk[0].eintr + wk[1].eintr,
 		       wk[0].other + wk[1].other);
