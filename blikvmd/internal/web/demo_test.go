@@ -1,0 +1,104 @@
+package web
+
+import (
+	"bytes"
+	"image"
+	"image/jpeg"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve"
+)
+
+// demoCap captures a 320x180 test picture with a moving box and a clock
+// bar, 30 times a second.
+type demoCap struct{ start time.Time }
+
+func (d *demoCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
+	time.Sleep(time.Second / 30)
+	now := time.Now()
+	img := image.NewYCbCr(image.Rect(0, 0, 320, 180), image.YCbCrSubsampleRatio420)
+	for i := range img.Y {
+		img.Y[i] = byte(40 + (i%320)/4)
+	}
+	for i := range img.Cb {
+		img.Cb[i], img.Cr[i] = 128, 128
+	}
+	ms := now.Sub(d.start).Milliseconds()
+	bx := int(ms/20) % 280
+	for y := 60; y < 100; y++ {
+		for x := bx; x < bx+40; x++ {
+			img.Y[y*img.YStride+x] = 235
+		}
+	}
+	for x := 0; x < int(ms/10)%320; x++ {
+		img.Y[170*img.YStride+x] = 16
+	}
+	var b bytes.Buffer
+	_ = jpeg.Encode(&b, img, &jpeg.Options{Quality: 80})
+	return append(dst, b.Bytes()...), now, nil
+}
+
+func (d *demoCap) Close() error { return nil }
+
+// originToHTTPS lets the demo run on plain http://localhost: the server
+// accepts only HTTPS origins.
+type originToHTTPS struct{ h http.Handler }
+
+func (o originToHTTPS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if v := r.Header.Get("Origin"); strings.HasPrefix(v, "http://") {
+		r.Header.Set("Origin", "https://"+strings.TrimPrefix(v, "http://"))
+	}
+	o.h.ServeHTTP(w, r)
+}
+
+// TestUIDemo serves the UI with a fake capture, the software H.264 engine
+// and loopback WebRTC for manual testing in a browser:
+//
+//	BLIKVMD_UI_DEMO=127.0.0.1:8443 go test -run TestUIDemo -timeout 0 ./internal/web/
+//
+// then open http://127.0.0.1:8443/ (a loopback origin is a secure context
+// for WebCodecs, and the Secure session cookie works there) and log in as
+// admin / demo-password.
+func TestUIDemo(t *testing.T) {
+	addr := os.Getenv("BLIKVMD_UI_DEMO")
+	if addr == "" {
+		t.Skip("BLIKVMD_UI_DEMO not set")
+	}
+	dir := t.TempDir()
+	passwd := filepath.Join(dir, "passwd")
+	h, _ := auth.Hash("demo-password", fastParams)
+	if err := auth.SetPassword(passwd, "admin", h); err != nil {
+		t.Fatal(err)
+	}
+	broker := stream.NewBroker(func() (stream.Capturer, error) { return &demoCap{start: time.Now()}, nil }, 30, 3*time.Second, quiet)
+	hub := h264enc.NewHub(h264enc.BrokerSource(broker), func() (ve.Engine, error) { return ve.NewSoft(), nil },
+		h264enc.Options{Entropy: h264.CABAC, MaxBitrate: 50_000_000}, quiet)
+	r, err := rtc.New(rtc.Config{ProfileLevelID: "4d001f", Loopback: true, Log: quiet, MaxBitrate: 50_000_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	s := New(Deps{
+		Log: quiet, PasswdFile: passwd, Sessions: auth.NewSessions(time.Hour, time.Hour),
+		Limiter: auth.NewLimiter(100, time.Minute, time.Minute), SessionMax: time.Hour,
+		Video: broker, VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 320, Height: 180, FPS: 30} },
+		Version: "demo", H264: hub, RTC: r, H264Preset: "default", H264Profile: "main", H264StartBitrate: 20_000_000,
+		H264Presets: map[string]int{"default": 8_000_000, "high": 20_000_000, "max": 50_000_000},
+	})
+	defer s.Close()
+	t.Logf("serving the UI demo on http://%s/ (admin / demo-password)", addr)
+	hs := &http.Server{Addr: addr, Handler: originToHTTPS{s}, ConnContext: ConnContext}
+	if err := hs.ListenAndServe(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -228,6 +228,10 @@ A frame is two binary messages: a 40-byte header, then the access unit as an Ann
 
 WebCodecs needs a secure context, which the HTTPS origin gives. A write that blocks for 100 ms, three frames waiting for the socket, or a queue overflow count as sender backlog.
 
+### Browser
+
+The video menu in the top bar picks MJPEG (the default, the capture unchanged), H.264 with WebCodecs, or H.264 with WebRTC; the second menu picks the preset. Both are kept in the browser's local storage. The latency chip and `?debug` overlay show the same stage breakdown for MJPEG and WebCodecs, with the encode time for H.264; WebRTC shows capture to received, jitter buffer and decode, and display. To try the UI without a board, run `BLIKVMD_UI_DEMO=127.0.0.1:8443 go test -run TestUIDemo -timeout 0 ./internal/web/` and open http://127.0.0.1:8443/ (user admin, password demo-password); it uses a moving test picture and the software engine.
+
 ### WebRTC
 
 The WebRTC session lives as long as the WebSocket that made it, so only a logged in user with the CSRF token can open one. blikvmd answers a receive-only video offer with one H.264 track (`profile-level-id` 4d001f for `main`, 42e01f for `baseline`, `packetization-mode=1`). Only host candidates are gathered (no STUN or TURN), mDNS is not used, and container and VPN interfaces are left out; a browser that hides its own address behind an mDNS name still connects, because blikvmd learns the peer address from the connectivity checks. Set `udp_port` to use one fixed UDP port for all sessions, for example for a firewall rule.
@@ -253,7 +257,6 @@ Firefox's WebRTC decoder may not decode Main profile; use `profile = "baseline"`
 
 ## What v1 does not do
 
-- A browser UI for H.264 video. The server side (WebCodecs frames and WebRTC) is in place; the UI still plays MJPEG only.
 - Audio (the MS2131 has a UAC audio interface; it is not used).
 - EDID control (UVC has none).
 - Keyboard layouts other than US for paste. Live typing does not depend on the layout.
