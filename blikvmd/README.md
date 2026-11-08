@@ -80,8 +80,9 @@ Important keys:
 | `video.h264.engine` | `ve` | `ve` (H616 video engine) or `soft` (software stand-in for development) |
 | `video.h264.profile` | `main` | `main` (CABAC) or `baseline` (Constrained Baseline, CAVLC) |
 | `video.h264.preset` | `default` | Preset of a viewer that does not ask for one |
-| `video.h264.presets` | `default` 8000, `high` 20000, `max` 0 | Bit rate ceilings in kbit/s; 0 means `max_bitrate` |
+| `video.h264.presets` | `default` 0, `low` 8000, `high` 20000 | Bit rate ceilings in kbit/s; 0 means `max_bitrate` |
 | `video.h264.start_bitrate` | 20000 | Where a new viewer's link estimate starts, in kbit/s |
+| `video.h264.frame_transfer` | `8ms` | Latency guard: one frame takes at most this long on the measured link; `0s` turns it off |
 | `video.h264.min_bitrate`, `max_bitrate` | 500, 50000 | Bit rate bounds in kbit/s |
 | `video.h264.buffer` | `500ms` | Bucket size of the rate control |
 | `video.h264.idr_interval` | `0s` | Periodic IDR frames; 0 sends them only on join and loss |
@@ -157,7 +158,8 @@ The encoder subscribes to the capture only while at least one H.264 viewer is co
 
 Each viewer has a link estimate that sets the bit rate, the way video calls work: it rises while the link carries more without delay, and falls quickly when queuing delay or loss appears.
 
-- The preset is the ceiling. `default` (8 Mbit/s) and `high` (20 Mbit/s) stop there; `max` goes up to `max_bitrate` (50 Mbit/s, level 4.1). The estimate starts at the viewer's last estimate (kept 10 minutes per client address and user) or at `start_bitrate`, but never above the ceiling.
+- The preset is the ceiling. `default` goes up to `max_bitrate` (50 Mbit/s, level 4.1), `low` stops at 8 Mbit/s and `high` at 20 Mbit/s. The estimate starts at the viewer's last estimate (kept 10 minutes per client address and user) or at `start_bitrate`, but never above the ceiling.
+- Latency guard: a frame of the bit rate divided by the frame rate takes that bit rate over the link rate times one frame interval to arrive, so a higher rate makes every frame later. The estimate stays below `frame_transfer` (8 ms) times the frame rate times the measured link rate: 24% of the link at 30 fps, about 19 Mbit/s on a link that measures 80 Mbit/s. On the board at 48 Mbit/s each frame took about 17 ms on the 83 Mbit/s link.
 - Both transports get receiver feedback with arrival times (see the protocols below). From it blikvmd measures the standing queue (the delay ahead of a frame, above the smallest delay seen in the last 30 s) and the link rate (bytes of a frame over the time its data took to arrive).
 - Up: the estimate jumps to 90% of the measured link rate, never goes above 95% of it, and otherwise grows by 15% per second, or 5% per second near the rate where congestion was last seen. It grows only while the encoder fills the estimate; while the picture rests, the estimate holds.
 - Down: a standing queue of 10 ms or more, more than 10% loss, or data piling up at the sender cuts the estimate, deeply enough to drain the queue in about a second (but not below half the measured link rate), at most every 500 ms, and holds it for a second.
@@ -230,7 +232,7 @@ WebCodecs needs a secure context, which the HTTPS origin gives. A write that blo
 
 ### Browser
 
-The video menu in the top bar picks MJPEG (the default, the capture unchanged), H.264 with WebCodecs, or H.264 with WebRTC; the second menu picks the preset. Both are kept in the browser's local storage. The latency chip and `?debug` overlay show the same stage breakdown for MJPEG and WebCodecs, with the encode time for H.264; WebRTC shows capture to received, jitter buffer and decode, and display. To try the UI without a board, run `BLIKVMD_UI_DEMO=127.0.0.1:8443 go test -run TestUIDemo -timeout 0 ./internal/web/` and open http://127.0.0.1:8443/ (user admin, password demo-password); it uses a moving test picture and the software engine.
+The video menu in the top bar picks MJPEG (the default, the capture unchanged), H.264 with WebCodecs, or H.264 with WebRTC; the second menu picks the preset. Both are kept in the browser's local storage. The debug overlay (the button in the Info panel, kept in local storage, or `?debug` in the URL) shows the latency stages, the capture rates, the H.264 encoder (QP, JPEG decode, encode, waiting time) and each viewer's link estimate with the reason for its last change; the latency chip's tooltip shows the same. MJPEG and WebCodecs have the same stage breakdown, with the encode time for H.264; WebRTC shows capture to received, jitter buffer and decode, and display. The WebRTC client asks for a jitter buffer target of 0. To try the UI without a board, run `BLIKVMD_UI_DEMO=127.0.0.1:8443 go test -run TestUIDemo -timeout 0 ./internal/web/` and open http://127.0.0.1:8443/ (user admin, password demo-password); it uses a moving test picture and the software engine.
 
 ### WebRTC
 
