@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 03:45:00 -0600
+Subject: [PATCH] arm64: dts: allwinner: h616: add EMAC1 and EPHY configuration
+
+Add the EMAC1 controller and its RMII pins, based on "arm64: dts:
+allwinner: h616: add EMAC1 controller" from the posted AC200/AC300 EPHY
+series, and the SID EPHY configuration cell in the 2-byte form the
+merged x-powers,acx00-ephy-package binding requires.
+
+---
+ arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi | 34 ++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi b/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi
+--- a/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi
++++ b/arch/arm64/boot/dts/allwinner/sun50i-h616.dtsi
+@@ -252,6 +252,10 @@
+ 			cpu_speed_grade: cpu-speed-grade@0 {
+ 				reg = <0x0 2>;
+ 			};
++
++			ephy_config: ethernet-phy-configuration@2c {
++				reg = <0x2c 2>;
++			};
+ 		};
+ 
+ 		timer0: timer@3009000 {
+@@ -310,6 +314,14 @@
+ 			interrupt-controller;
+ 			#interrupt-cells = <3>;
+ 
++			/omit-if-no-ref/
++			rmii_emac1_pins: rmii-emac1-pins {
++				pins = "PA0", "PA1", "PA2", "PA3", "PA4",
++				       "PA5", "PA6", "PA7", "PA8", "PA9";
++				function = "emac1";
++				drive-strength = <40>;
++			};
++
+ 			ext_rgmii_pins: rgmii-pins {
+ 				pins = "PI0", "PI1", "PI2", "PI3", "PI4",
+ 				       "PI5", "PI7", "PI8", "PI9", "PI10",
+@@ -786,6 +798,28 @@
+ 				compatible = "snps,dwmac-mdio";
+ 				#address-cells = <1>;
+ 				#size-cells = <0>;
++			};
++		};
++
++		emac1: ethernet@5030000 {
++			compatible = "allwinner,sun50i-h616-emac1";
++			reg = <0x05030000 0x10000>;
++			interrupts = <GIC_SPI 15 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "macirq";
++			clocks = <&ccu CLK_BUS_EMAC1>;
++			clock-names = "stmmaceth";
++			resets = <&ccu RST_BUS_EMAC1>;
++			reset-names = "stmmaceth";
++			syscon = <&syscon>;
++			pinctrl-names = "default";
++			pinctrl-0 = <&rmii_emac1_pins>;
++			phy-mode = "rmii";
++			status = "disabled";
++
++			mdio1: mdio {
++				compatible = "snps,dwmac-mdio";
++				#address-cells = <1>;
++				#size-cells = <0>;
+ 			};
+ 		};
+ 
