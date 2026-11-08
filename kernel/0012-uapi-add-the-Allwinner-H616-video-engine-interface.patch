@@ -1,0 +1,390 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 15:34:15 -0600
+Subject: [PATCH 12/22] uapi: add the Allwinner H616 video engine interface
+
+Add the ioctl interface of the sun50i-ve driver: JPEG decode into kernel-owned NV12 surfaces and H.264 encode from them.
+---
+ .../userspace-api/ioctl/ioctl-number.rst      |   1 +
+ include/uapi/linux/sun50i-ve.h                | 357 ++++++++++++++++++
+ 2 files changed, 358 insertions(+)
+ create mode 100644 include/uapi/linux/sun50i-ve.h
+
+diff --git a/Documentation/userspace-api/ioctl/ioctl-number.rst b/Documentation/userspace-api/ioctl/ioctl-number.rst
+index 2fc530937..ebfd6d93b 100644
+--- a/Documentation/userspace-api/ioctl/ioctl-number.rst
++++ b/Documentation/userspace-api/ioctl/ioctl-number.rst
+@@ -386,6 +386,7 @@ Code  Seq#    Include File                                             Comments
+                                                                        <mailto:linux-hyperv@vger.kernel.org>
+ 0xBA  00-0F  uapi/linux/liveupdate.h                                   Pasha Tatashin
+                                                                        <mailto:pasha.tatashin@soleen.com>
++0xBB  00-0F  uapi/linux/sun50i-ve.h                                    Allwinner H616 video engine
+ 0xC0  00-0F  linux/usb/iowarrior.h
+ 0xCA  00-0F  uapi/misc/cxl.h                                           Dead since 6.15
+ 0xCA  10-2F  uapi/misc/ocxl.h
+diff --git a/include/uapi/linux/sun50i-ve.h b/include/uapi/linux/sun50i-ve.h
+new file mode 100644
+index 000000000..274dceee0
+--- /dev/null
++++ b/include/uapi/linux/sun50i-ve.h
+@@ -0,0 +1,357 @@
++/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
++/*
++ * Allwinner H616 video engine: JPEG decoder and H.264 encoder.
++ *
++ * The device is /dev/sun50i-ve. Each open file is one session with its own
++ * buffers. The kernel owns every register, buffer and device address; user
++ * space never sees an address and cannot map the buffers.
++ *
++ * A session is set up with SUN50I_VE_IOC_CONFIGURE. It then has a fixed
++ * number of surfaces: NV12 pictures that the kernel owns. A JPEG frame is
++ * decoded into a surface with SUN50I_VE_IOC_DECODE, and a surface is encoded
++ * to H.264 with SUN50I_VE_IOC_ENCODE, so the CPU never touches the pixels.
++ * SUN50I_VE_IOC_SURFACE_WRITE and SUN50I_VE_IOC_SURFACE_READ copy a surface
++ * in from or out to user memory.
++ *
++ * User space writes all H.264 headers (as bits, given to ENCODE) and does
++ * rate control. The kernel adds start codes and emulation prevention.
++ *
++ * Rules for every ioctl:
++ * - Every reserved field and every unused flag bit must be zero on input.
++ *   The kernel writes reserved fields of a returned structure as zero.
++ * - Fields marked "out" are ignored on input and written by the kernel.
++ * - On success the ioctl returns 0. On failure it returns -1 with errno
++ *   set. If the structure could be read, the kernel writes the whole
++ *   structure back also on failure: the "in" fields as given, every "out"
++ *   field set (zero where nothing was produced), and the status field
++ *   (enum sun50i_ve_status) giving the reason.
++ * - errno by status: INVALID, NOT_CONFIGURED, NO_REFERENCE, NO_PASS:
++ *   EINVAL. FAULT: EFAULT. JPEG_BAD: EBADMSG. JPEG_UNSUPPORTED:
++ *   EOPNOTSUPP. JPEG_SIZE: ERANGE. STREAM_FULL: EMSGSIZE. ENGINE_ERROR:
++ *   EIO. TIMEOUT: ETIMEDOUT. UNAVAILABLE: ENOMEM. Without a status
++ *   (structure unreadable or the ioctl unknown): EFAULT or ENOTTY. A
++ *   second open beyond max_sessions fails with EBUSY.
++ * - EINTR: a signal came before the request started. The request had no
++ *   effect and can be repeated. Once the engine runs, the ioctl does not
++ *   return before it ends, so signals (also Go's preemption signals) never
++ *   cut a request in half.
++ * - The ioctls of one open file run one at a time, in the order they get
++ *   the session lock. Different sessions share the engine safely.
++ * - A structure never grows: a new version of a request is a new ioctl
++ *   number.
++ */
++
++#ifndef _UAPI_LINUX_SUN50I_VE_H
++#define _UAPI_LINUX_SUN50I_VE_H
++
++#include <linux/ioctl.h>
++#include <linux/types.h>
++
++#define SUN50I_VE_ABI_VERSION		1
++
++#define SUN50I_VE_MAX_SURFACES		4
++#define SUN50I_VE_MAX_UNITS		4
++#define SUN50I_VE_MAX_UNIT_BYTES	256
++
++/* Capabilities in sun50i_ve_info.caps. */
++#define SUN50I_VE_CAP_JPEG_DECODE	(1U << 0)
++#define SUN50I_VE_CAP_H264_ENCODE	(1U << 1)
++#define SUN50I_VE_CAP_H264_CABAC	(1U << 2)
++/*
++ * The engine is behind the IOMMU: it reaches only buffers of this driver's
++ * open sessions (all sessions share one IOMMU address space).
++ */
++#define SUN50I_VE_CAP_IOMMU		(1U << 3)
++
++enum sun50i_ve_status {
++	SUN50I_VE_ST_OK			= 0,
++	/* A field is out of range or a reserved field is not zero. */
++	SUN50I_VE_ST_INVALID		= 1,
++	/* A user pointer cannot be read or written. */
++	SUN50I_VE_ST_FAULT		= 2,
++	/* The session is not configured for this request. */
++	SUN50I_VE_ST_NOT_CONFIGURED	= 3,
++	/* The JPEG data is not a well-formed baseline JPEG. */
++	SUN50I_VE_ST_JPEG_BAD		= 4,
++	/* The JPEG is valid but uses a feature the engine cannot decode. */
++	SUN50I_VE_ST_JPEG_UNSUPPORTED	= 5,
++	/* The JPEG size is not the configured size (see width, height). */
++	SUN50I_VE_ST_JPEG_SIZE		= 6,
++	/* A P frame was asked for but no reference picture exists. */
++	SUN50I_VE_ST_NO_REFERENCE	= 7,
++	/* The frame does not fit in the kernel stream buffer. */
++	SUN50I_VE_ST_STREAM_FULL	= 8,
++	/* The pass named in reference_pass does not exist (any more). */
++	SUN50I_VE_ST_NO_PASS		= 9,
++	/* The engine reported an error (see hw_status). */
++	SUN50I_VE_ST_ENGINE_ERROR	= 10,
++	/* The engine did not finish in time. It was reset. */
++	SUN50I_VE_ST_TIMEOUT		= 11,
++	/* The engine is not available (no memory, or a capability is absent). */
++	SUN50I_VE_ST_UNAVAILABLE	= 12,
++};
++
++/**
++ * struct sun50i_ve_info - SUN50I_VE_IOC_INFO, all fields out
++ * @abi_version: SUN50I_VE_ABI_VERSION of the kernel
++ * @caps: SUN50I_VE_CAP_* flags
++ * @hw_version: the engine version register (offset 0xf0)
++ * @hw_id: the engine identification registers (offsets 0xe0 and 0xe4)
++ * @mod_clock_hz: the engine clock rate
++ * @min_width: smallest width in pixels of a decode-only session
++ * @min_height: smallest height in pixels of a decode-only session
++ * @max_width: largest width in pixels
++ * @max_height: largest height in pixels
++ * @min_enc_width: smallest width in pixels with SUN50I_VE_CONFIG_ENCODE
++ * @min_enc_height: smallest height in pixels with SUN50I_VE_CONFIG_ENCODE
++ * @max_surfaces: SUN50I_VE_MAX_SURFACES
++ * @max_units: SUN50I_VE_MAX_UNITS
++ * @max_unit_bytes: SUN50I_VE_MAX_UNIT_BYTES
++ * @max_jpeg_bytes: largest JPEG frame that DECODE accepts
++ * @max_sessions: the most sessions (open files) at the same time
++ * @max_passes: the passes after the reference that ENCODE can still name
++ * @reserved: zero
++ */
++struct sun50i_ve_info {
++	__u32 abi_version;
++	__u32 caps;
++	__u32 hw_version;
++	__u32 hw_id[2];
++	__u32 mod_clock_hz;
++	__u32 min_width;
++	__u32 min_height;
++	__u32 max_width;
++	__u32 max_height;
++	__u32 max_surfaces;
++	__u32 max_units;
++	__u32 max_unit_bytes;
++	__u32 max_jpeg_bytes;
++	__u32 max_sessions;
++	__u32 min_enc_width;
++	__u32 min_enc_height;
++	__u32 max_passes;
++	__u32 reserved[14];
++};
++
++/* Flags in sun50i_ve_config.flags. */
++/* Allocate the encoder buffers. Without it the session only decodes. */
++#define SUN50I_VE_CONFIG_ENCODE		(1U << 0)
++/* Encode with CABAC (Main profile). Without it CAVLC is used. */
++#define SUN50I_VE_CONFIG_CABAC		(1U << 1)
++
++/**
++ * struct sun50i_ve_config - SUN50I_VE_IOC_CONFIGURE
++ * @width: in, picture width in pixels, even, within the INFO limits
++ * @height: in, picture height in pixels, even, within the INFO limits
++ * @flags: in, SUN50I_VE_CONFIG_*
++ * @num_surfaces: in, 1 to SUN50I_VE_MAX_SURFACES
++ * @status: out, enum sun50i_ve_status
++ * @luma_stride: out, bytes per luma row of a surface
++ * @luma_rows: out, luma rows in a surface (height rounded up to 16)
++ * @chroma_stride: out, bytes per interleaved CbCr row of a surface
++ * @chroma_offset: out, offset of the CbCr plane in a surface image
++ * @surface_bytes: out, size of a surface image (SURFACE_READ, SURFACE_WRITE)
++ * @stream_bytes: out, the largest frame ENCODE can return, 0 if no encoder.
++ *                ENCODE needs a stream_capacity of at least this.
++ * @reserved: zero
++ *
++ * A surface image is NV12: luma_rows rows of luma_stride bytes from offset
++ * 0, then luma_rows / 2 rows of chroma_stride bytes of interleaved Cb and Cr
++ * from chroma_offset. Rows and columns past the configured size are padding;
++ * the encoder codes them, and the SPS crops them.
++ *
++ * CONFIGURE frees all buffers of the session and allocates new ones, so all
++ * surfaces are zero, no reference picture and no pass exists after it, and
++ * pass numbers start again at 1. On failure the session is not configured.
++ */
++struct sun50i_ve_config {
++	__u32 width;
++	__u32 height;
++	__u32 flags;
++	__u32 num_surfaces;
++	__u32 status;
++	__u32 luma_stride;
++	__u32 luma_rows;
++	__u32 chroma_stride;
++	__u32 chroma_offset;
++	__u32 surface_bytes;
++	__u32 stream_bytes;
++	__u32 reserved[13];
++};
++
++/* JPEG chroma subsampling in sun50i_ve_decode.subsampling. */
++#define SUN50I_VE_JPEG_420		0
++#define SUN50I_VE_JPEG_422		1
++#define SUN50I_VE_JPEG_444		2
++
++/**
++ * struct sun50i_ve_decode - SUN50I_VE_IOC_DECODE
++ * @jpeg: in, user pointer to a complete JPEG frame (SOI to EOI)
++ * @jpeg_bytes: in, its size, 4 to max_jpeg_bytes
++ * @surface: in, index of the surface to write, below num_surfaces
++ * @flags: in, zero
++ * @status: out, enum sun50i_ve_status
++ * @width: out, frame width from the JPEG header, 0 if not parsed
++ * @height: out, frame height from the JPEG header, 0 if not parsed
++ * @subsampling: out, SUN50I_VE_JPEG_*, valid if width is not 0
++ * @hw_status: out, the decoder status register at the end
++ * @hw_time_ns: out, time from engine start to its interrupt
++ * @reserved: zero
++ *
++ * The frame must be baseline (SOF0), 8 bits, 3 components (Y, Cb, Cr),
++ * 4:2:0, 4:2:2 (2x1) or 4:4:4, interleaved in one scan, with the configured
++ * width and height. Restart markers are allowed. Missing Huffman tables are
++ * replaced by the standard tables (ITU-T T.81 Annex K), as in Motion JPEG.
++ * The surface always gets 4:2:0: the engine subsamples the chroma of 4:2:2
++ * and 4:4:4 frames (4:4:4 is not yet verified on hardware).
++ *
++ * On failure the surface content is undefined (it may hold part of the
++ * frame) but it never holds data from outside the session.
++ */
++struct sun50i_ve_decode {
++	__u64 jpeg;
++	__u32 jpeg_bytes;
++	__u32 surface;
++	__u32 flags;
++	__u32 status;
++	__u32 width;
++	__u32 height;
++	__u32 subsampling;
++	__u32 hw_status;
++	__u64 hw_time_ns;
++	__u32 reserved[8];
++};
++
++/* Flags in sun50i_ve_encode.flags. */
++/* Encode an I frame. Without it a P frame against the reference. */
++#define SUN50I_VE_ENC_KEY		(1U << 0)
++/* Use the engine's second (wider) motion search for a P frame. */
++#define SUN50I_VE_ENC_WIDE_SEARCH	(1U << 1)
++
++/**
++ * struct sun50i_ve_encode - SUN50I_VE_IOC_ENCODE
++ * @flags: in, SUN50I_VE_ENC_*
++ * @surface: in, index of the surface to encode, below num_surfaces
++ * @reference_pass: in, 0 to keep the reference, or the pass_id of an
++ *                  earlier pass whose picture becomes the reference before
++ *                  this pass runs (also for a key frame)
++ * @qp: in, 0 to 51, for the whole frame
++ * @cabac_init_idc: in, 0 to 2 (used for CABAC P frames only)
++ * @deblocking_filter_idc: in, disable_deblocking_filter_idc, 0 to 2
++ * @alpha_offset_div2: in, slice_alpha_c0_offset_div2, -6 to 6
++ * @beta_offset_div2: in, slice_beta_offset_div2, -6 to 6
++ * @num_units: in, 1 to SUN50I_VE_MAX_UNITS
++ * @unit_bits: in, the size in bits of each unit, 8 to
++ *             8 * SUN50I_VE_MAX_UNIT_BYTES; entries from num_units on are 0
++ * @headers: in, user pointer to the units, each starting on a byte boundary
++ *           and taking DIV_ROUND_UP(unit_bits[i], 8) bytes
++ * @stream: in, user pointer to the output buffer
++ * @stream_capacity: in, its size in bytes, at least stream_bytes
++ * @status: out, enum sun50i_ve_status
++ * @pass_id: out, the number of this pass, or 0 if it failed
++ * @bytes_used: out, bytes written to @stream
++ * @hw_status: out, the encoder status register at the end
++ * @stat: out, raw engine statistics registers 0xb50 (MAD), 0xb54 (residual
++ *        bits), 0xb58 (header bits) and 0xb5c (motion search). Their
++ *        meaning is engine specific and may change with the engine.
++ * @hw_time_ns: out, time from engine start to its interrupt
++ * @reserved: zero
++ *
++ * Units: each unit is MSB first: the NAL header byte, then the RBSP bits
++ * without emulation prevention bytes. The kernel copies the units once,
++ * writes the start code 00 00 00 01 and the header byte as they are, then
++ * the remaining bits with emulation prevention. A parameter set or SEI must
++ * include its rbsp_trailing_bits. The last unit, and only it, is the slice:
++ * nal_unit_type 5 or 1 for a key frame, 1 for a P frame. It ends with the
++ * last slice header element (no cabac_alignment_one_bit); the engine
++ * appends the slice data and its trailing bits. Other units must be of
++ * type 6 (SEI), 7 (SPS), 8 (PPS) or 9 (AUD). The output is an Annex B byte
++ * stream: each unit with its start code, the slice with its data.
++ *
++ * The headers must agree with the engine: frame_mbs_only_flag 1, frame
++ * cropping to the configured size, entropy_coding_mode_flag equal to
++ * SUN50I_VE_CONFIG_CABAC, num_ref_idx_l0_default_active 1,
++ * weighted_pred_flag 0, constrained_intra_pred_flag 0,
++ * chroma_qp_index_offset 0, deblocking_filter_control_present_flag 1, no
++ * transform_8x8_mode_flag and no scaling matrices; one slice per picture;
++ * in the slice header first_mb_in_slice 0, slice_qp_delta giving @qp, no
++ * num_ref_idx override, no ref_pic_list_modification, and the deblocking
++ * and cabac_init_idc values given here. The kernel does not parse the
++ * headers; a mismatch gives a stream that decodes wrong, nothing worse.
++ *
++ * Passes: each successful ENCODE is a pass with a new pass_id (1, 2, ...).
++ * A pass does not change the stream: a later ENCODE names it in
++ * @reference_pass to make its picture the reference, that is to say that
++ * user space sent that pass. So user space may encode a picture several
++ * times (for example at another QP) and send one result. The kernel keeps
++ * the pictures of the last max_passes passes made since the reference last
++ * changed; naming another pass gives SUN50I_VE_ST_NO_PASS, except that
++ * naming the pass that already is the reference is the same as 0. When a
++ * pass becomes the reference, all other passes are dropped. A failed
++ * ENCODE makes no pass and leaves the reference as it was. Of the kept
++ * passes it keeps the one that @reference_pass names (with 0, the newest
++ * one) and may drop the other. A P frame needs a reference: after
++ * CONFIGURE, the first sent pass must be a key frame.
++ *
++ * ENCODE only reads the surface and never changes it, so one decoded
++ * surface can be encoded any number of times.
++ */
++struct sun50i_ve_encode {
++	__u32 flags;
++	__u32 surface;
++	__u32 reference_pass;
++	__u32 qp;
++	__u32 cabac_init_idc;
++	__u32 deblocking_filter_idc;
++	__s32 alpha_offset_div2;
++	__s32 beta_offset_div2;
++	__u32 num_units;
++	__u32 unit_bits[SUN50I_VE_MAX_UNITS];
++	__u32 reserved0;
++	__u64 headers;
++	__u64 stream;
++	__u32 stream_capacity;
++	__u32 status;
++	__u32 pass_id;
++	__u32 bytes_used;
++	__u32 hw_status;
++	__u32 stat[4];
++	__u32 reserved1;
++	__u64 hw_time_ns;
++	__u32 reserved[8];
++};
++
++/**
++ * struct sun50i_ve_surface_io - SUN50I_VE_IOC_SURFACE_READ and _WRITE
++ * @data: in, user pointer to a surface image (see struct sun50i_ve_config)
++ * @bytes: in, its size, exactly surface_bytes
++ * @surface: in, the surface index, below num_surfaces
++ * @flags: in, zero
++ * @status: out, enum sun50i_ve_status
++ * @reserved: zero
++ */
++struct sun50i_ve_surface_io {
++	__u64 data;
++	__u32 bytes;
++	__u32 surface;
++	__u32 flags;
++	__u32 status;
++	__u32 reserved[4];
++};
++
++#define SUN50I_VE_IOC_MAGIC		0xBB
++
++#define SUN50I_VE_IOC_INFO \
++	_IOR(SUN50I_VE_IOC_MAGIC, 0, struct sun50i_ve_info)
++#define SUN50I_VE_IOC_CONFIGURE \
++	_IOWR(SUN50I_VE_IOC_MAGIC, 1, struct sun50i_ve_config)
++#define SUN50I_VE_IOC_DECODE \
++	_IOWR(SUN50I_VE_IOC_MAGIC, 2, struct sun50i_ve_decode)
++#define SUN50I_VE_IOC_ENCODE \
++	_IOWR(SUN50I_VE_IOC_MAGIC, 3, struct sun50i_ve_encode)
++#define SUN50I_VE_IOC_SURFACE_WRITE \
++	_IOWR(SUN50I_VE_IOC_MAGIC, 4, struct sun50i_ve_surface_io)
++#define SUN50I_VE_IOC_SURFACE_READ \
++	_IOWR(SUN50I_VE_IOC_MAGIC, 5, struct sun50i_ve_surface_io)
++
++#endif /* _UAPI_LINUX_SUN50I_VE_H */
+-- 
+2.56.0
+
