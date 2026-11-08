@@ -1,0 +1,205 @@
+package auth
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+var fast = Params{Memory: 1024, Time: 1, Threads: 1, KeyLen: 32, SaltLen: 16}
+
+func TestHashVerify(t *testing.T) {
+	h, err := Hash("correct horse", fast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(h, "$argon2id$v=19$m=1024,t=1,p=1$") {
+		t.Fatalf("hash format %q", h)
+	}
+	if ok, err := Verify(h, "correct horse"); !ok || err != nil {
+		t.Fatalf("verify good: %v %v", ok, err)
+	}
+	if ok, _ := Verify(h, "correct horsE"); ok {
+		t.Fatal("verify bad password succeeded")
+	}
+	h2, _ := Hash("correct horse", fast)
+	if h == h2 {
+		t.Fatal("salt not random")
+	}
+	for _, bad := range []string{"", "$argon2i$v=19$m=1,t=1,p=1$AAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAA", "$argon2id$v=19$m=x$a$b", h[:len(h)-30]} {
+		if ok, err := Verify(bad, "x"); ok || err == nil {
+			t.Errorf("Verify(%q) = %v, %v", bad, ok, err)
+		}
+	}
+}
+
+func TestDefaultParamsVerify(t *testing.T) {
+	if testing.Short() {
+		t.Skip()
+	}
+	h, err := Hash("pw", DefaultParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := Verify(h, "pw"); !ok {
+		t.Fatal("default params round trip failed")
+	}
+}
+
+func TestPasswdFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "sub", "passwd")
+	h, _ := Hash("a", fast)
+	if err := SetPassword(p, "admin", h); err != nil {
+		t.Fatal(err)
+	}
+	h2, _ := Hash("b", fast)
+	if err := SetPassword(p, "ops", h2); err != nil {
+		t.Fatal(err)
+	}
+	h3, _ := Hash("c", fast)
+	if err := SetPassword(p, "admin", h3); err != nil {
+		t.Fatal(err)
+	}
+	u, err := ReadUsers(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u) != 2 || u["admin"] != h3 || u["ops"] != h2 {
+		t.Fatalf("users %v", u)
+	}
+	fi, _ := os.Stat(p)
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+	if err := SetPassword(p, "bad:name", h); err == nil {
+		t.Fatal("accepted bad user name")
+	}
+	os.WriteFile(p, []byte("admin:plaintext\n"), 0o600)
+	if _, err := ReadUsers(p); err == nil {
+		t.Fatal("accepted non-argon2id entry")
+	}
+}
+
+func TestSessions(t *testing.T) {
+	now := time.Unix(1000, 0)
+	s := NewSessions(time.Hour, 3*time.Hour)
+	s.now = func() time.Time { return now }
+	tok, sess := s.Create("admin")
+	if len(tok) < 40 || sess.CSRF == "" || sess.CSRF == tok {
+		t.Fatal("weak tokens")
+	}
+	if got, ok := s.Get(tok); !ok || got != sess {
+		t.Fatal("get failed")
+	}
+	if _, ok := s.Get(tok + "x"); ok {
+		t.Fatal("wrong token accepted")
+	}
+	if _, ok := s.Get(""); ok {
+		t.Fatal("empty token accepted")
+	}
+	now = now.Add(50 * time.Minute)
+	if _, ok := s.Get(tok); !ok {
+		t.Fatal("expired too early")
+	}
+	now = now.Add(50 * time.Minute)
+	if _, ok := s.Get(tok); !ok {
+		t.Fatal("idle timer not refreshed")
+	}
+	now = now.Add(61 * time.Minute)
+	if _, ok := s.Get(tok); ok {
+		t.Fatal("idle session not expired")
+	}
+	tok, _ = s.Create("admin")
+	for i := 0; i < 4; i++ {
+		now = now.Add(50 * time.Minute)
+		s.Get(tok)
+	}
+	if _, ok := s.Get(tok); ok {
+		t.Fatal("absolute lifetime not enforced")
+	}
+	tok, _ = s.Create("admin")
+	s.Delete(tok)
+	if _, ok := s.Get(tok); ok {
+		t.Fatal("deleted session alive")
+	}
+	tok, _ = s.Create("ops")
+	s.DeleteUser("ops")
+	if _, ok := s.Get(tok); ok {
+		t.Fatal("DeleteUser left session")
+	}
+	s.Create("a")
+	now = now.Add(2 * time.Hour)
+	s.Sweep()
+	if s.Len() != 0 {
+		t.Fatalf("sweep left %d", s.Len())
+	}
+}
+
+func TestCSRF(t *testing.T) {
+	s := NewSessions(time.Hour, time.Hour)
+	_, a := s.Create("x")
+	_, b := s.Create("x")
+	if !a.CheckCSRF(a.CSRF) {
+		t.Fatal("own token rejected")
+	}
+	if a.CheckCSRF(b.CSRF) || a.CheckCSRF("") || a.CheckCSRF(a.CSRF[:10]) {
+		t.Fatal("foreign token accepted")
+	}
+}
+
+func TestLimiter(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := NewLimiter(3, time.Minute, 10*time.Second)
+	l.now = func() time.Time { return now }
+	for i := 0; i < 2; i++ {
+		if ok, _ := l.Allow("ip"); !ok {
+			t.Fatal("blocked early")
+		}
+		l.Fail("ip")
+	}
+	l.Fail("ip")
+	if ok, wait := l.Allow("ip"); ok || wait != 10*time.Second {
+		t.Fatalf("not locked: %v %v", ok, wait)
+	}
+	if ok, _ := l.Allow("other"); !ok {
+		t.Fatal("other key blocked")
+	}
+	now = now.Add(11 * time.Second)
+	if ok, _ := l.Allow("ip"); !ok {
+		t.Fatal("lockout did not end")
+	}
+	l.Fail("ip")
+	l.Fail("ip")
+	l.Fail("ip")
+	if _, wait := l.Allow("ip"); wait != 20*time.Second {
+		t.Fatalf("second lockout %v, want doubled", wait)
+	}
+	l.Success("ip")
+	if ok, _ := l.Allow("ip"); !ok {
+		t.Fatal("success did not clear")
+	}
+	l.Fail("slow")
+	now = now.Add(2 * time.Minute)
+	l.Fail("slow")
+	now = now.Add(2 * time.Minute)
+	l.Fail("slow")
+	if ok, _ := l.Allow("slow"); !ok {
+		t.Fatal("failures outside the window counted")
+	}
+}
+
+func TestLimiterCap(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := NewLimiter(1, time.Minute, time.Minute)
+	l.now = func() time.Time { return now }
+	for i := 0; i < 20; i++ {
+		l.Fail("k")
+		_, wait := l.Allow("k")
+		if wait > l.MaxLockout {
+			t.Fatalf("lockout %v above cap", wait)
+		}
+		now = now.Add(wait)
+	}
+}

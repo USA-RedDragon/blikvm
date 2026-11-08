@@ -1,0 +1,120 @@
+package auth
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"sync"
+	"time"
+)
+
+// Session is a logged in browser.
+type Session struct {
+	User    string
+	CSRF    string
+	Created time.Time
+	seen    time.Time
+}
+
+// Sessions keeps sessions in memory. They do not survive a restart.
+type Sessions struct {
+	idle, max time.Duration
+	now       func() time.Time
+
+	mu sync.Mutex
+	m  map[[32]byte]*Session
+}
+
+// NewSessions returns a store with the given idle and absolute lifetimes.
+func NewSessions(idle, max time.Duration) *Sessions {
+	return &Sessions{idle: idle, max: max, now: time.Now, m: map[[32]byte]*Session{}}
+}
+
+func randToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func key(token string) [32]byte { return sha256.Sum256([]byte(token)) }
+
+// Create starts a session and returns its secret token.
+func (s *Sessions) Create(user string) (string, *Session) {
+	tok := randToken()
+	now := s.now()
+	sess := &Session{User: user, CSRF: randToken(), Created: now, seen: now}
+	s.mu.Lock()
+	s.m[key(tok)] = sess
+	s.mu.Unlock()
+	return tok, sess
+}
+
+func (s *Sessions) expired(sess *Session, now time.Time) bool {
+	return now.Sub(sess.seen) > s.idle || now.Sub(sess.Created) > s.max
+}
+
+// Get returns the live session for token and refreshes its idle timer.
+func (s *Sessions) Get(token string) (*Session, bool) {
+	if token == "" {
+		return nil, false
+	}
+	k := key(token)
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.m[k]
+	if !ok {
+		return nil, false
+	}
+	if s.expired(sess, now) {
+		delete(s.m, k)
+		return nil, false
+	}
+	sess.seen = now
+	return sess, true
+}
+
+// Delete ends the session for token.
+func (s *Sessions) Delete(token string) {
+	s.mu.Lock()
+	delete(s.m, key(token))
+	s.mu.Unlock()
+}
+
+// DeleteUser ends every session of user.
+func (s *Sessions) DeleteUser(user string) {
+	s.mu.Lock()
+	for k, v := range s.m {
+		if v.User == user {
+			delete(s.m, k)
+		}
+	}
+	s.mu.Unlock()
+}
+
+// Sweep removes expired sessions.
+func (s *Sessions) Sweep() {
+	now := s.now()
+	s.mu.Lock()
+	for k, v := range s.m {
+		if s.expired(v, now) {
+			delete(s.m, k)
+		}
+	}
+	s.mu.Unlock()
+}
+
+// Len returns the number of stored sessions.
+func (s *Sessions) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.m)
+}
+
+// CheckCSRF reports whether token matches the session's CSRF token.
+func (sess *Session) CheckCSRF(token string) bool {
+	return token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(sess.CSRF)) == 1
+}
