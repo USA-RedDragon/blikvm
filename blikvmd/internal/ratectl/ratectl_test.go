@@ -303,3 +303,11 @@ func TestOverflowRetries(t *testing.T) {
 		t.Fatal("second retry allowed")
 	}
 }
+
+func TestRetryEndsRefinement(t *testing.T) {
+	c := New(cfg(8_000_000))
+	n, ok := c.Check(Decision{Type: P, QP: 10, Budget: 1000, Refine: true, Step: 2}, 10_000_000)
+	if !ok || n.Refine || n.Step != 0 {
+		t.Fatalf("%+v %v", n, ok)
+	}
+}

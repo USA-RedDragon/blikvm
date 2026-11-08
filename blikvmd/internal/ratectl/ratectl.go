@@ -298,6 +298,7 @@ func (c *Controller) Overflow(d Decision) (Decision, bool) {
 
 func (c *Controller) retry(d Decision, step int) Decision {
 	n := d
+	n.Refine, n.Step = false, 0
 	n.QP = c.clamp(d.QP + max(1, step))
 	n.Attempt++
 	c.stats.Retries++
