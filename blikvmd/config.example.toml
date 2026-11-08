@@ -6,6 +6,9 @@ data_dir = "/var/lib/blikvmd"
 
 [server]
 listen = ":443"
+# Plain HTTP address that only answers with a redirect to HTTPS.
+# Set to "" to turn it off.
+http_redirect = ":80"
 
 [tls]
 # Leave both empty to use a self-signed certificate that blikvmd creates in

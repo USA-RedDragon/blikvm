@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -395,6 +396,16 @@ func serve(args []string) error {
 	srv.SetupCode()
 
 	hs := newHTTPServer(c.Server.Listen, srv, cert, logger)
+	var rs *http.Server
+	if c.Server.HTTPRedirect != "" {
+		rs = newRedirectServer(c.Server.HTTPRedirect, c.Server.Listen, logger)
+		go func() {
+			logger.Info("redirecting plain HTTP to HTTPS", "addr", c.Server.HTTPRedirect)
+			if err := rs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Warn("HTTP redirect listener stopped", "err", err)
+			}
+		}()
+	}
 	errc := make(chan error, 1)
 	go func() {
 		logger.Info("listening", "addr", c.Server.Listen, "version", version)
@@ -407,6 +418,9 @@ func serve(args []string) error {
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	_ = hs.Shutdown(sctx)
+	if rs != nil {
+		_ = rs.Shutdown(sctx)
+	}
 	cancel()
 	_ = hs.Close()
 	stop()
@@ -440,6 +454,31 @@ func newHTTPServer(addr string, h http.Handler, cert tls.Certificate, logger *sl
 			Certificates: []tls.Certificate{cert},
 			NextProtos:   []string{"http/1.1"},
 		},
+	}
+}
+
+// newRedirectServer returns the plain HTTP server that only redirects to
+// the HTTPS listener at httpsAddr.
+func newRedirectServer(addr, httpsAddr string, logger *slog.Logger) *http.Server {
+	_, port, err := net.SplitHostPort(httpsAddr)
+	if err != nil {
+		port = "443"
+	}
+	fallback := func() string {
+		if ips := sysinfo.IPv4s(); len(ips) > 0 {
+			return ips[0]
+		}
+		return ""
+	}
+	return &http.Server{
+		Addr:              addr,
+		Handler:           web.Redirect(port, fallback),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       5 * time.Second,
+		WriteTimeout:      5 * time.Second,
+		IdleTimeout:       10 * time.Second,
+		MaxHeaderBytes:    8 << 10,
+		ErrorLog:          log.New(slogWriter{logger}, "", 0),
 	}
 }
 

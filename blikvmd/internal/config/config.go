@@ -46,6 +46,9 @@ type Config struct {
 // Server holds the HTTPS listener settings.
 type Server struct {
 	Listen string `toml:"listen"`
+	// HTTPRedirect is a plain HTTP address that only redirects to HTTPS.
+	// Empty turns it off.
+	HTTPRedirect string `toml:"http_redirect"`
 }
 
 // TLS names an operator-provided certificate. Empty means self-signed.
@@ -130,7 +133,7 @@ type Screen struct {
 func Default() Config {
 	return Config{
 		DataDir: "/var/lib/blikvmd",
-		Server:  Server{Listen: ":443"},
+		Server:  Server{Listen: ":443", HTTPRedirect: ":80"},
 		Auth: Auth{
 			SessionIdle:   Duration{12 * time.Hour},
 			SessionMax:    Duration{7 * 24 * time.Hour},

@@ -66,6 +66,7 @@ Important keys:
 | --- | --- | --- |
 | `data_dir` | `/var/lib/blikvmd` | State directory |
 | `server.listen` | `:443` | HTTPS listen address |
+| `server.http_redirect` | `:80` | Plain HTTP address that only redirects to HTTPS; empty turns it off |
 | `tls.cert`, `tls.key` | empty | PEM certificate and key. Empty means self-signed |
 | `video.width`, `video.height`, `video.fps` | 1920, 1080, 30 | Capture mode. If the device does not offer the rate, the next lower rate is used |
 | `video.drop_same_frames` | 30 | Drop up to N identical frames in a row; 0 sends all |
@@ -128,7 +129,8 @@ WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, 
 
 ## Security model
 
-- HTTPS only. There is no plain HTTP listener. TLS 1.2 or later.
+- HTTPS only, TLS 1.2 or later. A plain HTTP listener on port 80 (`server.http_redirect`) answers every request with a 308 redirect to the same path on HTTPS and serves nothing else. If the Host header is missing or not a plain host name or IP address, the redirect goes to the box's own IPv4 address.
+- No HSTS header: browsers would then refuse to open the box at all when its certificate is self-signed or replaced by one they do not trust, with no way to click through.
 - There is no default password. Until a password is set (on the setup page with the code from the front screen, or with `blikvmd passwd`), only the setup page works.
 - Passwords are stored as argon2id hashes (64 MiB, 3 passes, 4 lanes, RFC 9106). Only one hash runs at a time, so login attempts cannot exhaust the 1 GiB of RAM. Unknown users take the same time as known users.
 - Failed logins are limited per client IP: after `auth.login_attempts` failures within `auth.login_window`, the IP is locked out for `auth.login_lockout`, doubling for each lockout in a row, up to 30 minutes.
