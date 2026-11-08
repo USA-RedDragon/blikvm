@@ -316,7 +316,7 @@ func serve(args []string) error {
 				}
 				if atxCtl != nil {
 					a := atxCtl.State()
-					st.ATX, st.PowerLED = a.PowerLED || a.Error == "", a.PowerLED
+					st.ATX, st.PowerLED = a.HasLEDs, a.PowerLED
 				}
 				return st
 			}

@@ -59,6 +59,7 @@ var ErrUnknownAction = errors.New("atx: unknown action")
 type State struct {
 	Enabled  bool   `json:"enabled"`
 	Mode     string `json:"mode"`
+	HasLEDs  bool   `json:"has_leds"`
 	PowerLED bool   `json:"power_led"`
 	HDDLED   bool   `json:"hdd_led"`
 	Busy     bool   `json:"busy"`
@@ -157,7 +158,7 @@ func (a *ATX) done() {
 // State reads the LEDs.
 func (a *ATX) State() State {
 	a.mu.Lock()
-	s := State{Enabled: a.lines.Power != nil || a.lines.Reset != nil, Mode: a.mode, Busy: a.busy}
+	s := State{Enabled: a.lines.Power != nil || a.lines.Reset != nil, Mode: a.mode, Busy: a.busy, HasLEDs: a.lines.PowerLED != nil}
 	a.mu.Unlock()
 	var errs []error
 	if a.lines.PowerLED != nil {
