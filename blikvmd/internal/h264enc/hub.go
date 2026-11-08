@@ -64,7 +64,7 @@ func (o *Options) defaults() {
 		o.DefaultBitrate = 8_000_000
 	}
 	if o.MaxBitrate <= 0 {
-		o.MaxBitrate = max(o.DefaultBitrate, 20_000_000)
+		o.MaxBitrate = max(o.DefaultBitrate, 50_000_000)
 	}
 	if o.MinBitrate <= 0 {
 		o.MinBitrate = 500_000
@@ -143,6 +143,27 @@ type Stats struct {
 	Errors     uint64  `json:"errors"`
 	Drops      uint64  `json:"viewer_drops"`
 	Error      string  `json:"error,omitempty"`
+	// Limit says what sets Target: "preset", "minimum", or the link
+	// estimate reason of the viewer with the lowest rate.
+	Limit string `json:"limit,omitempty"`
+	// Links describes each viewer's link.
+	Links []LinkStats `json:"links,omitempty"`
+}
+
+// LinkStats is a transport's view of one viewer's link.
+type LinkStats struct {
+	Transport string `json:"transport"`
+	Preset    string `json:"preset,omitempty"`
+	// Ceiling is the preset's rate, Estimate the link estimate, both in
+	// bit/s. Reason says why the estimate last changed or holds.
+	Ceiling  int     `json:"ceiling"`
+	Estimate int     `json:"estimate"`
+	Reason   string  `json:"reason"`
+	QueueMs  float64 `json:"queue_ms"`
+	LinkRate int     `json:"link_rate,omitempty"`
+	SentRate int     `json:"sent_rate"`
+	Feedback bool    `json:"feedback"`
+	Drops    uint64  `json:"drops"`
 }
 
 // ErrTooManyViewers is returned by Join when MaxViewers are connected.
@@ -189,6 +210,15 @@ type Viewer struct {
 	bitrate int
 	limit   int
 	drops   uint64
+	link    *LinkStats
+}
+
+// Report publishes the transport's view of the link for Stats.
+func (v *Viewer) Report(l LinkStats) {
+	v.h.mu.Lock()
+	l.Drops = v.drops
+	v.link = &l
+	v.h.mu.Unlock()
 }
 
 // Join adds a viewer that asks for bitrate bits per second (0 for the
@@ -383,6 +413,33 @@ func (h *Hub) Stats() Stats {
 	s := h.stats
 	s.Running = h.running
 	s.Viewers = len(h.viewers)
+	s.Limit = "preset"
+	best := -1
+	for v := range h.viewers {
+		b := v.bitrate
+		if b <= 0 {
+			b = h.opt.DefaultBitrate
+		}
+		limited := v.limit > 0 && v.limit < b
+		if limited {
+			b = v.limit
+		}
+		if v.link != nil {
+			s.Links = append(s.Links, *v.link)
+		}
+		if best < 0 || b < best {
+			best = b
+			s.Limit = "preset"
+			if limited && v.link != nil {
+				s.Limit = v.link.Reason
+			} else if limited {
+				s.Limit = "link estimate"
+			}
+		}
+	}
+	if best >= 0 && best < h.opt.MinBitrate {
+		s.Limit = "minimum"
+	}
 	if n := len(h.window); n > 1 && s.Running {
 		span := h.window[n-1].t.Sub(h.window[0].t).Seconds()
 		if span > 0 {
