@@ -1,7 +1,5 @@
-setenv rootfstype "ext4"
+setenv bootargs "console=ttyS0,115200 root=/dev/mmcblk0p2 rootfstype=ext4 rootwait usb-storage.quirks=0x2537:0x1066:u,0x2537:0x1068:u"
 
-load mmc 0 0x45000000 boot/Image
-load mmc 0 0x49000000 boot/sun50i-h616-mangopi-mcore.dtb
-setenv bootargs console=ttyS0,115200 earlyprintk root=/dev/mmcblk0p2 rootwait usb-storage.quirks=0x2537:0x1066:u,0x2537:0x1068:u
-
-booti 0x45000000 - 0x49000000
+load ${devtype} ${devnum}:${distro_bootpart} ${kernel_addr_r} ${prefix}Image
+load ${devtype} ${devnum}:${distro_bootpart} ${fdt_addr_r} ${prefix}sun50i-h616-mangopi-mcore.dtb
+booti ${kernel_addr_r} - ${fdt_addr_r}
