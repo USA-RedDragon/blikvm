@@ -194,6 +194,7 @@ type Session struct {
 	delays  bwe.DelayTracker
 	queue   time.Duration
 	rate    float64
+	sendMs  float64
 	lastFB  time.Time
 	lastUp  time.Time
 }
@@ -388,6 +389,7 @@ func (c *Session) send(v *h264enc.Viewer) {
 				c.keyAt, c.keySize = time.Now(), len(au.Data)
 				c.mu.Unlock()
 			}
+			start := time.Now()
 			ts := RTPTimestamp(au.Capture)
 			payloads := pay.Payload(rtpMTU, au.Data)
 			for i, p := range payloads {
@@ -398,7 +400,20 @@ func (c *Session) send(v *h264enc.Viewer) {
 					break
 				}
 			}
+			c.mu.Lock()
+			avgMs(&c.sendMs, time.Since(start))
+			c.mu.Unlock()
 		}
+	}
+}
+
+// avgMs moves a moving average in milliseconds a tenth of the way to d.
+func avgMs(a *float64, d time.Duration) {
+	ms := float64(d.Microseconds()) / 1000
+	if *a == 0 {
+		*a = ms
+	} else {
+		*a += 0.1 * (ms - *a)
 	}
 }
 
@@ -444,7 +459,7 @@ func (c *Session) updateLocked(f bwe.Feedback) {
 	c.viewer.SetLimit(e)
 	c.viewer.Report(h264enc.LinkStats{Transport: "webrtc", Preset: c.rates.Preset, Ceiling: c.rates.Ceiling, Estimate: e,
 		Reason: c.ctl.Reason(), SentRate: int(f.Sent), LinkRate: int(c.rate),
-		QueueMs: float64(c.queue.Microseconds()) / 1000, Feedback: f.Now.Sub(c.lastFB) < time.Second})
+		QueueMs: float64(c.queue.Microseconds()) / 1000, Feedback: f.Now.Sub(c.lastFB) < time.Second, SendMs: c.sendMs})
 }
 
 // control updates the estimate every 250 ms while no feedback arrives, so

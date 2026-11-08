@@ -742,6 +742,7 @@ function debugSections(br, l) {
         ["measured link rate", fmtRate(k.link_rate)],
         ["sent", fmtRate(k.sent_rate)],
         ["queue", `${fmtF(k.queue_ms)} ms`],
+        ["send per frame", `${fmtF(k.send_ms)} ms`],
         ["feedback", k.feedback ? "yes" : "no"],
         [k.reason, "", "note"],
       ]]);

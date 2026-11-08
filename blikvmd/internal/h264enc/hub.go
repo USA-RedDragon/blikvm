@@ -173,6 +173,9 @@ type LinkStats struct {
 	SentRate int     `json:"sent_rate"`
 	Feedback bool    `json:"feedback"`
 	Drops    uint64  `json:"drops"`
+	// SendMs is the time to hand one frame to the network (WebRTC:
+	// packetize, encrypt and send; WebSocket: write both messages).
+	SendMs float64 `json:"send_ms"`
 }
 
 // ErrTooManyViewers is returned by Join when MaxViewers are connected.

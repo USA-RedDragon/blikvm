@@ -104,6 +104,7 @@ type videoConn struct {
 	queue    time.Duration
 	linkRate float64
 	sentRate float64
+	sendMs   float64
 }
 
 func (v *videoConn) send(msg any) error {
@@ -435,8 +436,14 @@ func (v *videoConn) pump(vw *h264enc.Viewer) {
 			if err != nil {
 				return
 			}
-			blocked := time.Since(now) > 100*time.Millisecond
+			took := time.Since(now)
+			blocked := took > 100*time.Millisecond
 			v.mu.Lock()
+			if v.sendMs == 0 {
+				v.sendMs = float64(took.Microseconds()) / 1000
+			} else {
+				v.sendMs += 0.1 * (float64(took.Microseconds())/1000 - v.sendMs)
+			}
 			v.sent += len(hdr) + len(au.Data)
 			if blocked || len(vw.C()) >= 3 {
 				v.backlog = true
@@ -488,6 +495,6 @@ func (v *videoConn) updateLocked(f bwe.Feedback) {
 	v.viewer.Report(h264enc.LinkStats{
 		Transport: "webcodecs", Preset: v.preset, Ceiling: v.ceiling, Estimate: e, Reason: v.est.Reason(),
 		QueueMs: float64(v.queue.Microseconds()) / 1000, LinkRate: int(v.linkRate), SentRate: int(v.sentRate),
-		Feedback: !v.lastFB.IsZero() && f.Now.Sub(v.lastFB) < time.Second,
+		Feedback: !v.lastFB.IsZero() && f.Now.Sub(v.lastFB) < time.Second, SendMs: v.sendMs,
 	})
 }
