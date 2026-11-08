@@ -237,6 +237,11 @@ func (c *Config) finish() error {
 	if c.Auth.LoginAttempts < 1 {
 		return errors.New("auth.login_attempts must be at least 1")
 	}
+	for _, d := range []Duration{c.ATX.PowerShort, c.ATX.PowerLong, c.ATX.ResetPress} {
+		if d.Duration < 50*time.Millisecond || d.Duration > 15*time.Second {
+			return errors.New("atx press durations must be between 50ms and 15s")
+		}
+	}
 	if c.Screen.Interval.Duration < 500*time.Millisecond {
 		return errors.New("screen.interval must be at least 500ms")
 	}

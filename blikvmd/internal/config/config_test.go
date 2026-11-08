@@ -71,6 +71,8 @@ func TestParseErrors(t *testing.T) {
 		"few buffers":   "[video]\nbuffers = 1",
 		"fast screen":   "[screen]\ninterval = \"10ms\"",
 		"zero attempts": "[auth]\nlogin_attempts = 0",
+		"zero press":    "[atx]\nreset = \"0s\"",
+		"endless press": "[atx]\npower_long = \"1m\"",
 	}
 	for name, text := range cases {
 		c := Default()
