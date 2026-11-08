@@ -291,3 +291,15 @@ func TestOverfullBufferSkips(t *testing.T) {
 		t.Fatalf("%d frames skipped while 2 Mbit drain at 1 Mbit/s", skipped)
 	}
 }
+
+func TestOverflowRetries(t *testing.T) {
+	c := New(cfg(8_000_000))
+	d := c.Plan(time.Unix(1000, 0), true)
+	n, ok := c.Overflow(d)
+	if !ok || n.QP < d.QP+6 || n.Attempt != 1 || n.Type != IDR {
+		t.Fatalf("%+v %v", n, ok)
+	}
+	if _, ok := c.Overflow(n); ok {
+		t.Fatal("second retry allowed")
+	}
+}

@@ -278,12 +278,30 @@ func (c *Controller) Check(d Decision, bits int) (Decision, bool) {
 		return d, false
 	}
 	c.learn(d, bits)
-	step := int(math.Ceil(6 * math.Log2(float64(bits)/math.Max(1, float64(d.Budget)))))
+	return c.retry(d, int(math.Ceil(6*math.Log2(float64(bits)/math.Max(1, float64(d.Budget)))))), true
+}
+
+// Overflow handles a frame that did not fit the engine's stream buffer.
+// It returns the decision to code it again at least 6 QP higher, or false
+// if no retry is left.
+func (c *Controller) Overflow(d Decision) (Decision, bool) {
+	if d.Type == Skip || d.Attempt >= c.cfg.Retries || d.QP >= c.cfg.QPMax {
+		return d, false
+	}
+	if d.Type == IDR {
+		c.cI *= 4
+	} else {
+		c.cP *= 4
+	}
+	return c.retry(d, 6), true
+}
+
+func (c *Controller) retry(d Decision, step int) Decision {
 	n := d
 	n.QP = c.clamp(d.QP + max(1, step))
 	n.Attempt++
 	c.stats.Retries++
-	return n, true
+	return n
 }
 
 // Commit records the frame that was sent.
