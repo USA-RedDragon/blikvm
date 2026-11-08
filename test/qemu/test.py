@@ -9,6 +9,15 @@ import threading
 import time
 
 OUT = "/out"
+
+
+def read_disk_id():
+    with open(os.path.join(OUT, "sdcard.img"), "rb") as f:
+        f.seek(440)
+        return f"{int.from_bytes(f.read(4), 'little'):08x}"
+
+
+DISK_ID = read_disk_id()
 WORK = "/work"
 QEMU_DIR = "/qemu"
 CARD = f"{WORK}/card.img"
@@ -221,7 +230,7 @@ def first_boot(q):
     bad = re.findall(r"^\s*(\S+)\s+\[\s*(crashed|failed|stopped|starting|inactive)\s*\]", out, re.M)
     check("every sysinit, boot and default service is started", not bad, str(bad))
     rc, out = ssh("cat /proc/cmdline")
-    check("kernel booted slot A with PARTUUID root", "blikvm.slot=A" in out and "root=PARTUUID=b1c0ffee-02" in out, out.strip())
+    check("kernel booted slot A with PARTUUID root", "blikvm.slot=A" in out and f"root=PARTUUID={DISK_ID}-02" in out, out.strip())
     rc, out = ssh("grep ' / ' /proc/mounts")
     check("root is squashfs mounted read-only", re.search(r" / squashfs ro[ ,]", out), out.strip())
     rc, out = ssh("touch /etc/x", check_rc=False)
