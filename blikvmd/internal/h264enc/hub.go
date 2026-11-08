@@ -138,13 +138,20 @@ type Stats struct {
 	QP         int     `json:"qp"`
 	BufferFill float64 `json:"buffer_fill"`
 	EncodeMs   float64 `json:"encode_ms"`
-	Frames     uint64  `json:"frames"`
-	IDRs       uint64  `json:"idrs"`
-	Skips      uint64  `json:"skips"`
-	Retries    uint64  `json:"retries"`
-	Errors     uint64  `json:"errors"`
-	Drops      uint64  `json:"viewer_drops"`
-	Error      string  `json:"error,omitempty"`
+	// DecodeMs is the JPEG decode time per changed frame, WaitMs the time
+	// from the capture read until the encoder takes the frame, and
+	// FrameMs the time from the capture read to a finished access unit;
+	// all are moving averages.
+	DecodeMs float64 `json:"decode_ms"`
+	WaitMs   float64 `json:"wait_ms"`
+	FrameMs  float64 `json:"frame_ms"`
+	Frames   uint64  `json:"frames"`
+	IDRs     uint64  `json:"idrs"`
+	Skips    uint64  `json:"skips"`
+	Retries  uint64  `json:"retries"`
+	Errors   uint64  `json:"errors"`
+	Drops    uint64  `json:"viewer_drops"`
+	Error    string  `json:"error,omitempty"`
 	// Limit says what sets Target: "preset", "minimum", or the link
 	// estimate reason of the viewer with the lowest rate.
 	Limit string `json:"limit,omitempty"`

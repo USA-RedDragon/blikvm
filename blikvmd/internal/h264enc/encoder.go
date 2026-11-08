@@ -131,7 +131,22 @@ func (e *encoder) setup(w, h int) bool {
 	return true
 }
 
+// avg moves a moving average a tenth of the way to v.
+func avg(a *float64, v time.Duration) {
+	ms := float64(v.Microseconds()) / 1000
+	if *a == 0 {
+		*a = ms
+	} else {
+		*a += 0.1 * (ms - *a)
+	}
+}
+
 func (e *encoder) frame(f *stream.Frame) {
+	if !f.Dequeued.IsZero() {
+		e.h.mu.Lock()
+		avg(&e.h.stats.WaitMs, time.Since(f.Dequeued))
+		e.h.mu.Unlock()
+	}
 	w, h, ok := JPEGSize(f.Data)
 	if !ok {
 		return
@@ -164,6 +179,11 @@ func (e *encoder) frame(f *stream.Frame) {
 	}
 	e.seq++
 	au.Seq, au.Capture, au.Dequeued, au.Encoded, au.Config = e.seq, f.Time, f.Dequeued, time.Now(), e.cfg
+	if !f.Dequeued.IsZero() && !au.Skip {
+		e.h.mu.Lock()
+		avg(&e.h.stats.FrameMs, au.Encoded.Sub(f.Dequeued))
+		e.h.mu.Unlock()
+	}
 	e.h.publish(au, e.rc.Stats())
 }
 
@@ -172,7 +192,13 @@ func (e *encoder) decode(f *stream.Frame) bool {
 	if e.surface == 0 {
 		s = 1
 	}
+	start := time.Now()
 	res, err := e.eng.Decode(f.Data, s)
+	if err == nil {
+		e.h.mu.Lock()
+		avg(&e.h.stats.DecodeMs, time.Since(start))
+		e.h.mu.Unlock()
+	}
 	switch {
 	case errors.Is(err, ve.StatusJPEGSize):
 		e.h.log.Info("capture size changed", "width", res.Width, "height", res.Height)
