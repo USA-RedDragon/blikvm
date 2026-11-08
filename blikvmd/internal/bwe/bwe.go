@@ -1,0 +1,247 @@
+// Package bwe estimates how much bit rate a viewer's link carries without
+// queuing, in the style of real-time video calls: it raises the rate while
+// the delay stays flat and the encoder has content to fill the rate, cuts
+// it quickly when a standing queue, loss or a sender backlog appears, and
+// raises it slowly near the rate where congestion was last seen. While the
+// encoder sends less than the estimate (a still picture), the estimate is
+// held, because a quiet link says nothing about its capacity.
+package bwe
+
+import (
+	"time"
+)
+
+// Config sets up a controller. Rates are in bit/s.
+type Config struct {
+	// Start is the first estimate. Without a delay detector the estimate
+	// never rises above it.
+	Start int
+	// Min and Max bound the estimate. Max is the user's ceiling.
+	Min, Max int
+	// QueueTarget is the standing queue delay that counts as congestion.
+	// 0 means 10 ms.
+	QueueTarget time.Duration
+	// DecreaseGap is the shortest time between two decreases. 0 means
+	// 500 ms.
+	DecreaseGap time.Duration
+	// Hold is how long the estimate stays after a decrease. 0 means 1 s.
+	Hold time.Duration
+	// FastGrowth and SlowGrowth are the growth per second far from and
+	// near the rate of the last congestion. 0 means 0.15 and 0.05.
+	FastGrowth, SlowGrowth float64
+}
+
+// Feedback is what the transport saw since the last update.
+type Feedback struct {
+	Now time.Time
+	// Sent is the rate the sender put out since the last update.
+	Sent float64
+	// Received is the rate the receiver reported, or 0 if unknown.
+	Received float64
+	// QueueDelay is the standing queue delay: the smallest one-way delay
+	// in the interval minus the smallest one-way delay seen recently.
+	// HasDelay says it is valid.
+	QueueDelay time.Duration
+	HasDelay   bool
+	// Overuse is an external delay detector (GCC) seeing a rising delay;
+	// Underuse is the same detector seeing the queue drain.
+	Overuse, Underuse bool
+	// Detector says some delay detector reports (HasDelay or a GCC
+	// estimator); without one the estimate only recovers up to Start.
+	Detector bool
+	// Loss is the fraction of lost packets.
+	Loss float64
+	// Backlog means data is piling up at the sender.
+	Backlog bool
+}
+
+// Reasons for the last change.
+const (
+	ReasonStart    = "start"
+	ReasonDelay    = "queue delay"
+	ReasonOveruse  = "delay rising"
+	ReasonLoss     = "loss"
+	ReasonBacklog  = "sender backlog"
+	ReasonIdle     = "holding: sending less than the estimate"
+	ReasonSettle   = "holding after a decrease"
+	ReasonDrain    = "holding while the queue drains"
+	ReasonProbe    = "probing"
+	ReasonApproach = "probing near the last congestion"
+	ReasonCeiling  = "at the ceiling"
+	ReasonNoDelay  = "no delay feedback: at most the start rate"
+)
+
+// Controller is the estimator. It is not safe for concurrent use.
+type Controller struct {
+	cfg      Config
+	est      float64
+	last     time.Time
+	lastDown time.Time
+	mark     float64
+	reason   string
+}
+
+// New returns a controller.
+func New(cfg Config) *Controller {
+	if cfg.Min <= 0 {
+		cfg.Min = 300_000
+	}
+	if cfg.Max < cfg.Min {
+		cfg.Max = cfg.Min
+	}
+	if cfg.Start <= 0 {
+		cfg.Start = cfg.Max
+	}
+	cfg.Start = max(cfg.Min, min(cfg.Max, cfg.Start))
+	if cfg.QueueTarget <= 0 {
+		cfg.QueueTarget = 10 * time.Millisecond
+	}
+	if cfg.DecreaseGap <= 0 {
+		cfg.DecreaseGap = 500 * time.Millisecond
+	}
+	if cfg.Hold <= 0 {
+		cfg.Hold = time.Second
+	}
+	if cfg.FastGrowth <= 0 {
+		cfg.FastGrowth = 0.15
+	}
+	if cfg.SlowGrowth <= 0 {
+		cfg.SlowGrowth = 0.05
+	}
+	return &Controller{cfg: cfg, est: float64(cfg.Start), reason: ReasonStart}
+}
+
+// Estimate returns the current estimate in bit/s.
+func (c *Controller) Estimate() int { return int(c.est) }
+
+// Reason returns why the estimate last changed or holds.
+func (c *Controller) Reason() string { return c.reason }
+
+// Max returns the ceiling.
+func (c *Controller) Max() int { return c.cfg.Max }
+
+// SetMax changes the ceiling. A lower ceiling lowers the estimate at
+// once; a higher one lets it grow.
+func (c *Controller) SetMax(bps int) {
+	c.cfg.Max = max(c.cfg.Min, bps)
+	if c.est > float64(c.cfg.Max) {
+		c.est = float64(c.cfg.Max)
+		c.reason = ReasonCeiling
+	}
+}
+
+// Update applies one feedback report and returns the estimate.
+func (c *Controller) Update(f Feedback) int {
+	dt := 0.0
+	if !c.last.IsZero() {
+		dt = max(0, min(1, f.Now.Sub(c.last).Seconds()))
+	}
+	c.last = f.Now
+	target := c.cfg.QueueTarget
+	severe := f.Backlog || (f.HasDelay && f.QueueDelay >= 4*target)
+	reason := ""
+	switch {
+	case f.Backlog:
+		reason = ReasonBacklog
+	case f.HasDelay && f.QueueDelay >= target:
+		reason = ReasonDelay
+	case f.Loss > 0.1:
+		reason = ReasonLoss
+	case f.Overuse:
+		reason = ReasonOveruse
+	}
+	if reason != "" {
+		gap := c.cfg.DecreaseGap
+		if severe {
+			gap /= 2
+		}
+		if !c.lastDown.IsZero() && f.Now.Sub(c.lastDown) < gap {
+			return int(c.est)
+		}
+		base := c.est
+		if f.Received > 0 {
+			base = min(base, f.Received)
+		} else if f.Sent > 0.5*c.est {
+			base = min(base, f.Sent)
+		}
+		factor := 0.85
+		if severe {
+			factor = 0.7
+		}
+		if f.HasDelay {
+			factor -= min(0.35, f.QueueDelay.Seconds())
+		}
+		c.mark = base
+		c.est = max(float64(c.cfg.Min), base*factor)
+		c.lastDown = f.Now
+		c.reason = reason
+		return int(c.est)
+	}
+	switch {
+	case f.Underuse || (f.HasDelay && f.QueueDelay > target/2):
+		c.reason = ReasonDrain
+		return int(c.est)
+	case f.Sent < 0.6*c.est:
+		c.reason = ReasonIdle
+		return int(c.est)
+	case !c.lastDown.IsZero() && f.Now.Sub(c.lastDown) < c.cfg.Hold:
+		c.reason = ReasonSettle
+		return int(c.est)
+	}
+	limit := float64(c.cfg.Max)
+	if !f.Detector {
+		limit = min(limit, float64(c.cfg.Start))
+	}
+	if c.est >= limit {
+		c.est = limit
+		c.reason = ReasonCeiling
+		if !f.Detector && limit < float64(c.cfg.Max) {
+			c.reason = ReasonNoDelay
+		}
+		return int(c.est)
+	}
+	growth := c.cfg.FastGrowth
+	c.reason = ReasonProbe
+	if c.mark > 0 && c.est > 0.8*c.mark && c.est < 1.15*c.mark {
+		growth = c.cfg.SlowGrowth
+		c.reason = ReasonApproach
+	}
+	c.est = min(limit, c.est*(1+growth*dt))
+	return int(c.est)
+}
+
+// DelayTracker turns one-way delay samples, whose clock offset is
+// unknown, into a standing queue delay: the smallest delay of each report
+// minus the smallest delay of the last Window. A queue that empties
+// within a report interval, such as one large frame on a link with spare
+// capacity, does not count.
+type DelayTracker struct {
+	// Window is how long the base delay is remembered; it also absorbs
+	// clock drift. 0 means 30 s.
+	Window time.Duration
+	mins   []delaySample
+}
+
+type delaySample struct {
+	t time.Time
+	d time.Duration
+}
+
+// Add records the smallest one-way delay of a report received at now and
+// returns the standing queue delay.
+func (d *DelayTracker) Add(now time.Time, minDelay time.Duration) time.Duration {
+	w := d.Window
+	if w <= 0 {
+		w = 30 * time.Second
+	}
+	cut := 0
+	for cut < len(d.mins) && now.Sub(d.mins[cut].t) > w {
+		cut++
+	}
+	d.mins = d.mins[cut:]
+	for len(d.mins) > 0 && d.mins[len(d.mins)-1].d >= minDelay {
+		d.mins = d.mins[:len(d.mins)-1]
+	}
+	d.mins = append(d.mins, delaySample{now, minDelay})
+	return minDelay - d.mins[0].d
+}
