@@ -42,7 +42,7 @@ BUILDX_BUILDER=<builder with linux/arm64> image/build.sh out
 `image/build.sh` does this:
 
 1. Collects the authorized SSH keys for the admin user into `out/keys/authorized_keys`. The default is `~/.ssh/id_ed25519.pub` (owner) and `~/.ssh/id_blikvm.pub` (automation). Set `AUTHORIZED_KEYS` to a space-separated list of public key files to change it.
-2. If `blikvmd/Dockerfile` exists, builds it for linux/arm64 and takes `usr/sbin/blikvmd` and `etc/blikvmd/` from the final stage. If it does not exist, the image is built without the daemon.
+2. If `blikvmd/Dockerfile` exists, builds it for linux/arm64 and takes `usr/sbin/blikvmd` and `etc/blikvmd/` from its `rootfs` stage, built with `VERSION` set to the build ID (`git describe --always --dirty`). If it does not exist, the image is built without the daemon.
 3. Builds `rootfs/Dockerfile` for linux/arm64 and loads it as the `blikvm-rootfs` image.
 4. Runs `docker create` and `docker export` to get `out/rootfs.tar`.
 5. Runs the `blikvm-rootfs-image` tools container (`image/Dockerfile`, `image/assemble.sh`). It runs as root inside the container only; it needs no root on the host and no loop devices.

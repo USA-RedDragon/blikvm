@@ -256,6 +256,10 @@ def first_boot(q):
     check("blikvmd waits for a password before serving the UI", "no password set" in out, out.strip()[-300:])
     check("blikvmd output is logged as daemon.info, not daemon.err",
           "daemon.info blikvmd" in out and "daemon.err blikvmd" not in out, "")
+    rc, out = ssh("/usr/sbin/blikvmd version; sed -n 's/^BUILD_ID=//p' /etc/blikvm-release")
+    lines = out.split()
+    check("blikvmd reports the image build ID as its version",
+          len(lines) >= 2 and lines[-1] != "dev" and lines[-1] in lines[0], out.strip().replace("\n", "; "))
     rc, out = ssh("sudo id -u")
     check("sudo gives root to admin", out.strip() == "0", out.strip())
     rc, out = ssh("sudo blikvm-slot status")
