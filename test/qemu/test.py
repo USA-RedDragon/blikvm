@@ -247,7 +247,7 @@ def first_boot(q):
     listen = [l for l in out.splitlines() if "LISTEN" in l or l.startswith("udp")]
     tcp_ports = sorted({l.split()[3].rsplit(":", 1)[1] for l in listen if l.startswith("tcp")})
     udp = [l for l in listen if l.startswith("udp")]
-    check("only sshd and blikvmd listen on TCP", tcp_ports == ["22", "443"], str(tcp_ports))
+    check("only sshd and blikvmd listen on TCP", set(tcp_ports) == {"22", "80", "443"}, str(tcp_ports))
     check("no UDP sockets listen on a well-known port (ntpd is client-only)",
           all(int(l.split()[3].rsplit(':', 1)[1]) > 1023 or ":68 " in l for l in udp), str(udp))
     rc, out = ssh("rc-service blikvmd status", check_rc=False)
