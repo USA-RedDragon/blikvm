@@ -98,16 +98,56 @@ function indexOf(buf, len, pat, from) {
 
 const CRLF2 = [13, 10, 13, 10];
 
+// decodeMode is "incremental" when the browser has ImageDecoder (WebCodecs):
+// each JPEG is fed to the decoder while it downloads, so decoding overlaps
+// the transfer and ends about 2 ms after the last byte instead of 10 to 15.
+// Other browsers decode the whole JPEG with createImageBitmap.
+let decodeMode = null;
+
+async function pickDecodeMode() {
+  if (decodeMode) return decodeMode;
+  decodeMode = "whole";
+  if (new URLSearchParams(location.search).get("decode") === "whole") return decodeMode;
+  try {
+    if (typeof ImageDecoder !== "undefined" && typeof ReadableStream !== "undefined" &&
+        await ImageDecoder.isTypeSupported("image/jpeg")) decodeMode = "incremental";
+  } catch (_) { /* keep whole-frame decoding */ }
+  return decodeMode;
+}
+
+function frameSink(mode) {
+  if (mode === "incremental") {
+    let ctrl;
+    const data = new ReadableStream({ start(c) { ctrl = c; } });
+    const dec = new ImageDecoder({ type: "image/jpeg", data });
+    const result = dec.decode().then((r) => r.image);
+    result.catch(() => {});
+    return {
+      push(piece) { ctrl.enqueue(piece); },
+      end() { ctrl.close(); return result; },
+      cancel() { try { ctrl.error(new Error("cancelled")); } catch (_) { /* closed */ } dec.close(); },
+    };
+  }
+  const parts = [];
+  return {
+    push(piece) { parts.push(piece); },
+    end() { return createImageBitmap(new Blob(parts, { type: "image/jpeg" })); },
+    cancel() {},
+  };
+}
+
 const mjpegSource = {
   name: "mjpeg",
   async start(signal, onFrame) {
+    const mode = await pickDecodeMode();
     const r = await fetch("/api/stream.mjpeg", { credentials: "same-origin", cache: "no-store", signal });
     if (r.status === 401) { showLogin(); return; }
     if (!r.ok || !r.body) throw new Error(r.statusText || "HTTP " + r.status);
     const reader = r.body.getReader();
-    let buf = new Uint8Array(1 << 20);
+    let buf = new Uint8Array(64 << 10);
     let len = 0;
-    let headAt = null;
+    let cur = null;
+    signal.addEventListener("abort", () => { if (cur) cur.sink.cancel(); });
     for (;;) {
       const { value, done } = await reader.read();
       const chunkAt = performance.now();
@@ -121,27 +161,36 @@ const mjpegSource = {
       len += value.length;
       let off = 0;
       for (;;) {
-        const h = indexOf(buf, len, CRLF2, off);
-        if (h < 0) break;
-        if (headAt === null) headAt = chunkAt;
-        const head = new TextDecoder().decode(buf.subarray(off, h));
-        const m = /Content-Length:\s*(\d+)/i.exec(head);
-        if (!m) throw new Error("bad part");
-        const size = parseInt(m[1], 10);
-        const start = h + 4;
-        if (start + size > len) break;
-        const us = (name) => {
-          const m = new RegExp(name + ":\\s*(\\d+)", "i").exec(head);
-          return m ? parseInt(m[1], 10) / 1000 : null;
-        };
-        const data = buf.slice(start, start + size);
-        onFrame({
-          decode: () => createImageBitmap(new Blob([data], { type: "image/jpeg" })),
-          capMs: us("X-Capture-Time"),
-          t: { deq: us("X-Dequeue-Time"), send: us("X-Send-Time"), first: headAt, last: chunkAt, size },
-        });
-        headAt = null;
-        off = start + size;
+        if (!cur) {
+          const h = indexOf(buf, len, CRLF2, off);
+          if (h < 0) break;
+          const head = new TextDecoder().decode(buf.subarray(off, h));
+          const m = /Content-Length:\s*(\d+)/i.exec(head);
+          if (!m) throw new Error("bad part");
+          const us = (name) => {
+            const x = new RegExp(name + ":\\s*(\\d+)", "i").exec(head);
+            return x ? parseInt(x[1], 10) / 1000 : null;
+          };
+          cur = {
+            size: parseInt(m[1], 10), got: 0, sink: frameSink(mode),
+            capMs: us("X-Capture-Time"),
+            t: { deq: us("X-Dequeue-Time"), send: us("X-Send-Time"), first: chunkAt, size: 0, mode },
+          };
+          cur.t.size = cur.size;
+          off = h + 4;
+        }
+        const take = Math.min(cur.size - cur.got, len - off);
+        if (take > 0) {
+          cur.sink.push(buf.slice(off, off + take));
+          off += take;
+          cur.got += take;
+        }
+        if (cur.got < cur.size) break;
+        const f = cur;
+        cur = null;
+        f.t.last = chunkAt;
+        f.t.decStart = mode === "incremental" ? f.t.first : chunkAt;
+        onFrame({ result: f.sink.end(), cancel: () => f.sink.cancel(), capMs: f.capMs, t: f.t });
       }
       if (off > 0) {
         buf.copyWithin(0, off, len);
@@ -151,65 +200,78 @@ const mjpegSource = {
   },
 };
 
+// The renderer decodes frames in parallel and draws only a frame newer than
+// the one on the canvas, so a slow decode never holds back the next frame.
+const MAX_INFLIGHT = 3;
+
 const renderer = {
-  pending: null,
-  busy: false,
+  seq: 0,
+  drawn: 0,
+  inflight: [],
   skipped: 0,
-  push(frame) {
-    if (this.pending) this.skipped++;
-    this.pending = frame;
-    if (!this.busy) this.next();
-  },
-  async next() {
-    const f = this.pending;
-    if (!f) return;
-    this.pending = null;
-    this.busy = true;
-    const decStart = performance.now();
-    try {
-      const img = await f.decode();
-      const decEnd = performance.now();
-      const w = img.displayWidth || img.width;
-      const h = img.displayHeight || img.height;
-      if (video.width !== w || video.height !== h) {
-        video.width = w;
-        video.height = h;
-      }
-      vctx.drawImage(img, 0, 0);
-      img.close();
-      const drawn = performance.now();
-      player.shown();
-      if (f.capMs !== null) {
-        requestAnimationFrame(() => {
-          // The rAF callback runs just before the frame that shows the
-          // canvas update is composited; the next one is when it is shown.
-          requestAnimationFrame((ts) => {
-            if (clock.offset === null) return;
-            const b = (t) => performance.timeOrigin + t + clock.offset;
-            const t = f.t || {};
-            latSamples.push({
-              at: performance.now(),
-              ms: b(ts) - f.capMs,
-              device: t.deq !== null && t.deq !== undefined ? t.deq - f.capMs : null,
-              server: t.send && t.deq ? t.send - t.deq : null,
-              network: t.send && t.last !== undefined ? b(t.last) - t.send : null,
-              transfer: t.first !== undefined && t.last !== undefined ? t.last - t.first : null,
-              queue: t.last !== undefined ? decStart - t.last : null,
-              decode: decEnd - decStart,
-              draw: drawn - decEnd,
-              display: ts - drawn,
-              size: t.size,
-            });
-          });
-        });
-      }
-    } catch (_) {
-      /* skip a frame that does not decode */
+  push(f) {
+    f.seq = ++this.seq;
+    this.inflight.push(f);
+    while (this.inflight.length > MAX_INFLIGHT) {
+      const old = this.inflight.shift();
+      old.cancel();
+      this.skipped++;
     }
-    this.busy = false;
-    if (this.pending) this.next();
+    f.result.then((img) => this.present(f, img), () => this.done(f));
   },
-  clear() { this.pending = null; },
+  done(f) {
+    const i = this.inflight.indexOf(f);
+    if (i >= 0) this.inflight.splice(i, 1);
+  },
+  present(f, img) {
+    const decEnd = performance.now();
+    this.done(f);
+    if (f.seq <= this.drawn) {
+      img.close();
+      this.skipped++;
+      return;
+    }
+    this.drawn = f.seq;
+    const w = img.displayWidth || img.width;
+    const h = img.displayHeight || img.height;
+    if (video.width !== w || video.height !== h) {
+      video.width = w;
+      video.height = h;
+    }
+    vctx.drawImage(img, 0, 0);
+    img.close();
+    const drawn = performance.now();
+    player.shown();
+    if (f.capMs === null) return;
+    requestAnimationFrame(() => {
+      // The first rAF callback runs before the frame that contains the
+      // canvas update is composited; the second one is when it is shown.
+      requestAnimationFrame((ts) => {
+        if (clock.offset === null) return;
+        const b = (t) => performance.timeOrigin + t + clock.offset;
+        const t = f.t;
+        const decFrom = Math.max(t.decStart, t.last);
+        latSamples.push({
+          at: performance.now(),
+          ms: b(ts) - f.capMs,
+          device: t.deq !== null ? t.deq - f.capMs : null,
+          server: t.send !== null && t.deq !== null ? t.send - t.deq : null,
+          network: t.send !== null ? b(t.last) - t.send : null,
+          transfer: t.last - t.first,
+          queue: Math.max(0, t.decStart - t.last),
+          decode: decEnd - decFrom,
+          draw: drawn - decEnd,
+          display: ts - drawn,
+          size: t.size,
+          mode: t.mode,
+        });
+      });
+    });
+  },
+  clear() {
+    for (const f of this.inflight) f.cancel();
+    this.inflight = [];
+  },
 };
 
 // STALL_MS must stay well above the server's keepalive (one frame a second
@@ -276,7 +338,7 @@ const STAGES = [
   ["network", "sent to last byte here"],
   ["transfer", "first to last byte here"],
   ["queue", "waiting for the decoder"],
-  ["decode", "JPEG decode"],
+  ["decode", "JPEG decode after the last byte"],
   ["draw", "draw on the canvas"],
   ["display", "draw to shown"],
 ];
@@ -343,6 +405,7 @@ function showLatency() {
   if (l) {
     for (const [k, label] of STAGES) lines.push(`${label}: ${fmtMs(l[k])}`);
     lines.push(`frames in the last second: ${l.frames}, median size ${l.kb ? l.kb.toFixed(0) : "?"} KB, skipped by the renderer: ${renderer.skipped}`);
+    lines.push(`decoding: ${decodeMode === "incremental" ? "incremental (ImageDecoder, overlaps the download)" : "whole frame (createImageBitmap)"}`);
   }
   lines.push(clock.rtt !== null ? `network round trip: ${Math.round(clock.rtt)} ms` : "waiting for clock sync");
   el.title = lines.join("\n");
