@@ -674,7 +674,10 @@ function fmtRate(bps) { return bps ? `${(bps / 1e6).toFixed(1)} Mbit/s` : "?"; }
 function h264Lines() {
   const st = h264.stats;
   if (player.source === mjpegSource || !st) return [];
-  const out = [`H.264: ${st.codec || "?"} ${st.width || "?"}x${st.height || "?"}, ${st.fps ? st.fps.toFixed(0) : "?"} fps, ${fmtRate(st.bitrate)} sent, target ${fmtRate(st.target)} (${st.limit || "?"}), QP ${st.qp}`];
+  const out = [
+    `H.264: ${st.codec || "?"} ${st.width || "?"}x${st.height || "?"} via ${st.engine || "?"}, ${st.fps ? st.fps.toFixed(0) : "?"} fps, ${fmtRate(st.bitrate)} sent, target ${fmtRate(st.target)} (${st.limit || "?"}), QP ${st.qp}`,
+    `encoder: ${st.encode_ms !== undefined ? st.encode_ms.toFixed(1) : "?"} ms per pass; ${st.frames} frames, ${st.idrs} IDR, ${st.skips} skip, ${st.retries} retried, ${st.viewer_drops} viewer drops`,
+  ];
   for (const l of st.links || []) {
     out.push(`link ${l.transport}: estimate ${fmtRate(l.estimate)} of ${fmtRate(l.ceiling)} (${l.reason}); queue ${l.queue_ms.toFixed(1)} ms; link rate ${fmtRate(l.link_rate)}${l.feedback ? "" : "; no feedback"}`);
   }
@@ -909,10 +912,9 @@ function renderInfo(s) {
     ["Same frames dropped", st.dropped_same],
     ["Video error", st.error || "none"],
     ...(v.h264 ? [
-      ["H.264", v.h264.running ? `${v.h264.codec || "?"} via ${v.h264.engine || "?"}, ${v.h264.viewers} viewer(s), ${fmtRate(v.h264.bitrate)}, target ${fmtRate(v.h264.target)} (${v.h264.limit || "?"}), QP ${v.h264.qp}, encode ${v.h264.encode_ms.toFixed(1)} ms` : "idle"],
-      ["H.264 frames", `${v.h264.frames} (${v.h264.idrs} IDR, ${v.h264.skips} skip, ${v.h264.retries} retried)`],
+      ["H.264", v.h264.running ? `${v.h264.width}x${v.h264.height}, ${v.h264.fps.toFixed(0)} fps, ${fmtRate(v.h264.bitrate)}, ${v.h264.viewers} viewer(s)` : "idle"],
       ["H.264 error", v.h264.error || "none"],
-      ...(v.h264.links || []).map((l, i) => [`H.264 link ${i + 1}`, `${l.transport}: ${fmtRate(l.estimate)} of ${fmtRate(l.ceiling)} (${l.reason}), queue ${l.queue_ms.toFixed(1)} ms`]),
+      ...(v.h264.links || []).map((l, i) => [`H.264 link ${i + 1}`, `${l.transport}: estimate ${fmtRate(l.estimate)}, up to ${fmtRate(l.ceiling)}`]),
     ] : []),
     ["USB", s.hid.enabled ? s.hid.usb : "disabled"],
     ["Version", s.version],
