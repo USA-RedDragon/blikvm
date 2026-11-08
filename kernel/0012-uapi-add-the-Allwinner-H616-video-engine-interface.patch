@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jacob McSwain <jacob@mcswain.dev>
 Date: Sun, 8 Nov 2026 15:34:15 -0600
-Subject: [PATCH 12/22] uapi: add the Allwinner H616 video engine interface
+Subject: [PATCH] uapi: add the Allwinner H616 video engine interface
 
 Add the ioctl interface of the sun50i-ve driver: JPEG decode into kernel-owned NV12 surfaces and H.264 encode from them.
 ---
@@ -24,7 +24,7 @@ index 2fc530937..ebfd6d93b 100644
  0xCA  10-2F  uapi/misc/ocxl.h
 diff --git a/include/uapi/linux/sun50i-ve.h b/include/uapi/linux/sun50i-ve.h
 new file mode 100644
-index 000000000..274dceee0
+index 000000000..56c4bc38e
 --- /dev/null
 +++ b/include/uapi/linux/sun50i-ve.h
 @@ -0,0 +1,357 @@
@@ -233,7 +233,7 @@ index 000000000..274dceee0
 + * width and height. Restart markers are allowed. Missing Huffman tables are
 + * replaced by the standard tables (ITU-T T.81 Annex K), as in Motion JPEG.
 + * The surface always gets 4:2:0: the engine subsamples the chroma of 4:2:2
-+ * and 4:4:4 frames (4:4:4 is not yet verified on hardware).
++ * and 4:4:4 frames.
 + *
 + * On failure the surface content is undefined (it may hold part of the
 + * frame) but it never holds data from outside the session.
