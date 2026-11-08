@@ -370,9 +370,13 @@ const webcodecsSource = {
 // the capture-to-display latency.
 const rtcVideo = $("rtc-video");
 
+// rtpCaptureMs returns the capture time (server clock, ms) of a frame from
+// its 32-bit RTP timestamp: the value nearest to serverNowMs, which may lie
+// slightly after it when the clock offset is a little off.
 function rtpCaptureMs(rtp, serverNowMs) {
   const now = Math.floor(serverNowMs * 90);
-  const diff = (((now - rtp) % 4294967296) + 4294967296) % 4294967296;
+  let diff = (((now - rtp) % 4294967296) + 4294967296) % 4294967296;
+  if (diff > 2147483648) diff -= 4294967296;
   return (now - diff) / 90;
 }
 
