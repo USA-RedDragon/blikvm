@@ -277,7 +277,7 @@ func (v *videoConn) handle(m videoIn) bool {
 			return true
 		}
 		opt := v.s.d.H264.Options()
-		v.est = bwe.New(bwe.WebSocketConfig(v.s.startRate(v.key, b), opt.MinBitrate, b))
+		v.est = bwe.New(bwe.MeasuredConfig(v.s.startRate(v.key, b), opt.MinBitrate, b))
 		vw.SetLimit(v.est.Estimate())
 		v.viewer, v.ceiling, v.preset = vw, b, name
 		v.lastUp = time.Now()
@@ -448,15 +448,15 @@ func (v *videoConn) feedback(f [][3]int64) {
 		return
 	}
 	now := time.Now()
-	q, ok, rate := v.flog.Report(now, arr)
+	q, ok, rate, robust := v.flog.Report(now, arr)
 	v.lastFB = now
 	if ok {
 		v.queue = q
 	}
-	if rate > 0 {
-		v.linkRate = rate
+	if robust > 0 {
+		v.linkRate = robust
 	}
-	v.updateLocked(bwe.Feedback{Now: now, QueueDelay: q, HasDelay: ok, Detector: true, Received: rate})
+	v.updateLocked(bwe.Feedback{Now: now, QueueDelay: q, HasDelay: ok, Detector: true, Received: rate, LinkRate: robust})
 }
 
 // updateLocked completes f with the sent rate and backlog since the last

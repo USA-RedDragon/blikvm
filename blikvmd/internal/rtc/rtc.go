@@ -2,10 +2,11 @@
 // Signaling is up to the caller (blikvmd uses its authenticated
 // WebSocket); only host candidates are gathered, so no STUN or TURN server
 // is involved. Picture loss reports (PLI, FIR) ask the encoder for an IDR
-// frame. The send-side delay detector (GCC over transport-wide congestion
-// control feedback) drives a bwe.Controller, which raises the bit rate
-// while there is motion and the delay stays flat, holds it while the
-// picture rests, and cuts it on rising delay or loss.
+// frame. Transport-wide congestion control feedback (when each packet
+// arrived) gives the standing queue, the loss and the link rate, which
+// drive a bwe.Controller: it raises the bit rate while there is motion and
+// the delay stays flat, holds it while the picture rests, and cuts it on
+// a standing queue or loss.
 package rtc
 
 import (
@@ -23,8 +24,6 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
-	"github.com/pion/interceptor/pkg/cc"
-	"github.com/pion/interceptor/pkg/gcc"
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
@@ -110,7 +109,7 @@ func (w slogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (s *Server) api(bitrate int) (*webrtc.API, <-chan cc.BandwidthEstimator, error) {
+func (s *Server) api(obs *twccObserver) (*webrtc.API, error) {
 	me := &webrtc.MediaEngine{}
 	if err := me.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
@@ -119,32 +118,18 @@ func (s *Server) api(bitrate int) (*webrtc.API, <-chan cc.BandwidthEstimator, er
 		},
 		PayloadType: 102,
 	}, webrtc.RTPCodecTypeVideo); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	reg := &interceptor.Registry{}
-	ests := make(chan cc.BandwidthEstimator, 1)
-	ccf, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
-		return gcc.NewSendSideBWE(gcc.SendSideBWEInitialBitrate(bitrate), gcc.SendSideBWEMinBitrate(s.cfg.MinBitrate),
-			gcc.SendSideBWEMaxBitrate(s.cfg.MaxBitrate), gcc.SendSideBWEPacer(gcc.NewNoOpPacer()))
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	ccf.OnNewPeerConnection(func(_ string, e cc.BandwidthEstimator) {
-		select {
-		case ests <- e:
-		default:
-		}
-	})
-	reg.Add(ccf)
+	reg.Add(twccFactory{obs})
 	if err := webrtc.ConfigureTWCCHeaderExtensionSender(me, reg); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := webrtc.ConfigureNack(me, reg); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := webrtc.ConfigureRTCPReports(reg); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	se := webrtc.SettingEngine{}
 	lf := logging.NewDefaultLoggerFactory()
@@ -157,7 +142,7 @@ func (s *Server) api(bitrate int) (*webrtc.API, <-chan cc.BandwidthEstimator, er
 	if s.mux != nil {
 		se.SetICEUDPMux(s.mux)
 	}
-	return webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(reg), webrtc.WithSettingEngine(se)), ests, nil
+	return webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(reg), webrtc.WithSettingEngine(se)), nil
 }
 
 // offersProfile reports whether the offer has an H.264 format with the
@@ -198,10 +183,15 @@ type Session struct {
 	viewer  *h264enc.Viewer
 	rates   Rates
 	ctl     *bwe.Controller
-	est     cc.BandwidthEstimator
 	err     error
 	sent    atomic.Int64
-	lastKey atomic.Int64
+	keyAt   time.Time
+	keySize int
+	delays  bwe.DelayTracker
+	queue   time.Duration
+	rate    float64
+	lastFB  time.Time
+	lastUp  time.Time
 }
 
 // Rates are a session's bit rate settings in bit/s.
@@ -223,7 +213,8 @@ func (s *Server) Answer(ctx context.Context, offer string, hub *h264enc.Hub, r R
 	if r.Start <= 0 || r.Start > r.Ceiling {
 		r.Start = r.Ceiling
 	}
-	api, ests, err := s.api(max(s.cfg.MinBitrate, min(s.cfg.MaxBitrate, r.Start)))
+	obs := &twccObserver{}
+	api, err := s.api(obs)
 	if err != nil {
 		return nil, "", err
 	}
@@ -232,7 +223,10 @@ func (s *Server) Answer(ctx context.Context, offer string, hub *h264enc.Hub, r R
 		return nil, "", err
 	}
 	sess := &Session{s: s, pc: pc, hub: hub, done: make(chan struct{}), rates: r,
-		ctl: bwe.New(bwe.WebRTCConfig(r.Start, s.cfg.MinBitrate, r.Ceiling))}
+		ctl: bwe.New(bwe.MeasuredConfig(r.Start, s.cfg.MinBitrate, r.Ceiling))}
+	obs.mu.Lock()
+	obs.report = sess.feedback
+	obs.mu.Unlock()
 	fail := func(err error) (*Session, string, error) {
 		sess.Close()
 		return nil, "", err
@@ -268,10 +262,6 @@ func (s *Server) Answer(ctx context.Context, offer string, hub *h264enc.Hub, r R
 		return fail(ctx.Err())
 	case <-time.After(5 * time.Second):
 		return fail(errors.New("ICE gathering timed out"))
-	}
-	select {
-	case sess.est = <-ests:
-	default:
 	}
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
 		s.log.Debug("webrtc state", "state", st.String())
@@ -384,7 +374,9 @@ func (c *Session) send(v *h264enc.Viewer) {
 			last = au.Capture
 			c.sent.Add(int64(len(au.Data)))
 			if au.Key {
-				c.lastKey.Store(time.Now().UnixNano())
+				c.mu.Lock()
+				c.keyAt, c.keySize = time.Now(), len(au.Data)
+				c.mu.Unlock()
 			}
 			if err := c.track.WriteSample(media.Sample{Data: au.Data, Duration: d, Timestamp: au.Capture}); err != nil {
 				c.s.log.Debug("webrtc write", "err", err)
@@ -393,53 +385,66 @@ func (c *Session) send(v *h264enc.Viewer) {
 	}
 }
 
-const (
-	controlInterval = 200 * time.Millisecond
-	lossThreshold   = 0.1
-	// keyHold is how long GCC overuse is ignored after a key frame, which
-	// is several frames long and briefly queues on a link that runs near
-	// the bit rate.
-	keyHold = 400 * time.Millisecond
-)
+// keyDrain is added to the time a key frame takes at the measured link
+// rate; feedback for packets sent until then does not count as queue,
+// since the frames after a key frame wait behind it.
+const keyDrain = 100 * time.Millisecond
 
-// control feeds the GCC detector into the estimator every 200 ms. The GCC
-// estimate itself is used only as the rate to fall back to on overuse,
-// because it follows the received rate and collapses on a resting screen.
+// feedback applies one transport-wide congestion control report.
+func (c *Session) feedback(r twccReport) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.viewer == nil {
+		return
+	}
+	if r.robust > 0 {
+		c.rate = r.robust
+	}
+	drain := 200 * time.Millisecond
+	if c.rate > 0 {
+		drain = time.Duration(float64(c.keySize*8)/c.rate*float64(time.Second)) + keyDrain
+	}
+	f := bwe.Feedback{Now: r.now, Detector: true, Received: r.linkRate, LinkRate: r.robust,
+		Loss: float64(r.lost) / float64(r.lost+r.received)}
+	if r.now.Sub(c.keyAt) > drain {
+		c.queue = c.delays.Add(r.now, r.minDelay)
+		f.QueueDelay, f.HasDelay = c.queue, true
+	}
+	c.lastFB = r.now
+	c.updateLocked(f)
+}
+
+// updateLocked completes f with the sent rate since the last update and
+// passes the new estimate on. c.mu is held.
+func (c *Session) updateLocked(f bwe.Feedback) {
+	if dt := f.Now.Sub(c.lastUp).Seconds(); !c.lastUp.IsZero() && dt > 0 {
+		f.Sent = float64(c.sent.Swap(0)*8) / dt
+	} else {
+		c.sent.Store(0)
+	}
+	c.lastUp = f.Now
+	e := c.ctl.Update(f)
+	c.viewer.SetLimit(e)
+	c.viewer.Report(h264enc.LinkStats{Transport: "webrtc", Preset: c.rates.Preset, Ceiling: c.rates.Ceiling, Estimate: e,
+		Reason: c.ctl.Reason(), SentRate: int(f.Sent), LinkRate: int(c.rate),
+		QueueMs: float64(c.queue.Microseconds()) / 1000, Feedback: f.Now.Sub(c.lastFB) < time.Second})
+}
+
+// control updates the estimate every 250 ms while no feedback arrives, so
+// a browser without transport-wide feedback stays at the start rate.
 func (c *Session) control(v *h264enc.Viewer) {
-	t := time.NewTicker(controlInterval)
+	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
-	last := time.Now()
 	for {
 		select {
 		case <-c.done:
 			return
 		case now := <-t.C:
-			f := bwe.Feedback{Now: now, Detector: c.est != nil}
-			if dt := now.Sub(last).Seconds(); dt > 0 {
-				f.Sent = float64(c.sent.Swap(0)*8) / dt
-			}
-			last = now
-			if c.est != nil {
-				st := c.est.GetStats()
-				usage, _ := st["usage"].(string)
-				f.Loss, _ = st["averageLoss"].(float64)
-				recentKey := now.Sub(time.Unix(0, c.lastKey.Load())) < keyHold
-				f.Overuse = usage == "overuse" && !recentKey
-				f.Underuse = usage == "underuse"
-				if f.Overuse || f.Loss > lossThreshold {
-					f.Received = float64(c.est.GetTargetBitrate())
-				}
-			}
 			c.mu.Lock()
-			e := c.ctl.Update(f)
-			stats := h264enc.LinkStats{Transport: "webrtc", Preset: c.rates.Preset, Ceiling: c.rates.Ceiling, Estimate: e,
-				Reason: c.ctl.Reason(), SentRate: int(f.Sent), Feedback: c.est != nil}
-			if c.est != nil {
-				stats.LinkRate = c.est.GetTargetBitrate()
+			if now.Sub(c.lastFB) > time.Second {
+				c.updateLocked(bwe.Feedback{Now: now})
 			}
 			c.mu.Unlock()
-			v.SetLimit(e)
-			v.Report(stats)
 		}
 	}
 }
