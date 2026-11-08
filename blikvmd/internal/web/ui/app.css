@@ -113,7 +113,6 @@ textarea { width: 100%; font-family: ui-monospace, monospace; resize: vertical; 
   min-width: 0;
   cursor: crosshair;
 }
-.screen:focus { box-shadow: inset 0 0 0 2px var(--accent); }
 .screen.nocursor { cursor: none; }
 .screen canvas {
   position: absolute;
