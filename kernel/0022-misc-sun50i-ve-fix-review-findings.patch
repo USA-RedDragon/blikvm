@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 16:06:38 -0600
+Subject: [PATCH 22/22] misc: sun50i-ve: fix review findings
+
+- Do not set an IOMMU fault handler: a DMA domain cannot take one, and the call warned at every boot.
+- Point the JPEG primary output at the surface instead of address 0.
+- Reset the engine after a JPEG decode that ended with an error.
+- A rejected CONFIGURE leaves the session unconfigured, as documented.
+- Replace each missing Huffman table by the standard one, not only a fully missing set.
+- Depend on VIDEO_DEV=y, so that the JPEG helper is built in.
+- On a timeout, reset the engine before the interrupt is considered unowned.
+- Never give out pass number 0.
+---
+ drivers/misc/sun50i-ve/Kconfig          |  2 +-
+ drivers/misc/sun50i-ve/sun50i_ve.c      | 58 ++++++++++---------------
+ drivers/misc/sun50i-ve/sun50i_ve.h      |  2 +-
+ drivers/misc/sun50i-ve/sun50i_ve_h264.c |  6 ++-
+ drivers/misc/sun50i-ve/sun50i_ve_jpeg.c | 35 ++++++++-------
+ 5 files changed, 45 insertions(+), 58 deletions(-)
+
+diff --git a/drivers/misc/sun50i-ve/Kconfig b/drivers/misc/sun50i-ve/Kconfig
+index 8326a7668..0d1167246 100644
+--- a/drivers/misc/sun50i-ve/Kconfig
++++ b/drivers/misc/sun50i-ve/Kconfig
+@@ -2,7 +2,7 @@
+ config SUN50I_VE
+ 	bool "Allwinner H616 video engine JPEG decoder and H.264 encoder"
+ 	depends on ARCH_SUNXI || COMPILE_TEST
+-	depends on OF && HAS_DMA && VIDEO_DEV
++	depends on OF && HAS_DMA && VIDEO_DEV=y
+ 	depends on !VIDEO_SUNXI_CEDRUS
+ 	select SUNXI_SRAM
+ 	select V4L2_JPEG_HELPER
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve.c b/drivers/misc/sun50i-ve/sun50i_ve.c
+index a2cbf8e9f..6289f5bbe 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve.c
++++ b/drivers/misc/sun50i-ve/sun50i_ve.c
+@@ -109,7 +109,7 @@ void ve_buf_free(struct ve_dev *ve, struct ve_buf *buf)
+ 	memset(buf, 0, sizeof(*buf));
+ }
+ 
+-static void ve_hw_reset(struct ve_dev *ve)
++void ve_hw_reset(struct ve_dev *ve)
+ {
+ 	reset_control_reset(ve->rstc);
+ 	ve_write(ve, VE_MODE, VE_MODE_DEC_DISABLED);
+@@ -163,19 +163,17 @@ static irqreturn_t ve_irq(int irq, void *data)
+  * interruptible: the engine is never stopped in the middle of a frame for
+  * a signal.
+  *
+- * Returns 0 when the interrupt came, -ETIMEDOUT when the engine was reset
+- * after the timeout, or -EIO when the IOMMU reported a fault.
++ * Returns 0 when the interrupt came, or -ETIMEDOUT when the engine was
++ * reset after the timeout.
+  */
+ int ve_run(struct ve_dev *ve, enum ve_engine engine, u32 reg, u32 val,
+ 	   u32 *hw_status, u64 *hw_time_ns)
+ {
+ 	unsigned long flags, left;
+-	int faults;
+ 
+ 	lockdep_assert_held(&ve->hw_lock);
+ 
+ 	reinit_completion(&ve->done);
+-	faults = atomic_read(&ve->faults);
+ 
+ 	spin_lock_irqsave(&ve->irq_lock, flags);
+ 	ve->active = engine;
+@@ -187,39 +185,33 @@ int ve_run(struct ve_dev *ve, enum ve_engine engine, u32 reg, u32 val,
+ 	left = wait_for_completion_timeout(&ve->done,
+ 					   msecs_to_jiffies(VE_TIMEOUT_MS));
+ 
+-	spin_lock_irqsave(&ve->irq_lock, flags);
+-	if (!left && ve->active != VE_ENGINE_NONE) {
+-		ve->active = VE_ENGINE_NONE;
+-		spin_unlock_irqrestore(&ve->irq_lock, flags);
+-		*hw_status = engine == VE_ENGINE_JPEG ?
++	if (!left) {
++		u32 status = engine == VE_ENGINE_JPEG ?
+ 			     ve_read(ve, VE_MPEG_STATUS) :
+ 			     ve_read(ve, VE_AVC_STATUS);
+-		*hw_time_ns = ktime_to_ns(ktime_sub(ktime_get(), ve->start));
++
++		/* The reset drops the interrupt line before nothing waits. */
+ 		ve_hw_reset(ve);
+-		return -ETIMEDOUT;
++		spin_lock_irqsave(&ve->irq_lock, flags);
++		if (ve->active != VE_ENGINE_NONE) {
++			ve->active = VE_ENGINE_NONE;
++			spin_unlock_irqrestore(&ve->irq_lock, flags);
++			*hw_status = status;
++			*hw_time_ns = ktime_to_ns(ktime_sub(ktime_get(),
++							    ve->start));
++			return -ETIMEDOUT;
++		}
++		spin_unlock_irqrestore(&ve->irq_lock, flags);
+ 	}
++
++	spin_lock_irqsave(&ve->irq_lock, flags);
+ 	*hw_status = ve->irq_status;
+ 	*hw_time_ns = ktime_to_ns(ktime_sub(ve->end, ve->start));
+ 	spin_unlock_irqrestore(&ve->irq_lock, flags);
+ 
+-	if (atomic_read(&ve->faults) != faults) {
+-		ve_hw_reset(ve);
+-		return -EIO;
+-	}
+-
+ 	return 0;
+ }
+ 
+-static int ve_iommu_fault(struct iommu_domain *domain, struct device *dev,
+-			  unsigned long iova, int flags, void *token)
+-{
+-	struct ve_dev *ve = token;
+-
+-	atomic_inc(&ve->faults);
+-
+-	return -ENOSYS;
+-}
+-
+ static int ve_power_on(struct ve_dev *ve)
+ {
+ 	int ret;
+@@ -402,6 +394,8 @@ static u32 ve_configure(struct ve_session *s, struct sun50i_ve_config *c)
+ 	unsigned int i;
+ 	int ret;
+ 
++	ve_session_free(s);
++
+ 	if (!ve_mem_is_zero(c->reserved, sizeof(c->reserved)) ||
+ 	    c->flags & ~(SUN50I_VE_CONFIG_ENCODE | SUN50I_VE_CONFIG_CABAC))
+ 		return SUN50I_VE_ST_INVALID;
+@@ -420,8 +414,6 @@ static u32 ve_configure(struct ve_session *s, struct sun50i_ve_config *c)
+ 	    c->num_surfaces < 1 || c->num_surfaces > SUN50I_VE_MAX_SURFACES)
+ 		return SUN50I_VE_ST_INVALID;
+ 
+-	ve_session_free(s);
+-
+ 	s->width = c->width;
+ 	s->height = c->height;
+ 	s->flags = c->flags;
+@@ -651,7 +643,6 @@ static const struct file_operations ve_fops = {
+ static int ve_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+-	struct iommu_domain *domain;
+ 	struct resource *res;
+ 	struct ve_dev *ve;
+ 	int irq, ret;
+@@ -665,7 +656,6 @@ static int ve_probe(struct platform_device *pdev)
+ 	mutex_init(&ve->hw_lock);
+ 	init_completion(&ve->done);
+ 	spin_lock_init(&ve->irq_lock);
+-	atomic_set(&ve->faults, 0);
+ 	platform_set_drvdata(pdev, ve);
+ 
+ 	ve->regs = devm_platform_get_and_ioremap_resource(pdev, 0, &res);
+@@ -726,11 +716,7 @@ static int ve_probe(struct platform_device *pdev)
+ 	ve->hw_id[1] = ve_read(ve, VE_ENC_ID);
+ 	ve_power_off(ve);
+ 
+-	domain = iommu_get_domain_for_dev(dev);
+-	if (domain && domain->type & __IOMMU_DOMAIN_PAGING) {
+-		ve->iommu = true;
+-		iommu_set_fault_handler(domain, ve_iommu_fault, ve);
+-	}
++	ve->iommu = device_iommu_mapped(dev);
+ 
+ 	ve->misc.minor = MISC_DYNAMIC_MINOR;
+ 	ve->misc.name = "sun50i-ve";
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve.h b/drivers/misc/sun50i-ve/sun50i_ve.h
+index 27969acf0..343df3548 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve.h
++++ b/drivers/misc/sun50i-ve/sun50i_ve.h
+@@ -207,7 +207,6 @@ struct ve_dev {
+ 	u32 irq_status;
+ 	ktime_t start;
+ 	ktime_t end;
+-	atomic_t faults;
+ };
+ 
+ struct ve_h264;
+@@ -242,6 +241,7 @@ static inline void ve_write(struct ve_dev *ve, u32 reg, u32 val)
+ int ve_buf_alloc(struct ve_dev *ve, struct ve_buf *buf, enum ve_buf_kind kind,
+ 		 size_t size);
+ void ve_buf_free(struct ve_dev *ve, struct ve_buf *buf);
++void ve_hw_reset(struct ve_dev *ve);
+ int ve_run(struct ve_dev *ve, enum ve_engine engine, u32 reg, u32 val,
+ 	   u32 *hw_status, u64 *hw_time_ns);
+ 
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve_h264.c b/drivers/misc/sun50i-ve/sun50i_ve_h264.c
+index a1255ac89..72b554894 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve_h264.c
++++ b/drivers/misc/sun50i-ve/sun50i_ve_h264.c
+@@ -258,6 +258,8 @@ static void ve_h264_done(struct ve_h264 *h, u32 flags,
+ 
+ 	h->earlier_id = (flags & VE_ENC_AGAIN) ? h->last_id : 0;
+ 	h->last_id = h->next_id++;
++	if (!h->next_id)
++		h->next_id = 1;
+ 	h->reference_id = reference_id;
+ 	ve_enc_sets_done(&h->sets, flags, pass);
+ }
+@@ -342,7 +344,7 @@ int ve_h264_encode(struct ve_session *s, struct sun50i_ve_encode *req)
+ 	if (mutex_lock_interruptible(&ve->hw_lock))
+ 		return -ERESTARTSYS;
+ 
+-	reset_control_reset(ve->rstc);
++	ve_hw_reset(ve);
+ 	/* What the processor read of the last frame goes back to the device. */
+ 	if (h->stream_read)
+ 		dma_sync_single_for_device(ve->dev, h->stream.dma,
+@@ -376,7 +378,7 @@ int ve_h264_encode(struct ve_session *s, struct sun50i_ve_encode *req)
+ 	}
+ 	/* The engine must not go on with the buffers after a failure. */
+ 	if (req->status)
+-		reset_control_reset(ve->rstc);
++		ve_hw_reset(ve);
+ 	ve_write(ve, VE_MODE, VE_MODE_DEC_DISABLED);
+ 
+ 	mutex_unlock(&ve->hw_lock);
+diff --git a/drivers/misc/sun50i-ve/sun50i_ve_jpeg.c b/drivers/misc/sun50i-ve/sun50i_ve_jpeg.c
+index 125d13d72..c633ee1aa 100644
+--- a/drivers/misc/sun50i-ve/sun50i_ve_jpeg.c
++++ b/drivers/misc/sun50i-ve/sun50i_ve_jpeg.c
+@@ -134,12 +134,9 @@ static u32 ve_jpeg_parse(struct ve_session *s, struct ve_jpeg *j, size_t len)
+ 		idx = ac ? 2 + sc[comp].ac_entropy_coding_table_selector :
+ 			   sc[comp].dc_entropy_coding_table_selector;
+ 
+-		if (j->hdr.num_dht) {
+-			t = j->huff[idx].start;
+-			length = j->huff[idx].length;
+-			if (!t)
+-				return SUN50I_VE_ST_JPEG_BAD;
+-		} else {
++		t = j->huff[idx].start;
++		length = j->huff[idx].length;
++		if (!t) {
+ 			/* Motion JPEG leaves out the standard tables. */
+ 			t = ve_std_huff[idx];
+ 			length = ac ? V4L2_JPEG_REF_HT_AC_LEN :
+@@ -250,11 +247,11 @@ static void ve_jpeg_program(struct ve_session *s, struct ve_jpeg *j,
+ 
+ 	/*
+ 	 * The engine writes the picture through its scale and rotate output.
+-	 * The primary output is not used; it points at address 0, which the
+-	 * IOMMU never maps, so a stray write shows up as a fault.
++	 * The primary output should not be written; if it is, it goes to the
++	 * same surface and nowhere else.
+ 	 */
+-	ve_write(ve, VE_MPEG_REC_LUMA, 0);
+-	ve_write(ve, VE_MPEG_REC_CHROMA, 0);
++	ve_write(ve, VE_MPEG_REC_LUMA, dst->dma);
++	ve_write(ve, VE_MPEG_REC_CHROMA, dst->dma + s->chroma_offset);
+ 	ve_write(ve, VE_MPEG_ROT_LUMA, dst->dma);
+ 	ve_write(ve, VE_MPEG_ROT_CHROMA, dst->dma + s->chroma_offset);
+ 	ve_write(ve, VE_MPEG_SD_ROT_DBLK_CTL, 0);
+@@ -315,18 +312,20 @@ int ve_jpeg_decode(struct ve_session *s, struct sun50i_ve_decode *req)
+ 	ret = ve_run(ve, VE_ENGINE_JPEG, VE_MPEG_TRIGGER,
+ 		     VE_MPEG_TRIGGER_HW_JPEG_VLD | VE_MPEG_TRIGGER_JPEG |
+ 		     j->chroma_fmt, &hw_status, &ns);
+-	ve_write(ve, VE_MODE, VE_MODE_DEC_DISABLED);
+-
+-	mutex_unlock(&ve->hw_lock);
+-
+ 	req->hw_status = hw_status;
+ 	req->hw_time_ns = ns;
+-	if (ret == -ETIMEDOUT)
++	if (ret == -ETIMEDOUT) {
+ 		req->status = SUN50I_VE_ST_TIMEOUT;
+-	else if (ret || !(hw_status & VE_MPEG_STATUS_SUCCESS) ||
+-		 hw_status & (VE_MPEG_STATUS_ERROR |
+-			      VE_MPEG_STATUS_VLD_DATA_REQ))
++	} else if (!(hw_status & VE_MPEG_STATUS_SUCCESS) ||
++		   hw_status & (VE_MPEG_STATUS_ERROR |
++				VE_MPEG_STATUS_VLD_DATA_REQ)) {
++		/* The engine must not stay in the middle of a frame. */
++		ve_hw_reset(ve);
+ 		req->status = SUN50I_VE_ST_ENGINE_ERROR;
++	}
++	ve_write(ve, VE_MODE, VE_MODE_DEC_DISABLED);
++
++	mutex_unlock(&ve->hw_lock);
+ 
+ out:
+ 	kfree(j);
+-- 
+2.56.0
+
