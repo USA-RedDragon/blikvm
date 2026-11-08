@@ -8,7 +8,6 @@ This project is an experiment to build the complete software stack from U-Boot t
 
 - Ethernet: the internal 100M PHY (AC300) on emac1 is not initialized, so emac1 fails with "EMAC reset timeout"
 - Replace the Armbian rootfs (pack KVMD into initramfs and boot using an overlayfs rootfs)
-- Test wifi
 - Test GPIOs
   - fan (`GPIOI13(269)`)
   - buzzer (`GPIOI15(271)`)
