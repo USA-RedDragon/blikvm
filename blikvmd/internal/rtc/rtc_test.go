@@ -1,0 +1,301 @@
+package rtc
+
+import (
+	"bytes"
+	"context"
+	"image"
+	"image/jpeg"
+	"io"
+	"log/slog"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264/h264test"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve"
+	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
+	"github.com/pion/rtp/codecs"
+	"github.com/pion/webrtc/v4"
+)
+
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+
+type sub struct {
+	ch   chan *stream.Frame
+	once sync.Once
+	gone chan struct{}
+}
+
+func (s *sub) C() <-chan *stream.Frame { return s.ch }
+func (s *sub) Close()                  { s.once.Do(func() { close(s.gone) }) }
+
+type source struct {
+	subs chan *sub
+}
+
+func (s *source) open() h264enc.FrameSub {
+	x := &sub{ch: make(chan *stream.Frame), gone: make(chan struct{})}
+	s.subs <- x
+	return x
+}
+
+type client struct {
+	pc    *webrtc.PeerConnection
+	mu    sync.Mutex
+	aus   [][]byte
+	ssrc  webrtc.SSRC
+	got   chan struct{}
+	track chan struct{}
+}
+
+func newClient(t *testing.T, profile string) *client {
+	me := &webrtc.MediaEngine{}
+	if err := me.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000,
+			SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=" + profile,
+			RTCPFeedback: []webrtc.RTCPFeedback{{Type: "nack"}, {Type: "nack", Parameter: "pli"}, {Type: webrtc.TypeRTCPFBTransportCC}}},
+		PayloadType: 96,
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		t.Fatal(err)
+	}
+	reg := &interceptor.Registry{}
+	if err := webrtc.ConfigureTWCCSender(me, reg); err != nil {
+		t.Fatal(err)
+	}
+	se := webrtc.SettingEngine{}
+	se.SetIncludeLoopbackCandidate(true)
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	pc, err := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(reg), webrtc.WithSettingEngine(se)).
+		NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	c := &client{pc: pc, got: make(chan struct{}, 1000), track: make(chan struct{})}
+	if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+		t.Fatal(err)
+	}
+	pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		c.mu.Lock()
+		c.ssrc = tr.SSRC()
+		c.mu.Unlock()
+		close(c.track)
+		var dep codecs.H264Packet
+		var cur []byte
+		for {
+			p, _, err := tr.ReadRTP()
+			if err != nil {
+				return
+			}
+			nal, err := dep.Unmarshal(p.Payload)
+			if err != nil {
+				continue
+			}
+			cur = append(cur, nal...)
+			if p.Marker {
+				c.mu.Lock()
+				c.aus = append(c.aus, cur)
+				c.mu.Unlock()
+				cur = nil
+				c.got <- struct{}{}
+			}
+		}
+	})
+	return c
+}
+
+func (c *client) offer(t *testing.T) string {
+	o, err := c.pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := webrtc.GatheringCompletePromise(c.pc)
+	if err := c.pc.SetLocalDescription(o); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	return c.pc.LocalDescription().SDP
+}
+
+func (c *client) wait(t *testing.T, n int) [][]byte {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		c.mu.Lock()
+		if len(c.aus) >= n {
+			out := append([][]byte(nil), c.aus...)
+			c.mu.Unlock()
+			return out
+		}
+		c.mu.Unlock()
+		select {
+		case <-c.got:
+		case <-deadline:
+			t.Fatalf("received %d of %d access units", len(c.aus), n)
+		}
+	}
+}
+
+func isIDR(au []byte) bool {
+	for _, n := range h264.SplitAnnexB(au) {
+		if len(n) > 0 && n[0]&31 == h264.NALIDR {
+			return true
+		}
+	}
+	return false
+}
+
+func expected(t *testing.T, img []byte) h264test.Frame {
+	m, err := jpeg.Decode(bytes.NewReader(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pic := h264.NewPicture(64, 48)
+	ve.ToPicture(m.(*image.YCbCr), pic)
+	return h264test.Frame{Y: pic.Y, Cb: pic.Cb, Cr: pic.Cr}
+}
+
+func run(t *testing.T, udpPort int) {
+	src := &source{subs: make(chan *sub, 4)}
+	hub := h264enc.NewHub(src.open, func() (ve.Engine, error) { return ve.NewSoft(), nil },
+		h264enc.Options{Entropy: h264.CABAC, MinIDRGap: time.Millisecond, Queue: 64}, quiet)
+	srv, err := New(Config{UDPPort: udpPort, ProfileLevelID: "4d001f", Loopback: true, Log: quiet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	c := newClient(t, "4d001f")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sess, answer, err := srv.Answer(ctx, c.offer(t), hub, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if err := c.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer}); err != nil {
+		t.Fatal(err)
+	}
+	var s *sub
+	select {
+	case s = <-src.subs:
+	case <-time.After(10 * time.Second):
+		t.Fatal("encoder did not start on connect")
+	}
+	t0 := time.Now()
+	var imgs [][]byte
+	send := func(i int) {
+		img := h264test.JPEG(t, 64, 48, i%6)
+		imgs = append(imgs, img)
+		s.ch <- &stream.Frame{Data: img, Time: t0.Add(time.Duration(i) * time.Second / 30)}
+	}
+	for i := 0; i < 6; i++ {
+		send(i)
+		c.wait(t, i+1)
+	}
+	<-c.track
+	c.mu.Lock()
+	ssrc := c.ssrc
+	c.mu.Unlock()
+	if err := c.pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: uint32(ssrc)}}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	send(6)
+	aus := c.wait(t, 7)
+	if !isIDR(aus[0]) || isIDR(aus[1]) {
+		t.Fatal("stream does not start with exactly one IDR frame")
+	}
+	if !isIDR(aus[6]) {
+		t.Fatal("PLI did not give an IDR frame")
+	}
+	var all []byte
+	for _, au := range aus {
+		all = append(all, au...)
+	}
+	got := h264test.Decode(t, all, 64, 48)
+	if len(got) != 7 {
+		t.Fatalf("decoded %d pictures", len(got))
+	}
+	for i := range got {
+		w := expected(t, imgs[i])
+		if !bytes.Equal(got[i].Y, w.Y) || !bytes.Equal(got[i].Cb, w.Cb) || !bytes.Equal(got[i].Cr, w.Cr) {
+			t.Fatalf("picture %d differs from its source", i)
+		}
+	}
+	sess.Close()
+	select {
+	case <-s.gone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("encoder still subscribed after the session closed")
+	}
+}
+
+func TestWebRTCStream(t *testing.T) { run(t, 0) }
+
+func TestWebRTCSinglePort(t *testing.T) {
+	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.LocalAddr().(*net.UDPAddr).Port
+	l.Close()
+	run(t, port)
+}
+
+func TestRejectsOfferWithoutProfile(t *testing.T) {
+	hub := h264enc.NewHub(func() h264enc.FrameSub { return nil }, nil, h264enc.Options{}, quiet)
+	srv, err := New(Config{ProfileLevelID: "4d001f", Loopback: true, Log: quiet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	c := newClient(t, "42e01f")
+	if _, _, err := srv.Answer(context.Background(), c.offer(t), hub, 0); err == nil {
+		t.Fatal("answered an offer without Main profile")
+	}
+	if _, _, err := srv.Answer(context.Background(), "v=0 nonsense", hub, 0); err == nil {
+		t.Fatal("answered garbage")
+	}
+}
+
+func TestNextLimit(t *testing.T) {
+	const want, floor = 8_000_000, 500_000
+	cases := []struct {
+		limit, est int
+		congested  bool
+		out        int
+	}{
+		{0, 3_000_000, true, 3_000_000},
+		{0, 100_000, true, 0},
+		{0, 9_000_000, true, 0},
+		{0, 50_000, false, 0},
+		{3_000_000, 2_000_000, true, 2_000_000},
+		{3_000_000, 4_000_000, true, 3_000_000},
+		{3_000_000, 50_000, false, 3_300_000},
+		{7_500_000, 50_000, false, 0},
+	}
+	for _, c := range cases {
+		if got := nextLimit(c.limit, want, c.est, c.congested, floor); got != c.out {
+			t.Errorf("nextLimit(%d, est %d, congested %v) = %d, want %d", c.limit, c.est, c.congested, got, c.out)
+		}
+	}
+}
+
+func TestOffersProfile(t *testing.T) {
+	offer := "v=0\r\na=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n" +
+		"a=fmtp:97 profile-level-id=4d001f;packetization-mode=0\r\na=fmtp:98 apt=96\r\n"
+	if !offersProfile(offer, "42e01f") || !offersProfile(offer, "42E02A") {
+		t.Fatal("Constrained Baseline not found")
+	}
+	if offersProfile(offer, "4d001f") {
+		t.Fatal("Main with packetization-mode 0 accepted")
+	}
+	if offersProfile("a=fmtp:1 packetization-mode=1;profile-level-id=42e01f0", "42e01f") {
+		t.Fatal("bad profile-level-id length accepted")
+	}
+}
