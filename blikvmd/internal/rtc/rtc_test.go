@@ -172,7 +172,7 @@ func run(t *testing.T, udpPort int) {
 	c := newClient(t, "4d001f")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	sess, answer, err := srv.Answer(ctx, c.offer(t), hub, 0)
+	sess, answer, err := srv.Answer(ctx, c.offer(t), hub, Rates{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,34 +255,11 @@ func TestRejectsOfferWithoutProfile(t *testing.T) {
 	}
 	defer srv.Close()
 	c := newClient(t, "42e01f")
-	if _, _, err := srv.Answer(context.Background(), c.offer(t), hub, 0); err == nil {
+	if _, _, err := srv.Answer(context.Background(), c.offer(t), hub, Rates{}); err == nil {
 		t.Fatal("answered an offer without Main profile")
 	}
-	if _, _, err := srv.Answer(context.Background(), "v=0 nonsense", hub, 0); err == nil {
+	if _, _, err := srv.Answer(context.Background(), "v=0 nonsense", hub, Rates{}); err == nil {
 		t.Fatal("answered garbage")
-	}
-}
-
-func TestNextLimit(t *testing.T) {
-	const want, floor = 8_000_000, 500_000
-	cases := []struct {
-		limit, est int
-		congested  bool
-		out        int
-	}{
-		{0, 3_000_000, true, 3_000_000},
-		{0, 100_000, true, 0},
-		{0, 9_000_000, true, 0},
-		{0, 50_000, false, 0},
-		{3_000_000, 2_000_000, true, 2_000_000},
-		{3_000_000, 4_000_000, true, 3_000_000},
-		{3_000_000, 50_000, false, 3_300_000},
-		{7_500_000, 50_000, false, 0},
-	}
-	for _, c := range cases {
-		if got := nextLimit(c.limit, want, c.est, c.congested, floor); got != c.out {
-			t.Errorf("nextLimit(%d, est %d, congested %v) = %d, want %d", c.limit, c.est, c.congested, got, c.out)
-		}
 	}
 }
 
