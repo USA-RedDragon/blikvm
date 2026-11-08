@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -291,6 +292,7 @@ func Find() (Info, error) {
 
 // Device is an open capture stream.
 type Device struct {
+	stale  atomic.Uint64
 	fd     int
 	bufs   [][]byte
 	Width  int
@@ -396,6 +398,20 @@ func (d *Device) Read(dst []byte, timeoutMs int) ([]byte, time.Time, error) {
 		}
 		return dst, time.Time{}, fmt.Errorf("VIDIOC_DQBUF: %w", err)
 	}
+	// If more frames are already waiting, the one just dequeued is stale:
+	// hand it back and take the newest, so a backlog in the driver never
+	// adds frames of delay.
+	for {
+		next := buffer{Type: bufTypeVideoCapture, Memory: memoryMmap}
+		if ioctl(d.fd, vidiocDqbuf, unsafe.Pointer(&next)) != nil {
+			break
+		}
+		if err := ioctl(d.fd, vidiocQbuf, unsafe.Pointer(&b)); err != nil {
+			return dst, time.Time{}, fmt.Errorf("VIDIOC_QBUF: %w", err)
+		}
+		d.stale.Add(1)
+		b = next
+	}
 	at := CaptureTime(b.Flags, b.Sec, b.Usec, time.Now(), monotonicNow())
 	if int(b.Index) < len(d.bufs) {
 		n := int(b.BytesUsed)
@@ -437,6 +453,10 @@ func CaptureTime(flags uint32, sec, usec int64, now time.Time, mono time.Duratio
 	}
 	return now.Add(-age)
 }
+
+// Stale returns how many frames were skipped because a newer one was
+// already waiting.
+func (d *Device) Stale() uint64 { return d.stale.Load() }
 
 // Close stops streaming and releases the buffers.
 func (d *Device) Close() error {

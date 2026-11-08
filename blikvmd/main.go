@@ -279,6 +279,8 @@ func (c v4l2Capturer) Read(dst []byte, ms int) ([]byte, time.Time, error) {
 
 func (c v4l2Capturer) Close() error { return c.d.Close() }
 
+func (c v4l2Capturer) Stale() uint64 { return c.d.Stale() }
+
 // pickFPS returns want if the device offers it at the size, else the
 // highest rate below it, else the lowest offered.
 func pickFPS(info v4l2.Info, w, h, want int) (int, bool) {
