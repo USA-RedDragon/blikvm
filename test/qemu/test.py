@@ -325,6 +325,9 @@ def check_rootless():
     rc, out = ssh("sudo stat -c '%U:%G %a' /data/blikvmd; sudo find /data/blikvmd ! -user blikvmd | wc -l")
     check("the blikvmd state dir is blikvmd:blikvmd 0700 and owns all its files",
           out.split() == ["blikvmd:blikvmd", "700", "0"], out.strip().replace("\n", "; "))
+    rc, out = ssh("if [ -e /dev/sun50i-ve ]; then stat -c '%U:%G %a' /dev/sun50i-ve; else echo absent; fi")
+    check("the video engine node is root:blikvmd 660 when it exists",
+          out.strip() in ("absent", "root:blikvmd 660"), out.strip())
     rc, out = ssh("cat /proc/sys/kernel/hotplug; rc-service blikvmd-prepare status")
     check("mdev is the hotplug helper and blikvmd-prepare ran", out.startswith("/sbin/mdev") and "started" in out,
           out.strip().replace("\n", "; "))
