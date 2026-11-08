@@ -164,6 +164,7 @@ type Hub struct {
 	stats      Stats
 	window     []sample
 	cfgID      uint32
+	profile    string
 }
 
 type sample struct {
@@ -270,10 +271,22 @@ func (v *Viewer) offer(au *AccessUnit) {
 		default:
 		}
 	}
-	v.waitKey = true
 	v.drops++
 	v.h.stats.Drops++
+	if au.Key {
+		v.ch <- au
+		return
+	}
+	v.waitKey = true
 	v.h.wantIDR = true
+}
+
+// Profile returns the profile of the running stream ("main" or
+// "baseline"), or "" before the engine is set up.
+func (h *Hub) Profile() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.profile
 }
 
 // Viewers returns the number of viewers.
@@ -316,7 +329,10 @@ func (h *Hub) takeIDRRequest(now time.Time) bool {
 	return true
 }
 
-func (h *Hub) stopIfIdle() bool {
+// stopIfIdle ends the run after IdleStop without viewers. It calls stop
+// (which closes the engine) before it marks the hub stopped, so a viewer
+// that joins at that moment starts a run that can open the engine.
+func (h *Hub) stopIfIdle(stop func()) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.viewers) > 0 {
@@ -329,6 +345,7 @@ func (h *Hub) stopIfIdle() bool {
 	if time.Since(h.idleSince) < h.opt.IdleStop {
 		return false
 	}
+	stop()
 	h.running = false
 	return true
 }
@@ -393,7 +410,7 @@ func (h *Hub) run() {
 			e.frame(f)
 		case <-tick.C:
 		}
-		if h.stopIfIdle() {
+		if h.stopIfIdle(e.close) {
 			return
 		}
 	}

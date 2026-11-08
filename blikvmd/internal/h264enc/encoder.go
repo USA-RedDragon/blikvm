@@ -22,14 +22,18 @@ const maxFailures = 10
 
 // encoder is the state of one run of the hub. Only the hub goroutine uses it.
 type encoder struct {
-	h        *Hub
-	eng      ve.Engine
-	info     ve.Info
-	params   h264.Params
-	cfg      *StreamConfig
-	rc       *ratectl.Controller
-	w, ht    int
-	surface  int
+	h       *Hub
+	eng     ve.Engine
+	info    ve.Info
+	params  h264.Params
+	cfg     *StreamConfig
+	rc      *ratectl.Controller
+	w, ht   int
+	surface int
+	// stale is set when the capture changed since the last successful
+	// decode; a frame skipped by the rate control or a failed decode must
+	// not hide the change once the capture repeats the same bytes.
+	stale    bool
 	frameNum uint32
 	idrID    uint32
 	pending  uint32
@@ -98,7 +102,7 @@ func (e *encoder) setup(w, h int) bool {
 	}
 	e.eng, e.info, e.params = eng, info, p
 	e.w, e.ht = w, h
-	e.surface, e.frameNum, e.idrID, e.pending, e.commit, e.failures = -1, 0, 0, 0, 0, 0
+	e.surface, e.frameNum, e.pending, e.commit, e.failures = -1, 0, 0, 0, 0
 	e.buf = make([]byte, lay.StreamBytes)
 	e.skipMap = make([]bool, p.MBs())
 	retries := 1
@@ -121,6 +125,7 @@ func (e *encoder) setup(w, h int) bool {
 		ProfileLevelID: p.ProfileLevelID(), ID: e.h.cfgID}
 	e.h.stats.Engine, e.h.stats.Codec, e.h.stats.Width, e.h.stats.Height = info.Name, e.cfg.Codec, w, h
 	e.h.stats.Error = ""
+	e.h.profile = profile
 	e.h.mu.Unlock()
 	e.h.log.Info("h264 encoder configured", "engine", info.Name, "width", w, "height", h, "codec", e.cfg.Codec)
 	return true
@@ -140,7 +145,10 @@ func (e *encoder) frame(f *stream.Frame) {
 	if e.h.takeIDRRequest(time.Now()) {
 		e.rc.RequestIDR()
 	}
-	changed := !f.Dup || e.surface < 0
+	if !f.Dup {
+		e.stale = true
+	}
+	changed := e.stale || e.surface < 0
 	d := e.rc.Plan(f.Time, changed)
 	var au *AccessUnit
 	if d.Type == ratectl.Skip {
@@ -179,6 +187,7 @@ func (e *encoder) decode(f *stream.Frame) bool {
 		return false
 	}
 	e.surface = s
+	e.stale = false
 	return true
 }
 

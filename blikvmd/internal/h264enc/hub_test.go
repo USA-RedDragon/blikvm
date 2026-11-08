@@ -409,3 +409,57 @@ func TestJPEGSize(t *testing.T) {
 		}
 	}
 }
+
+// TestChangeInSkippedFrameIsShown: at a low rate the bucket is full when
+// a change arrives, so that frame is skipped; the change must still be
+// coded once the capture repeats the same bytes.
+func TestChangeInSkippedFrameIsShown(t *testing.T) {
+	r := newRig(Options{DefaultBitrate: 10_000, MinBitrate: 10_000, Queue: 400})
+	v, _ := r.hub.Join(0)
+	defer v.Close()
+	a, b := h264test.JPEG(t, 64, 48, 0), h264test.JPEG(t, 64, 48, 3)
+	r.send(t, a, false)
+	r.send(t, b, false)
+	for i := 0; i < 300; i++ {
+		r.send(t, b, true)
+	}
+	aus := drain(v, 302, 5*time.Second)
+	if len(aus) != 302 {
+		t.Fatalf("%d access units", len(aus))
+	}
+	if !aus[1].Skip {
+		t.Fatal("test setup: the changed frame was not skipped")
+	}
+	r.verify(t, aus, 64, 48)
+	last := aus[len(aus)-1]
+	got := h264test.Decode(t, concat(aus), 64, 48)
+	want := picture(t, b, 64, 48)
+	if !bytes.Equal(got[len(got)-1].Y, want.Y) {
+		t.Fatalf("final picture is not the changed frame (last seq %d)", last.Seq)
+	}
+}
+
+func concat(aus []*AccessUnit) []byte {
+	var s []byte
+	for _, au := range aus {
+		s = append(s, au.Data...)
+	}
+	return s
+}
+
+func TestOverflowKeepsIDR(t *testing.T) {
+	h := NewHub(nil, nil, Options{Queue: 2}, quiet)
+	v := &Viewer{h: h, ch: make(chan *AccessUnit, 2)}
+	v.offer(&AccessUnit{Key: true, Seq: 1})
+	v.offer(&AccessUnit{Seq: 2})
+	v.offer(&AccessUnit{Key: true, Seq: 3})
+	if au := <-v.ch; au.Seq != 3 || v.waitKey || h.wantIDR {
+		t.Fatalf("got seq %d waitKey %v wantIDR %v", au.Seq, v.waitKey, h.wantIDR)
+	}
+	v.offer(&AccessUnit{Seq: 4})
+	v.offer(&AccessUnit{Seq: 5})
+	v.offer(&AccessUnit{Seq: 6})
+	if !v.waitKey || !h.wantIDR || len(v.ch) != 0 {
+		t.Fatal("overflow on a P frame did not wait for an IDR frame")
+	}
+}
