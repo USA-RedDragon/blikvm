@@ -47,6 +47,12 @@
     <span id="chip-latency" class="chip" title="Capture-to-display latency">-- ms</span>
     </span>
     <span class="actions">
+    <select id="video-mode" title="Video mode. MJPEG sends the capture unchanged; H.264 needs far less bandwidth and adapts to the link.">
+      <option value="mjpeg">MJPEG (full quality)</option>
+      <option value="webcodecs">H.264 (WebCodecs)</option>
+      <option value="webrtc">H.264 (WebRTC)</option>
+    </select>
+    <select id="video-preset" title="Highest H.264 bit rate; the rate follows the link up to it" hidden></select>
     <button id="btn-cad" title="Send Ctrl+Alt+Delete">Ctrl+Alt+Del</button>
     <button id="btn-release" title="Release all keys and buttons">Release keys</button>
     <button id="btn-rel" title="Use the relative mouse (pointer lock)" hidden>Relative mouse</button>
@@ -62,6 +68,7 @@
   <main class="main">
     <div id="screen" class="screen" tabindex="0" title="Click to control the host">
       <canvas id="video" width="0" height="0"></canvas>
+      <video id="rtc-video" muted playsinline autoplay disablepictureinpicture hidden></video>
       <div id="video-msg" class="video-msg">Connecting...</div>
       <pre id="lat-debug" class="lat-debug" hidden></pre>
     </div>

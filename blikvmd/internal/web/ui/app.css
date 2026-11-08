@@ -31,6 +31,14 @@ button:hover { border-color: var(--accent); }
 button.active { background: var(--accent); border-color: var(--accent); }
 button.danger { border-color: #6b2a25; }
 button.danger:hover { background: var(--danger); border-color: var(--danger); }
+select {
+  background: #232a36;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font: inherit;
+}
 input, textarea {
   background: #0c0f14;
   color: var(--text);
@@ -114,7 +122,7 @@ textarea { width: 100%; font-family: ui-monospace, monospace; resize: vertical; 
   cursor: crosshair;
 }
 .screen.nocursor { cursor: none; }
-.screen canvas {
+.screen canvas, .screen video {
   position: absolute;
   inset: 0;
   width: 100%;

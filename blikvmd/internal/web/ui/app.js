@@ -77,8 +77,9 @@ $("btn-logout").addEventListener("click", async () => {
 // The video path has three parts:
 //  - a source reads the stream and hands encoded frames to the player as
 //    { decode: () => Promise<ImageBitmap|VideoFrame>, capMs } (capMs is the
-//    board's capture time in Unix ms, or null). mjpegSource is the only one
-//    today; a WebCodecs H.264 source can implement the same start(signal, onFrame).
+//    board's capture time in Unix ms, or null): mjpegSource and
+//    webcodecsSource. webrtcSource plays into a <video> element instead and
+//    records its own latency samples.
 //  - the renderer decodes the newest frame, draws it on the canvas and
 //    records the capture-to-display latency.
 //  - the player starts the source, watches for stalls and reconnects with backoff.
@@ -200,6 +201,294 @@ const mjpegSource = {
   },
 };
 
+/* H.264 */
+
+// The H.264 sources use /api/video/ws (see the README). Each frame arrives
+// as two binary messages, the header and the data; the client reports when
+// each arrived ("fb" every 100 ms), which the server's link estimate uses.
+const H264_HEADER = 40;
+const h264 = { presets: null, profile: null, stats: null, sock: null, webrtc: true };
+
+function store(k, v) { try { localStorage.setItem(k, v); } catch (_) { /* no storage */ } }
+function load(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
+
+function videoWSURL() {
+  return (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/video/ws?csrf=" + encodeURIComponent(csrf);
+}
+
+function wantPreset() { return load("h264-preset") || ""; }
+
+function fillPresets(presets, def) {
+  h264.presets = presets;
+  const sel = $("video-preset");
+  const cur = wantPreset() || def;
+  sel.replaceChildren();
+  const names = Object.keys(presets).sort((a, b) => presets[a] - presets[b]);
+  for (const n of names) {
+    const o = document.createElement("option");
+    o.value = n;
+    o.textContent = `${n} (${(presets[n] / 1e6).toFixed(0)} Mbit/s)`;
+    sel.append(o);
+  }
+  sel.value = names.includes(cur) ? cur : def;
+}
+
+// h264Socket opens the video socket and calls handlers.text(m) for JSON
+// messages and handlers.binary(data, now) for frames. It resolves when the
+// socket closes after an abort and rejects on any other close.
+function h264Socket(signal, handlers) {
+  return new Promise((resolve, reject) => {
+    const sock = new WebSocket(videoWSURL());
+    sock.binaryType = "arraybuffer";
+    h264.sock = sock;
+    let done = false;
+    const finish = (err) => {
+      if (done) return;
+      done = true;
+      if (h264.sock === sock) h264.sock = null;
+      sock.onmessage = sock.onclose = null;
+      try { sock.close(); } catch (_) { /* closed */ }
+      handlers.close();
+      if (err && !signal.aborted) reject(err); else resolve();
+    };
+    signal.addEventListener("abort", () => finish());
+    sock.onmessage = (ev) => {
+      const now = performance.now();
+      if (typeof ev.data !== "string") { handlers.binary(ev.data, now); return; }
+      let m;
+      try { m = JSON.parse(ev.data); } catch (_) { return; }
+      if (m.t === "hello") {
+        fillPresets(m.presets || {}, m.preset);
+        h264.profile = m.profile;
+        h264.webrtc = m.webrtc;
+      }
+      if (m.t === "stats") h264.stats = m.h264;
+      if (m.t === "error") { finish(new Error(m.error)); return; }
+      try { handlers.text(m, sock); } catch (e) { finish(e); }
+    };
+    sock.onclose = () => finish(new Error("The video connection closed."));
+    handlers.fail = finish;
+  });
+}
+
+function sendJSON(sock, m) { if (sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(m)); }
+
+const toUs = (t) => Math.round((performance.timeOrigin + t) * 1000);
+
+const webcodecsSource = {
+  name: "webcodecs",
+  async start(signal, onFrame) {
+    if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") {
+      throw new Error("This browser has no WebCodecs; use MJPEG or WebRTC.");
+    }
+    let dec = null;
+    let codec = null;
+    let waitKey = true;
+    let hdr = null;
+    let fb = [];
+    const meta = new Map();
+    const timer = setInterval(() => {
+      if (fb.length && h264.sock) { sendJSON(h264.sock, { t: "fb", f: fb }); fb = []; }
+    }, 100);
+    const closeDecoder = () => {
+      if (dec && dec.state !== "closed") dec.close();
+      dec = null;
+    };
+    const newDecoder = (sock) => {
+      closeDecoder();
+      waitKey = true;
+      const d = new VideoDecoder({
+        output: (frame) => {
+          const t = meta.get(frame.timestamp);
+          meta.delete(frame.timestamp);
+          if (!t) { frame.close(); return; }
+          onFrame({ result: Promise.resolve(frame), cancel: () => frame.close(), capMs: t.capMs, t });
+        },
+        error: () => {
+          if (dec === d) dec = null;
+          waitKey = true;
+          sendJSON(sock, { t: "keyframe" });
+        },
+      });
+      d.configure({ codec, optimizeForLatency: true });
+      dec = d;
+    };
+    const handlers = {
+      text(m, sock) {
+        if (m.t === "hello") sendJSON(sock, { t: "webcodecs", preset: wantPreset() || m.preset });
+        if (m.t === "config") { codec = m.codec; newDecoder(sock); }
+      },
+      binary(data, now) {
+        if (!hdr) {
+          if (data.byteLength !== H264_HEADER) throw new Error("bad H.264 frame header");
+          hdr = { v: new DataView(data), at: now };
+          return;
+        }
+        const v = hdr.v;
+        const first = hdr.at;
+        hdr = null;
+        const seq = v.getUint32(4);
+        fb.push([seq, toUs(first), toUs(now)]);
+        const key = (v.getUint8(1) & 1) === 1;
+        if (!dec && codec && key) newDecoder(h264.sock);
+        if (!dec || dec.state !== "configured") return;
+        if (waitKey && !key) return;
+        if (dec.decodeQueueSize > 8) {
+          waitKey = true;
+          sendJSON(h264.sock, { t: "keyframe" });
+          return;
+        }
+        if (key) waitKey = false;
+        const ms = (off) => { const x = Number(v.getBigInt64(off)); return x ? x / 1000 : null; };
+        const cap = Number(v.getBigInt64(8));
+        meta.set(cap, {
+          capMs: cap / 1000, deq: ms(24), enc: ms(32), send: ms(16),
+          first, last: now, decStart: now, size: data.byteLength, mode: "h264",
+        });
+        while (meta.size > 60) meta.delete(meta.keys().next().value);
+        dec.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: cap, data }));
+      },
+      close() {
+        clearInterval(timer);
+        closeDecoder();
+        meta.clear();
+      },
+    };
+    const run = h264Socket(signal, handlers);
+    const origBinary = handlers.binary;
+    handlers.binary = (data, now) => {
+      try { origBinary(data, now); } catch (e) { handlers.fail(e); }
+    };
+    await run;
+  },
+};
+
+// webrtcSource plays the track in the <video> element, which is shown
+// instead of the canvas. The RTP timestamp of each frame is its capture
+// time at 90 kHz in the server clock, so requestVideoFrameCallback gives
+// the capture-to-display latency.
+const rtcVideo = $("rtc-video");
+
+function rtpCaptureMs(rtp, serverNowMs) {
+  const now = Math.floor(serverNowMs * 90);
+  const diff = (((now - rtp) % 4294967296) + 4294967296) % 4294967296;
+  return (now - diff) / 90;
+}
+
+function preferH264(tr, profile) {
+  if (!tr.setCodecPreferences || typeof RTCRtpReceiver === "undefined" || !RTCRtpReceiver.getCapabilities) return;
+  const caps = RTCRtpReceiver.getCapabilities("video");
+  if (!caps) return;
+  const want = profile === "baseline" ? "42e0" : "4d00";
+  const h = caps.codecs.filter((c) => c.mimeType.toLowerCase() === "video/h264" && /packetization-mode=1/.test(c.sdpFmtpLine || ""));
+  const best = h.filter((c) => new RegExp("profile-level-id=" + want, "i").test(c.sdpFmtpLine || ""));
+  const rest = caps.codecs.filter((c) => !/video\/(h264|rtx|red|ulpfec|flexfec)/i.test(c.mimeType));
+  const rtx = caps.codecs.filter((c) => /video\/rtx/i.test(c.mimeType));
+  if (best.length) {
+    try { tr.setCodecPreferences([...best, ...h.filter((c) => !best.includes(c)), ...rtx, ...rest]); } catch (_) { /* keep defaults */ }
+  }
+}
+
+const webrtcSource = {
+  name: "webrtc",
+  async start(signal) {
+    if (typeof RTCPeerConnection === "undefined") throw new Error("This browser has no WebRTC.");
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    const tr = pc.addTransceiver("video", { direction: "recvonly" });
+    let offered = false;
+    const early = [];
+    let cb = 0;
+    const draw = (now, md) => {
+      if (signal.aborted) return;
+      cb = rtcVideo.requestVideoFrameCallback(draw);
+      player.shown();
+      if (md.rtpTimestamp === undefined || clock.offset === null) return;
+      const b = (t) => performance.timeOrigin + t + clock.offset;
+      const capMs = rtpCaptureMs(md.rtpTimestamp, b(now));
+      const recv = md.receiveTime !== undefined ? md.receiveTime : null;
+      latSamples.push({
+        at: performance.now(), mode: "webrtc", size: null,
+        ms: b(md.expectedDisplayTime) - capMs,
+        received: recv !== null ? b(recv) - capMs : null,
+        decoded: recv !== null ? md.presentationTime - recv : null,
+        shown: md.expectedDisplayTime - md.presentationTime,
+      });
+    };
+    const handlers = {
+      async text(m, sock) {
+        if (m.t === "hello") {
+          if (!m.webrtc) throw new Error("WebRTC is disabled on the server.");
+          preferH264(tr, m.profile);
+          pc.onicecandidate = (e) => {
+            if (!e.candidate) return;
+            const c = { t: "candidate", candidate: e.candidate.toJSON() };
+            if (offered) sendJSON(sock, c); else early.push(c);
+          };
+          await pc.setLocalDescription(await pc.createOffer());
+          sendJSON(sock, { t: "offer", sdp: pc.localDescription.sdp, preset: wantPreset() || m.preset });
+          offered = true;
+          for (const c of early.splice(0)) sendJSON(sock, c);
+        }
+        if (m.t === "answer") await pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
+        if (m.t === "closed") handlers.fail(new Error(m.error || "The WebRTC session ended."));
+      },
+      binary() {},
+      close() {
+        if (cb && rtcVideo.cancelVideoFrameCallback) rtcVideo.cancelVideoFrameCallback(cb);
+        pc.close();
+        rtcVideo.srcObject = null;
+        rtcVideo.hidden = true;
+        video.hidden = false;
+      },
+    };
+    pc.ontrack = (e) => {
+      rtcVideo.srcObject = e.streams[0] || new MediaStream([e.track]);
+      rtcVideo.hidden = false;
+      video.hidden = true;
+      rtcVideo.play().catch(() => {});
+      if (rtcVideo.requestVideoFrameCallback) cb = rtcVideo.requestVideoFrameCallback(draw);
+      else player.shown();
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed") handlers.fail(new Error("The WebRTC connection failed."));
+    };
+    const run = h264Socket(signal, handlers);
+    const origText = handlers.text;
+    handlers.text = (m, sock) => { origText(m, sock).catch((e) => handlers.fail(e)); };
+    await run;
+  },
+};
+
+const SOURCES = { mjpeg: mjpegSource, webcodecs: webcodecsSource, webrtc: webrtcSource };
+
+function videoMode() {
+  const m = load("video-mode");
+  return SOURCES[m] ? m : "mjpeg";
+}
+
+function applyVideoMode() {
+  const m = videoMode();
+  $("video-mode").value = m;
+  $("video-preset").hidden = m === "mjpeg";
+  player.source = SOURCES[m];
+}
+
+$("video-mode").addEventListener("change", () => {
+  store("video-mode", $("video-mode").value);
+  applyVideoMode();
+  latSamples.length = 0;
+  lastLatency = null;
+  if (!$("app").hidden) player.start();
+  $("screen").focus();
+});
+
+$("video-preset").addEventListener("change", () => {
+  const p = $("video-preset").value;
+  store("h264-preset", p);
+  sendJSON(h264.sock, { t: "preset", preset: p });
+  $("screen").focus();
+});
+
 // The renderer decodes frames in parallel and draws only a frame newer than
 // the one on the canvas, so a slow decode never holds back the next frame.
 const MAX_INFLIGHT = 3;
@@ -255,6 +544,7 @@ const renderer = {
           at: performance.now(),
           ms: b(ts) - f.capMs,
           device: t.deq !== null ? t.deq - f.capMs : null,
+          encode: t.enc !== undefined && t.enc !== null && t.deq !== null ? t.enc - t.deq : null,
           server: t.send !== null && t.deq !== null ? t.send - t.deq : null,
           network: t.send !== null ? b(t.last) - t.send : null,
           transfer: t.last - t.first,
@@ -328,19 +618,29 @@ const player = {
 };
 
 setInterval(() => player.watch(), 1000);
+applyVideoMode();
 
 function startVideo() { player.start(); }
 function stopVideo() { player.stop(); }
 
 const STAGES = [
   ["device", "capture to read on the board"],
+  ["encode", "read to H.264 encoded (H.264 only)"],
   ["server", "read to sent"],
   ["network", "sent to last byte here"],
   ["transfer", "first to last byte here"],
   ["queue", "waiting for the decoder"],
-  ["decode", "JPEG decode after the last byte"],
+  ["decode", "decode after the last byte"],
   ["draw", "draw on the canvas"],
   ["display", "draw to shown"],
+];
+
+// WebRTC hides the transport inside the browser, so its breakdown has
+// fewer stages.
+const RTC_STAGES = [
+  ["received", "capture to received here (board and network)"],
+  ["decoded", "received to decoded (jitter buffer and decode)"],
+  ["shown", "decoded to shown"],
 ];
 
 function median(v) {
@@ -362,8 +662,23 @@ function latencyMedian() {
 function latencyBreakdown() {
   const w = latencyWindow();
   if (!w.length) return null;
-  const out = { total: median(w.map((s) => s.ms)), frames: w.length, kb: median(w.map((s) => s.size)) / 1024 };
-  for (const [k] of STAGES) out[k] = median(w.map((s) => s[k]));
+  const rtc = w[w.length - 1].mode === "webrtc";
+  const out = { total: median(w.map((s) => s.ms)), frames: w.length, kb: median(w.map((s) => s.size)) / 1024, rtc };
+  for (const [k] of rtc ? RTC_STAGES : STAGES) out[k] = median(w.map((s) => s[k]));
+  return out;
+}
+
+function fmtRate(bps) { return bps ? `${(bps / 1e6).toFixed(1)} Mbit/s` : "?"; }
+
+// h264Lines describes the H.264 encoder and this viewer's link.
+function h264Lines() {
+  const st = h264.stats;
+  if (player.source === mjpegSource || !st) return [];
+  const out = [`H.264: ${st.codec || "?"} ${st.width || "?"}x${st.height || "?"}, ${st.fps ? st.fps.toFixed(0) : "?"} fps, ${fmtRate(st.bitrate)} sent, target ${fmtRate(st.target)} (${st.limit || "?"}), QP ${st.qp}`];
+  for (const l of st.links || []) {
+    out.push(`link ${l.transport}: estimate ${fmtRate(l.estimate)} of ${fmtRate(l.ceiling)} (${l.reason}); queue ${l.queue_ms.toFixed(1)} ms; link rate ${fmtRate(l.link_rate)}${l.feedback ? "" : "; no feedback"}`);
+  }
+  if (st.error) out.push("encoder error: " + st.error);
   return out;
 }
 
@@ -403,10 +718,13 @@ function showLatency() {
   el.textContent = l === null || l.total === null ? "-- ms" : `${Math.max(0, Math.round(l.total))} ms`;
   const lines = ["Capture to display, median over 1 s" + (!br && l ? " (no new frames; last value)" : "")];
   if (l) {
-    for (const [k, label] of STAGES) lines.push(`${label}: ${fmtMs(l[k])}`);
-    lines.push(`frames in the last second: ${l.frames}, median size ${l.kb ? l.kb.toFixed(0) : "?"} KB, skipped by the renderer: ${renderer.skipped}`);
-    lines.push(`decoding: ${decodeMode === "incremental" ? "incremental (ImageDecoder, overlaps the download)" : "whole frame (createImageBitmap)"}`);
+    for (const [k, label] of l.rtc ? RTC_STAGES : STAGES) lines.push(`${label}: ${fmtMs(l[k])}`);
+    lines.push(`frames in the last second: ${l.frames}` + (l.rtc ? "" : `, median size ${l.kb ? l.kb.toFixed(0) : "?"} KB, skipped by the renderer: ${renderer.skipped}`));
+    if (player.source === mjpegSource) {
+      lines.push(`decoding: ${decodeMode === "incremental" ? "incremental (ImageDecoder, overlaps the download)" : "whole frame (createImageBitmap)"}`);
+    }
   }
+  lines.push(...h264Lines());
   lines.push(clock.rtt !== null ? `network round trip: ${Math.round(clock.rtt)} ms` : "waiting for clock sync");
   el.title = lines.join("\n");
   if (latDebug) {
@@ -544,7 +862,20 @@ function applyStatus(s) {
   $("chip-power").hidden = $("chip-hdd").hidden = !s.atx;
   const v = s.video || {};
   const st = v.stats || {};
-  $("chip-video").textContent = v.enabled ? (st.running ? `${st.sent_fps.toFixed(0)} fps` : "video idle") : "video off";
+  for (const o of $("video-mode").options) {
+    if (o.value === "webcodecs") o.disabled = !v.h264 || typeof VideoDecoder === "undefined";
+    if (o.value === "webrtc") o.disabled = !v.h264 || typeof RTCPeerConnection === "undefined";
+  }
+  const sel = $("video-mode");
+  if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled && player.source !== mjpegSource) {
+    store("video-mode", "mjpeg");
+    applyVideoMode();
+    player.start();
+  }
+  const hs = player.source !== mjpegSource ? v.h264 : null;
+  $("chip-video").textContent = !v.enabled ? "video off" :
+    hs ? (hs.running ? `${hs.fps.toFixed(0)} fps ${(hs.bitrate / 1e6).toFixed(1)} Mbit/s` : "H.264 idle") :
+      (st.running ? `${st.sent_fps.toFixed(0)} fps` : "video idle");
   chip("chip-video", false, v.enabled && st.error);
   if (st.error) $("chip-video").title = st.error;
   $("paste-state").textContent = s.hid.pasting ? "typing..." : "";
@@ -577,6 +908,12 @@ function renderInfo(s) {
     ["Max frame", fmtBytes(st.max_frame_size)],
     ["Same frames dropped", st.dropped_same],
     ["Video error", st.error || "none"],
+    ...(v.h264 ? [
+      ["H.264", v.h264.running ? `${v.h264.codec || "?"} via ${v.h264.engine || "?"}, ${v.h264.viewers} viewer(s), ${fmtRate(v.h264.bitrate)}, target ${fmtRate(v.h264.target)} (${v.h264.limit || "?"}), QP ${v.h264.qp}, encode ${v.h264.encode_ms.toFixed(1)} ms` : "idle"],
+      ["H.264 frames", `${v.h264.frames} (${v.h264.idrs} IDR, ${v.h264.skips} skip, ${v.h264.retries} retried)`],
+      ["H.264 error", v.h264.error || "none"],
+      ...(v.h264.links || []).map((l, i) => [`H.264 link ${i + 1}`, `${l.transport}: ${fmtRate(l.estimate)} of ${fmtRate(l.ceiling)} (${l.reason}), queue ${l.queue_ms.toFixed(1)} ms`]),
+    ] : []),
     ["USB", s.hid.enabled ? s.hid.usb : "disabled"],
     ["Version", s.version],
   ];
@@ -686,9 +1023,12 @@ function queue() {
 }
 
 function absPos(e) {
-  const r = video.getBoundingClientRect();
-  const nw = video.width > 300 ? video.width : (status && status.video.width) || 1920;
-  const nh = video.height > 150 ? video.height : (status && status.video.height) || 1080;
+  const el = rtcVideo.hidden ? video : rtcVideo;
+  const iw = rtcVideo.hidden ? video.width : rtcVideo.videoWidth;
+  const ih = rtcVideo.hidden ? video.height : rtcVideo.videoHeight;
+  const r = el.getBoundingClientRect();
+  const nw = iw > 300 ? iw : (status && status.video.width) || 1920;
+  const nh = ih > 150 ? ih : (status && status.video.height) || 1080;
   const scale = Math.min(r.width / nw, r.height / nh);
   const w = nw * scale;
   const h = nh * scale;
