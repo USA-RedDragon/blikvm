@@ -343,20 +343,6 @@
 	status = "okay";
 };
 
-&uart1 {
-	uart-has-rtscts;
-	pinctrl-0 = <&uart1_pins>, <&uart1_rts_cts_pins>;
-	pinctrl-names = "default";
-	status = "okay";
-
-	bluetooth {
-              compatible = "realtek,rtl8723ds-bt";
-              device-wake-gpios = <&pio 6 17 GPIO_ACTIVE_HIGH>; /* PG17 */
-              enable-gpios = <&pio 6 19 GPIO_ACTIVE_HIGH>; /* PG19 */
-              host-wake-gpios = <&pio 6 16 GPIO_ACTIVE_HIGH>; /* PG16 */
-	};
-};
-
 &usbotg {
 	dr_mode = "peripheral";
 	status = "okay";

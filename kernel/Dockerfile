@@ -77,7 +77,6 @@ ENV KBUILD_BUILD_USER=linux
 ENV KBUILD_BUILD_HOST=linux
 
 COPY --from=linux-firmware-src /usr/src/linux-firmware/rtw88/rtw8723d_fw.bin extra-firmware/rtw88/rtw8723d_fw.bin
-COPY firmware/rtl_bt extra-firmware/rtl_bt
 ADD --checksum=sha256:e3f98ddc0b15dae65c5661d6c8403a007f30e2f04bcb6170526da609e3fcfd05 \
     https://raw.githubusercontent.com/notro/panel-mipi-dbi/1cbd40135a8c7f25d7b444a7fac77fd3c3ad471e/mipi-dbi-cmd /usr/src/mipi-dbi-cmd
 COPY firmware/blikvm,v4-lcd.txt /usr/src/blikvm,v4-lcd.txt
@@ -101,8 +100,6 @@ FROM alpine
 COPY --from=build /out /built
 RUN mkdir -p /built/firmware
 RUN mkdir -p /built/firmware/rtw88
-RUN mkdir -p /built/firmware/rtl_bt
 COPY --from=linux-firmware-src /usr/src/linux-firmware/rtw88/rtw8723d_fw.bin /built/firmware/rtw88/rtw8723d_fw.bin
-COPY firmware/rtl_bt /built/firmware/rtl_bt
 
 ENTRYPOINT [ "sh", "-c", "exec cp -r -v /built/* /out" ]
