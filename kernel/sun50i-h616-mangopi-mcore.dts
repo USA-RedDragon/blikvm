@@ -8,7 +8,9 @@
 #include "sun50i-h616.dtsi"
 
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/thermal/thermal.h>
 #include "sun50i-h616-cpu-opp.dtsi"
 
 / {
@@ -38,7 +40,34 @@
 			default-state = "on";
 		};
 
+		activity {
+			label = "activity";
+			linux,default-trigger = "heartbeat";
+			gpios = <&pio 8 5 GPIO_ACTIVE_LOW>; /* PI5 */
+		};
 	};
+
+	beeper {
+		compatible = "gpio-beeper";
+		gpios = <&pio 8 15 GPIO_ACTIVE_HIGH>;	/* PI15 */
+	};
+
+	fan: gpio-fan {
+		compatible = "gpio-fan";
+		gpios = <&pio 8 13 GPIO_ACTIVE_HIGH>;	/* PI13 */
+		gpio-fan,speed-map = <0 0>, <5000 1>;
+		#cooling-cells = <2>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-display {
+			label = "display";
+			linux,code = <KEY_DISPLAYTOGGLE>;
+			gpios = <&pio 8 2 GPIO_ACTIVE_HIGH>;	/* PI2 */
+			debounce-interval = <20>;
+		};
 	};
 	
 
@@ -319,3 +348,19 @@
 	status = "okay";
 };
 
+&{/thermal-zones/cpu-thermal/trips} {
+	cpu_fan: cpu-fan {
+		temperature = <60000>;
+		hysteresis = <5000>;
+		type = "active";
+	};
+};
+
+&{/thermal-zones/cpu-thermal} {
+	cooling-maps {
+		map-fan {
+			trip = <&cpu_fan>;
+			cooling-device = <&fan THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
