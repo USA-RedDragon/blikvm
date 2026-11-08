@@ -177,12 +177,12 @@ func probe(args []string) error {
 
 type v4l2Capturer struct{ d *v4l2.Device }
 
-func (c v4l2Capturer) Read(dst []byte, ms int) ([]byte, error) {
-	b, err := c.d.Read(dst, ms)
+func (c v4l2Capturer) Read(dst []byte, ms int) ([]byte, time.Time, error) {
+	b, at, err := c.d.Read(dst, ms)
 	if errors.Is(err, v4l2.ErrTimeout) {
-		return b, stream.ErrTimeout
+		return b, at, stream.ErrTimeout
 	}
-	return b, err
+	return b, at, err
 }
 
 func (c v4l2Capturer) Close() error { return c.d.Close() }

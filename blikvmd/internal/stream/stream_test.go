@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -33,14 +34,14 @@ type fakeCap struct {
 	closed *atomic.Int32
 }
 
-func (f *fakeCap) Read(dst []byte, _ int) ([]byte, error) {
+func (f *fakeCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
 	time.Sleep(2 * time.Millisecond)
 	if len(f.frames) == 0 {
-		return dst, ErrTimeout
+		return dst, time.Time{}, ErrTimeout
 	}
 	fr := f.frames[f.i%len(f.frames)]
 	f.i++
-	return append(dst, fr...), nil
+	return append(dst, fr...), time.Now().Add(-40 * time.Millisecond), nil
 }
 func (f *fakeCap) Close() error { f.closed.Add(1); return nil }
 
@@ -63,8 +64,9 @@ func TestTrim(t *testing.T) {
 func TestMultipartFraming(t *testing.T) {
 	var buf bytes.Buffer
 	frames := [][]byte{jpeg(1, 50), jpeg(2, 70), {0xff, 0xd8, '-', '-', 'b', 0xff, 0xd9}}
-	for _, f := range frames {
-		if err := WritePart(&buf, f); err != nil {
+	at := time.UnixMicro(1700000000123456)
+	for i, f := range frames {
+		if err := WritePart(&buf, &Frame{Data: f, Seq: uint64(i + 1), Time: at}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -77,6 +79,9 @@ func TestMultipartFraming(t *testing.T) {
 		p, err := mr.NextPart()
 		if err != nil {
 			t.Fatalf("part %d: %v", i, err)
+		}
+		if p.Header.Get(HeaderSeq) != strconv.Itoa(i+1) || p.Header.Get(HeaderCaptureTime) != "1700000000123456" {
+			t.Fatalf("part %d headers %v", i, p.Header)
 		}
 		if p.Header.Get("Content-Type") != "image/jpeg" {
 			t.Fatalf("part %d type %q", i, p.Header.Get("Content-Type"))
@@ -210,5 +215,19 @@ func TestServeHTTP(t *testing.T) {
 			t.Fatal("viewer not removed after disconnect")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestFrameTimeIsCaptureTime(t *testing.T) {
+	var closes atomic.Int32
+	b := NewBroker(func() (Capturer, error) {
+		return &fakeCap{frames: [][]byte{jpeg(1, 64), jpeg(2, 64)}, closed: &closes}, nil
+	}, 0, time.Second, quiet)
+	s := b.Subscribe()
+	defer s.Close()
+	f := <-s.C()
+	age := time.Since(f.Time)
+	if age < 40*time.Millisecond || age > time.Second {
+		t.Fatalf("frame age %v, want the capture time from the device", age)
 	}
 }

@@ -19,6 +19,7 @@ type wsIn struct {
 	DX   int    `json:"dx"`
 	DY   int    `json:"dy"`
 	B    byte   `json:"b"`
+	ID   uint32 `json:"id"`
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -98,11 +99,17 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			c.Close(websocket.StatusPolicyViolation, "session expired")
 			return
 		}
-		if s.d.HID == nil {
-			continue
-		}
 		var m wsIn
 		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		if m.T == "ping" {
+			if send(map[string]any{"t": "pong", "id": m.ID, "server_us": time.Now().UnixMicro()}) != nil {
+				return
+			}
+			continue
+		}
+		if s.d.HID == nil {
 			continue
 		}
 		h := s.d.HID

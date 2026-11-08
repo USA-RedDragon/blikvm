@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -368,8 +369,9 @@ func (d *Device) setup(width, height, fps, nbuf int) error {
 // ErrTimeout is returned by Read when no frame arrived in time.
 var ErrTimeout = errors.New("v4l2: frame timeout")
 
-// Read waits up to timeoutMs for a frame and appends it to dst.
-func (d *Device) Read(dst []byte, timeoutMs int) ([]byte, error) {
+// Read waits up to timeoutMs for a frame and appends it to dst. It also
+// returns the capture time of the frame as wall clock time.
+func (d *Device) Read(dst []byte, timeoutMs int) ([]byte, time.Time, error) {
 	fds := []unix.PollFd{{Fd: int32(d.fd), Events: unix.POLLIN}}
 	for {
 		n, err := unix.Poll(fds, timeoutMs)
@@ -377,23 +379,24 @@ func (d *Device) Read(dst []byte, timeoutMs int) ([]byte, error) {
 			continue
 		}
 		if err != nil {
-			return dst, err
+			return dst, time.Time{}, err
 		}
 		if n == 0 {
-			return dst, ErrTimeout
+			return dst, time.Time{}, ErrTimeout
 		}
 		break
 	}
 	if fds[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 && fds[0].Revents&unix.POLLIN == 0 {
-		return dst, fmt.Errorf("v4l2: poll revents %#x", fds[0].Revents)
+		return dst, time.Time{}, fmt.Errorf("v4l2: poll revents %#x", fds[0].Revents)
 	}
 	b := buffer{Type: bufTypeVideoCapture, Memory: memoryMmap}
 	if err := ioctl(d.fd, vidiocDqbuf, unsafe.Pointer(&b)); err != nil {
 		if err == unix.EAGAIN {
-			return dst, ErrTimeout
+			return dst, time.Time{}, ErrTimeout
 		}
-		return dst, fmt.Errorf("VIDIOC_DQBUF: %w", err)
+		return dst, time.Time{}, fmt.Errorf("VIDIOC_DQBUF: %w", err)
 	}
+	at := CaptureTime(b.Flags, b.Sec, b.Usec, time.Now(), monotonicNow())
 	if int(b.Index) < len(d.bufs) {
 		n := int(b.BytesUsed)
 		if n > len(d.bufs[b.Index]) {
@@ -404,9 +407,35 @@ func (d *Device) Read(dst []byte, timeoutMs int) ([]byte, error) {
 		}
 	}
 	if err := ioctl(d.fd, vidiocQbuf, unsafe.Pointer(&b)); err != nil {
-		return dst, fmt.Errorf("VIDIOC_QBUF: %w", err)
+		return dst, at, fmt.Errorf("VIDIOC_QBUF: %w", err)
 	}
-	return dst, nil
+	return dst, at, nil
+}
+
+const (
+	bufFlagTimestampMask      = 0x0000e000
+	bufFlagTimestampMonotonic = 0x00002000
+)
+
+func monotonicNow() time.Duration {
+	var ts unix.Timespec
+	if unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts) != nil {
+		return 0
+	}
+	return time.Duration(ts.Nano())
+}
+
+// CaptureTime converts a buffer timestamp to wall clock time. UVC stamps
+// buffers with CLOCK_MONOTONIC; other timestamps fall back to now.
+func CaptureTime(flags uint32, sec, usec int64, now time.Time, mono time.Duration) time.Time {
+	if flags&bufFlagTimestampMask != bufFlagTimestampMonotonic || (sec == 0 && usec == 0) || mono == 0 {
+		return now
+	}
+	age := mono - (time.Duration(sec)*time.Second + time.Duration(usec)*time.Microsecond)
+	if age < 0 || age > 10*time.Second {
+		return now
+	}
+	return now.Add(-age)
 }
 
 // Close stops streaming and releases the buffers.

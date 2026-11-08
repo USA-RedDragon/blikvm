@@ -12,14 +12,15 @@ import (
 
 // Capturer is an open capture device.
 type Capturer interface {
-	Read(dst []byte, timeoutMs int) ([]byte, error)
+	Read(dst []byte, timeoutMs int) ([]byte, time.Time, error)
 	Close() error
 }
 
 // Opener opens the capture device on demand.
 type Opener func() (Capturer, error)
 
-// Frame is one JPEG image. Data must not be modified.
+// Frame is one JPEG image. Data must not be modified. Time is when the
+// device captured it.
 type Frame struct {
 	Data []byte
 	Seq  uint64
@@ -140,7 +141,7 @@ func (b *Broker) Stats() Stats {
 // Snapshot returns a recent frame, starting the capture if needed.
 func (b *Broker) Snapshot(ctx context.Context) ([]byte, error) {
 	b.mu.Lock()
-	if b.running && b.latest != nil && time.Since(b.latest.Time) < time.Second {
+	if b.running && b.latest != nil && time.Since(b.latest.Time) < 2*time.Second {
 		f := b.latest
 		b.mu.Unlock()
 		return f.Data, nil
@@ -224,7 +225,7 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 		if b.stopIfIdle(idleSince, b.idleStop) {
 			return true
 		}
-		data, err := dev.Read(nil, 500)
+		data, at, err := dev.Read(nil, 500)
 		if errors.Is(err, ErrTimeout) {
 			timeouts++
 			if timeouts >= 4 {
@@ -275,7 +276,10 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 			continue
 		}
 		seq++
-		f := &Frame{Data: data, Seq: seq, Time: now}
+		if at.IsZero() || at.After(now) {
+			at = now
+		}
+		f := &Frame{Data: data, Seq: seq, Time: at}
 		b.latest = f
 		for s := range b.subs {
 			select {

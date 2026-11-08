@@ -66,29 +66,164 @@ $("btn-logout").addEventListener("click", async () => {
 
 /* Video */
 
+// The stream is read with fetch() and drawn on a canvas, so the page knows
+// when each frame is shown. Each part carries the capture time from the
+// device; with the clock offset from WebSocket pings that gives the
+// capture-to-display latency.
+
 const video = $("video");
+const vctx = video.getContext("2d");
 let videoTimer = null;
+let videoAbort = null;
+let pendingFrame = null;
+let decoding = false;
+const latSamples = [];
+const clock = { samples: [], offset: null, rtt: null };
 
 function startVideo() {
-  clearTimeout(videoTimer);
+  stopVideo();
   $("video-msg").textContent = "Connecting...";
   $("video-msg").hidden = false;
-  video.src = "/api/stream.mjpeg?t=" + Date.now();
+  const ctl = new AbortController();
+  videoAbort = ctl;
+  readStream(ctl.signal).catch(() => {}).finally(() => {
+    if (videoAbort !== ctl || ctl.signal.aborted) return;
+    videoAbort = null;
+    if ($("app").hidden || document.hidden) return;
+    $("video-msg").textContent = "No video. Retrying...";
+    $("video-msg").hidden = false;
+    videoTimer = setTimeout(startVideo, 2000);
+  });
 }
 
 function stopVideo() {
   clearTimeout(videoTimer);
-  video.removeAttribute("src");
+  if (videoAbort) { videoAbort.abort(); videoAbort = null; }
+  pendingFrame = null;
 }
 
-video.addEventListener("load", () => { $("video-msg").hidden = true; });
-video.addEventListener("error", () => {
-  if ($("app").hidden || document.hidden) return;
-  $("video-msg").textContent = "No video. Retrying...";
-  $("video-msg").hidden = false;
-  clearTimeout(videoTimer);
-  videoTimer = setTimeout(startVideo, 2000);
-});
+function indexOf(buf, len, pat, from) {
+  outer: for (let i = from; i + pat.length <= len; i++) {
+    for (let j = 0; j < pat.length; j++) if (buf[i + j] !== pat[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+
+const CRLF2 = [13, 10, 13, 10];
+
+async function readStream(signal) {
+  const r = await fetch("/api/stream.mjpeg", { credentials: "same-origin", cache: "no-store", signal });
+  if (r.status === 401) { showLogin(); return; }
+  if (!r.ok || !r.body) throw new Error(r.statusText);
+  const reader = r.body.getReader();
+  let buf = new Uint8Array(1 << 20);
+  let len = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error("stream ended");
+    if (len + value.length > buf.length) {
+      const n = new Uint8Array(Math.max(buf.length * 2, len + value.length));
+      n.set(buf.subarray(0, len));
+      buf = n;
+    }
+    buf.set(value, len);
+    len += value.length;
+    let off = 0;
+    for (;;) {
+      const h = indexOf(buf, len, CRLF2, off);
+      if (h < 0) break;
+      const head = new TextDecoder().decode(buf.subarray(off, h));
+      const m = /Content-Length:\s*(\d+)/i.exec(head);
+      if (!m) throw new Error("bad part");
+      const size = parseInt(m[1], 10);
+      const start = h + 4;
+      if (start + size > len) break;
+      const cap = /X-Capture-Time:\s*(\d+)/i.exec(head);
+      pendingFrame = { data: buf.slice(start, start + size), capMs: cap ? parseInt(cap[1], 10) / 1000 : null };
+      off = start + size;
+      if (!decoding) drawNext();
+    }
+    if (off > 0) {
+      buf.copyWithin(0, off, len);
+      len -= off;
+    }
+  }
+}
+
+async function drawNext() {
+  const f = pendingFrame;
+  if (!f) return;
+  pendingFrame = null;
+  decoding = true;
+  try {
+    const bmp = await createImageBitmap(new Blob([f.data], { type: "image/jpeg" }));
+    if (video.width !== bmp.width || video.height !== bmp.height) {
+      video.width = bmp.width;
+      video.height = bmp.height;
+    }
+    vctx.drawImage(bmp, 0, 0);
+    bmp.close();
+    $("video-msg").hidden = true;
+    if (f.capMs !== null) {
+      requestAnimationFrame((ts) => {
+        if (clock.offset === null) return;
+        const shown = performance.timeOrigin + ts + clock.offset;
+        latSamples.push({ at: performance.now(), ms: shown - f.capMs });
+      });
+    }
+  } catch (_) {
+    /* skip a frame that does not decode */
+  }
+  decoding = false;
+  if (pendingFrame) drawNext();
+}
+
+function latencyMedian() {
+  const cut = performance.now() - 1000;
+  while (latSamples.length && latSamples[0].at < cut) latSamples.shift();
+  if (!latSamples.length) return null;
+  const v = latSamples.map((s) => s.ms).sort((a, b) => a - b);
+  return v[Math.floor(v.length / 2)];
+}
+
+function clockPing() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const id = (clockPing.id = ((clockPing.id || 0) + 1) >>> 0);
+  clock.sent = clock.sent || new Map();
+  clock.sent.set(id, performance.timeOrigin + performance.now());
+  send({ t: "ping", id });
+}
+
+function clockPong(m) {
+  if (!clock.sent || !clock.sent.has(m.id)) return;
+  const t0 = clock.sent.get(m.id);
+  clock.sent.delete(m.id);
+  const t1 = performance.timeOrigin + performance.now();
+  const rtt = t1 - t0;
+  clock.samples.push({ rtt, offset: m.server_us / 1000 - (t0 + t1) / 2 });
+  if (clock.samples.length > 15) clock.samples.shift();
+  const best = clock.samples.reduce((a, b) => (b.rtt < a.rtt ? b : a));
+  clock.offset = best.offset;
+  clock.rtt = rtt;
+}
+
+setInterval(clockPing, 2000);
+
+let lastLatency = null;
+
+function showLatency() {
+  const el = $("chip-latency");
+  const med = latencyMedian();
+  if (med !== null) lastLatency = med;
+  el.textContent = lastLatency === null ? "-- ms" : `${Math.max(0, Math.round(lastLatency))} ms`;
+  el.title = "Latency from the frame reaching the board to the browser showing it, median over 1 s" +
+    (med === null && lastLatency !== null ? " (no new frames; last value)" : "") +
+    (clock.rtt !== null ? `. Network round trip: ${Math.round(clock.rtt)} ms` : "") +
+    (clock.offset === null ? ". Waiting for clock sync" : "");
+}
+
+setInterval(showLatency, 500);
 
 document.addEventListener("visibilitychange", () => {
   if ($("app").hidden) return;
@@ -106,12 +241,17 @@ function connectWS() {
   if (ws) return;
   const u = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/ws?csrf=" + encodeURIComponent(csrf);
   ws = new WebSocket(u);
-  ws.onopen = () => { wsRetry = 0; };
+  ws.onopen = () => {
+    wsRetry = 0;
+    clock.samples = [];
+    for (let i = 0; i < 3; i++) setTimeout(clockPing, i * 150);
+  };
   ws.onmessage = (ev) => {
     let m;
     try { m = JSON.parse(ev.data); } catch (_) { return; }
     if (m.t === "status") applyStatus(m.status);
     if (m.t === "leds") applyLEDs(m.leds);
+    if (m.t === "pong") clockPong(m);
   };
   ws.onclose = () => {
     ws = null;
@@ -316,8 +456,8 @@ function queue() {
 
 function absPos(e) {
   const r = video.getBoundingClientRect();
-  const nw = video.naturalWidth || (status && status.video.width) || 1920;
-  const nh = video.naturalHeight || (status && status.video.height) || 1080;
+  const nw = video.width > 300 ? video.width : (status && status.video.width) || 1920;
+  const nh = video.height > 150 ? video.height : (status && status.video.height) || 1080;
   const scale = Math.min(r.width / nw, r.height / nh);
   const w = nw * scale;
   const h = nh * scale;

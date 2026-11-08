@@ -29,6 +29,7 @@
     <span id="chip-power" class="chip led" title="Host power LED">PWR</span>
     <span id="chip-hdd" class="chip led" title="Host disk LED">HDD</span>
     <span id="chip-video" class="chip" title="Video">video</span>
+    <span id="chip-latency" class="chip" title="Capture-to-display latency">-- ms</span>
     </span>
     <span class="actions">
     <button id="btn-cad" title="Send Ctrl+Alt+Delete">Ctrl+Alt+Del</button>
@@ -45,7 +46,7 @@
 
   <main class="main">
     <div id="screen" class="screen" tabindex="0" title="Click to control the host">
-      <img id="video" alt="" draggable="false">
+      <canvas id="video" width="0" height="0"></canvas>
       <div id="video-msg" class="video-msg">Connecting...</div>
     </div>
 

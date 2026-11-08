@@ -2,6 +2,7 @@ package v4l2
 
 import (
 	"testing"
+	"time"
 	"unsafe"
 )
 
@@ -48,6 +49,23 @@ func TestIoctlNumbers(t *testing.T) {
 	for n, v := range want {
 		if v[0] != v[1] {
 			t.Errorf("VIDIOC_%s = %#x, want %#x", n, v[0], v[1])
+		}
+	}
+}
+
+func TestCaptureTime(t *testing.T) {
+	now := time.Unix(1000, 0)
+	mono := 50 * time.Second
+	got := CaptureTime(bufFlagTimestampMonotonic, 49, 900000, now, mono)
+	if want := now.Add(-100 * time.Millisecond); !got.Equal(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for _, c := range []struct {
+		flags     uint32
+		sec, usec int64
+	}{{0, 49, 0}, {bufFlagTimestampMonotonic, 0, 0}, {bufFlagTimestampMonotonic, 60, 0}, {bufFlagTimestampMonotonic, 1, 0}} {
+		if got := CaptureTime(c.flags, c.sec, c.usec, now, mono); !got.Equal(now) {
+			t.Errorf("%+v: got %v, want now", c, got)
 		}
 	}
 }

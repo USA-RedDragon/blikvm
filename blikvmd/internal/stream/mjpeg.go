@@ -14,11 +14,23 @@ const Boundary = "blikvmdframe"
 // ContentType is the Content-Type of the MJPEG stream.
 const ContentType = "multipart/x-mixed-replace;boundary=" + Boundary
 
-// WritePart writes one JPEG as a multipart part.
-func WritePart(w io.Writer, jpeg []byte) error {
-	hdr := make([]byte, 0, 96)
+// Part headers that carry the frame sequence number and the capture time
+// in Unix microseconds.
+const (
+	HeaderSeq         = "X-Frame-Seq"
+	HeaderCaptureTime = "X-Capture-Time"
+)
+
+// WritePart writes one frame as a multipart part.
+func WritePart(w io.Writer, f *Frame) error {
+	jpeg := f.Data
+	hdr := make([]byte, 0, 160)
 	hdr = append(hdr, "--"+Boundary+"\r\nContent-Type: image/jpeg\r\nContent-Length: "...)
 	hdr = strconv.AppendInt(hdr, int64(len(jpeg)), 10)
+	hdr = append(hdr, "\r\n"+HeaderSeq+": "...)
+	hdr = strconv.AppendUint(hdr, f.Seq, 10)
+	hdr = append(hdr, "\r\n"+HeaderCaptureTime+": "...)
+	hdr = strconv.AppendInt(hdr, f.Time.UnixMicro(), 10)
 	hdr = append(hdr, "\r\n\r\n"...)
 	if _, err := w.Write(hdr); err != nil {
 		return err
@@ -47,7 +59,7 @@ func Serve(ctx context.Context, w http.ResponseWriter, b *Broker) {
 			return
 		case f := <-sub.C():
 			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := WritePart(w, f.Data); err != nil {
+			if err := WritePart(w, f); err != nil {
 				return
 			}
 			if err := rc.Flush(); err != nil {

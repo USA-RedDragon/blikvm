@@ -59,9 +59,9 @@ func (f *fakeLun) Eject() error                          { f.file = ""; return n
 
 type fakeCap struct{}
 
-func (fakeCap) Read(dst []byte, _ int) ([]byte, error) {
+func (fakeCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
 	time.Sleep(5 * time.Millisecond)
-	return append(dst, 0xff, 0xd8, 1, 2, 3, 0xff, 0xd9), nil
+	return append(dst, 0xff, 0xd8, 1, 2, 3, 0xff, 0xd9), time.Now(), nil
 }
 func (fakeCap) Close() error { return nil }
 
@@ -390,6 +390,29 @@ func TestWebSocket(t *testing.T) {
 		if err := c.Write(ctx, websocket.MessageText, []byte(m)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	before := time.Now().UnixMicro()
+	if err := c.Write(ctx, websocket.MessageText, []byte(`{"t":"ping","id":7}`)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m struct {
+			T        string `json:"t"`
+			ID       uint32 `json:"id"`
+			ServerUS int64  `json:"server_us"`
+		}
+		json.Unmarshal(data, &m)
+		if m.T != "pong" {
+			continue
+		}
+		if m.ID != 7 || m.ServerUS < before || m.ServerUS > time.Now().UnixMicro() {
+			t.Fatalf("pong %s", data)
+		}
+		break
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for len(e.kbd.all()) < 2 {
