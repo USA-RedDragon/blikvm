@@ -3,9 +3,13 @@
 //
 // The model: a frame coded at QP q takes about c * 2^(-q/6) bits, where c
 // is the complexity of the frame type, learned from the frames already
-// coded. A leaky bucket of Buffer seconds at the target rate caps bursts:
-// the bucket fills with each frame and drains at the target rate, and the
-// budget of a P frame shrinks as the bucket fills. QP rises at once when a
+// coded. A leaky bucket at the target rate tracks how far the sent bits
+// run ahead of the rate: it fills with each frame and drains at the target
+// rate. The budget of a P frame falls below the rate as soon as the bucket
+// holds more than a few milliseconds, so a large frame is paid back by the
+// next frames and does not leave a queue on a link that runs near the
+// target rate. No single frame (IDR frames and refinement steps included)
+// is planned larger than Burst at the target rate. QP rises at once when a
 // frame comes out larger than planned, and falls by at most MaxFall per
 // frame. On a still picture every P frame refines the previous one, so
 // the QP walks down to QPMin, spending the target rate, and then the
@@ -49,8 +53,13 @@ type Config struct {
 	FPS float64
 	// Pixels is the picture size in pixels, for the first estimates.
 	Pixels int
-	// Buffer is the burst allowance at the target rate. 0 means 500 ms.
+	// Buffer is the bucket size at the target rate; frames are skipped
+	// while it is full. 0 means 500 ms.
 	Buffer time.Duration
+	// Burst is the largest planned frame, as time at the target rate.
+	// It bounds the delay one frame adds on a link that runs at the
+	// target rate. 0 means 100 ms.
+	Burst time.Duration
 	// QPMin and QPMax bound the QP.
 	QPMin, QPMax int
 	// MaxFall is how far the QP may fall from one frame to the next. 0
@@ -120,6 +129,9 @@ func New(cfg Config) *Controller {
 	if cfg.Buffer <= 0 {
 		cfg.Buffer = 500 * time.Millisecond
 	}
+	if cfg.Burst <= 0 {
+		cfg.Burst = 100 * time.Millisecond
+	}
 	if cfg.MaxFall <= 0 {
 		cfg.MaxFall = 3
 	}
@@ -168,6 +180,15 @@ func (c *Controller) Reset() { c.haveRef = false }
 
 func (c *Controller) bucket() float64 { return c.rate * c.cfg.Buffer.Seconds() }
 
+func (c *Controller) burst() float64 { return c.rate * c.cfg.Burst.Seconds() }
+
+// pMultiplier scales the P frame budget by the bucket fill in seconds of
+// the target rate: 1.2 when empty, 1 at 25 ms, and 0.2 at 125 ms.
+func (c *Controller) pMultiplier() float64 {
+	ahead := c.full / max(1, c.rate)
+	return max(0.1, min(1.2, 1.2-8*ahead))
+}
+
 func (c *Controller) qpFor(cx, budget float64) int {
 	if budget < 1 {
 		budget = 1
@@ -197,16 +218,15 @@ func (c *Controller) Plan(now time.Time, changed bool) Decision {
 	idr := !c.haveRef || c.wantIDR ||
 		(c.cfg.IDRInterval > 0 && now.Sub(c.lastIDR) >= c.cfg.IDRInterval)
 	if idr {
-		budget := max(2*frame, min(0.5*(bucket-c.full), 0.5*bucket))
+		budget := max(2*frame, min(c.burst(), bucket-c.full))
 		return Decision{Type: IDR, QP: c.clamp(c.qpFor(c.cI, budget)), Budget: int(budget)}
 	}
 	if c.full > bucket {
 		return Decision{Type: Skip, QP: c.qp}
 	}
-	m := max(0.1, min(1.5, 1.5-2*c.full/bucket))
-	budget := frame * m
+	budget := frame * c.pMultiplier()
 	if !changed && c.coded {
-		return c.refine(budget, bucket)
+		return c.refine(budget)
 	}
 	q := c.qpFor(c.cP, budget)
 	q = c.clamp(max(q, c.qp-c.cfg.MaxFall))
@@ -219,9 +239,10 @@ func refineFactor(q, step int) float64 {
 
 // refine plans a frame for a still picture whose reference was coded at
 // c.qp: the largest step down that fits the budget. If even one step does
-// not fit, one step is still taken once the bucket is mostly empty, so a
-// still picture refines at the target rate.
-func (c *Controller) refine(budget, bucket float64) Decision {
+// not fit, one step is still taken once the bucket is nearly empty, but
+// never planned above Burst, so a still picture refines at about the
+// target rate without a burst that would delay the next change.
+func (c *Controller) refine(budget float64) Decision {
 	if c.qp <= c.cfg.QPMin {
 		return Decision{Type: Skip, QP: c.qp}
 	}
@@ -230,9 +251,8 @@ func (c *Controller) refine(budget, bucket float64) Decision {
 			return Decision{Type: P, QP: c.qp - s, Budget: int(max(cost, budget/4)), Refine: true, Step: s}
 		}
 	}
-	if c.full < bucket/4 {
-		cost := c.cR * refineFactor(c.qp-1, 1)
-		return Decision{Type: P, QP: c.qp - 1, Budget: int(min(cost, (bucket-c.full)/2)), Refine: true, Step: 1}
+	if cost := c.cR * refineFactor(c.qp-1, 1); c.full < c.burst()/4 && cost <= c.burst() {
+		return Decision{Type: P, QP: c.qp - 1, Budget: int(cost), Refine: true, Step: 1}
 	}
 	return Decision{Type: Skip, QP: c.qp}
 }
@@ -269,9 +289,9 @@ func (c *Controller) Check(d Decision, bits int) (Decision, bool) {
 		return d, false
 	}
 	room := c.bucket() - c.full
-	limit := room
+	limit := math.Min(room, 1.5*c.burst())
 	if d.Type == P {
-		limit = math.Min(room, math.Max(3*float64(d.Budget), c.rate*c.interval))
+		limit = math.Min(limit, math.Max(2*float64(d.Budget), c.rate*c.interval))
 	}
 	limit = math.Max(limit, float64(d.Budget))
 	if float64(bits) <= limit {

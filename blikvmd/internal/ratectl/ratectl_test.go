@@ -72,15 +72,16 @@ func cfg(rate int) Config {
 }
 
 // TestStillPictureConverges checks that the QP of a still picture falls by
-// at most 3 per frame down to 0 and that skip frames follow. Refining a
-// heavy picture from QP 16 to 0 needs about 10 Mbit in the model, so at
-// 8 Mbit/s it cannot take much less than a second; a light picture must
-// converge well within a second.
+// at most 3 per frame and that skip frames follow. A light picture (a
+// typical desktop) reaches QP 0 well within a second. On a heavy picture
+// the last steps cost more than Burst, so it stops at a low QP instead of
+// sending a frame that would delay the next change.
 func TestStillPictureConverges(t *testing.T) {
 	for _, tc := range []struct {
 		intra  float64
 		within int
-	}{{12e6, 45}, {3e6, 20}} {
+		floor  int
+	}{{12e6, 45, 6}, {3e6, 20, 0}} {
 		c := New(cfg(8_000_000))
 		s := newScene(1)
 		s.intra = tc.intra
@@ -113,12 +114,15 @@ func TestStillPictureConverges(t *testing.T) {
 				t.Fatalf("frame %d: QP %d after %d", i, d.QP, prev)
 			}
 			prev = d.QP
-			if d.QP == 0 && reached < 0 {
+			if d.QP <= tc.floor && reached < 0 {
 				reached = i
+			}
+			if float64(bits) > 1.5*8e6*0.1 {
+				t.Fatalf("frame %d: %d bits, above 1.5 x Burst", i, bits)
 			}
 		}
 		if reached < 0 || reached > tc.within {
-			t.Fatalf("intra %g: QP 0 reached at frame %d, want within %d", tc.intra, reached, tc.within)
+			t.Fatalf("intra %g: QP %d reached at frame %d, want within %d", tc.intra, tc.floor, reached, tc.within)
 		}
 		if skips < 119-reached-1 {
 			t.Fatalf("%d skip frames after convergence at %d", skips, reached)
@@ -164,7 +168,7 @@ func TestSceneChangeAfterRest(t *testing.T) {
 	for ; i < 60; i++ {
 		s.frame(c, t0.Add(time.Duration(i)*step), i == 0)
 	}
-	if c.Stats().QP != 0 {
+	if c.Stats().QP > 6 {
 		t.Fatalf("QP %d after rest", c.Stats().QP)
 	}
 	bucket := 8e6 / 2
@@ -309,5 +313,24 @@ func TestRetryEndsRefinement(t *testing.T) {
 	n, ok := c.Check(Decision{Type: P, QP: 10, Budget: 1000, Refine: true, Step: 2}, 10_000_000)
 	if !ok || n.Refine || n.Step != 0 {
 		t.Fatalf("%+v %v", n, ok)
+	}
+}
+
+// TestNoBurstAboveLimit runs motion, rest and IDR requests and checks that
+// no sent frame exceeds 1.5 x Burst at the target rate.
+func TestNoBurstAboveLimit(t *testing.T) {
+	c := New(cfg(8_000_000))
+	s := newScene(9)
+	t0 := time.Unix(1000, 0)
+	limit := 1.5 * 8e6 * 0.1
+	for i := 0; i < 900; i++ {
+		if i%97 == 0 {
+			c.RequestIDR()
+		}
+		moving := (i/60)%2 == 0
+		_, bits, _ := s.frame(c, t0.Add(time.Duration(i)*time.Second/30), moving)
+		if float64(bits) > limit {
+			t.Fatalf("frame %d: %d bits", i, bits)
+		}
 	}
 }
