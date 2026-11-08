@@ -253,7 +253,7 @@ def first_boot(q):
     rc, out = ssh("rc-service blikvmd status", check_rc=False)
     check("blikvmd service is started", "started" in out, out.strip())
     rc, out = ssh("sudo logread | grep blikvmd", check_rc=False)
-    check("blikvmd waits for a password before serving the UI", "no password set" in out, out.strip()[-300:])
+    check("blikvmd waits for setup before serving the UI", "no password is set" in out and "code=" in out, out.strip()[-300:])
     check("blikvmd output is logged as daemon.info, not daemon.err",
           "daemon.info blikvmd" in out and "daemon.err blikvmd" not in out, "")
     rc, out = ssh("/usr/sbin/blikvmd version; sed -n 's/^BUILD_ID=//p' /etc/blikvm-release")
