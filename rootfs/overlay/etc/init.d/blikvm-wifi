@@ -1,20 +1,23 @@
 #!/sbin/openrc-run
 
-description="Optional Wi-Fi on wlan0, enabled by /data/wifi/wpa_supplicant.conf"
+description="Optional Wi-Fi on wlan0, set up in the web UI or by /data/wifi/wpa_supplicant.conf"
 
 conf=/data/wifi/wpa_supplicant.conf
+if [ -s /run/blikvm/wpa_supplicant.conf ]; then conf=/run/blikvm/wpa_supplicant.conf; fi
+netcfg=/etc/network/interfaces
+if [ -s /run/blikvm/interfaces ]; then netcfg=/run/blikvm/interfaces; fi
 iface=wlan0
 pidfile=/run/wpa_supplicant.$iface.pid
 
 depend() {
 	need localmount
-	after blikvm-data networking
+	after blikvm-data blikvm-system networking
 	use logger
 }
 
 start() {
 	if [ ! -s "$conf" ]; then
-		einfo "Wi-Fi is disabled ($conf does not exist)"
+		einfo "Wi-Fi is not set up"
 		return 0
 	fi
 	if [ ! -e "/sys/class/net/$iface" ]; then
@@ -25,12 +28,12 @@ start() {
 	start-stop-daemon --start --exec /sbin/wpa_supplicant --pidfile "$pidfile" -- \
 		-B -s -i "$iface" -c "$conf" -P "$pidfile"
 	eend $? || return 1
-	ifup "$iface"
+	ifup -i "$netcfg" "$iface"
 }
 
 stop() {
 	[ -e "$pidfile" ] || return 0
-	ifdown "$iface" 2>/dev/null
+	ifdown -i "$netcfg" "$iface" 2>/dev/null
 	ebegin "Stopping wpa_supplicant on $iface"
 	start-stop-daemon --stop --exec /sbin/wpa_supplicant --pidfile "$pidfile"
 	eend $?

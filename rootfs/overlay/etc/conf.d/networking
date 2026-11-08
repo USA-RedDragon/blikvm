@@ -1,1 +1,4 @@
-rc_after="blikvm-data"
+rc_after="blikvm-data blikvm-system"
+# blikvm-system renders the interfaces from the web UI settings.
+cfgfile=/etc/network/interfaces
+if [ -s /run/blikvm/interfaces ]; then cfgfile=/run/blikvm/interfaces; fi

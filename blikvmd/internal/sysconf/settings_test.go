@@ -233,3 +233,13 @@ func TestRenderNetwork(t *testing.T) {
 		t.Error("quote")
 	}
 }
+
+func TestImageTemplateMatches(t *testing.T) {
+	b, err := os.ReadFile("../../../rootfs/overlay/etc/blikvm/wpa_supplicant.conf.tmpl")
+	if err != nil {
+		t.Skip(err)
+	}
+	if string(b) != DefaultWPATemplate {
+		t.Fatal("rootfs/overlay/etc/blikvm/wpa_supplicant.conf.tmpl differs from DefaultWPATemplate")
+	}
+}

@@ -1,0 +1,37 @@
+#!/sbin/openrc-run
+
+description="Root helper that applies settings for blikvmd"
+
+supervisor=supervise-daemon
+command=/usr/sbin/blikvmd
+command_args="helper"
+pidfile=/run/blikvm-helper.pid
+respawn_delay=2
+respawn_max=0
+output_logger="logger -t blikvm-helper -p daemon.info"
+error_logger="logger -t blikvm-helper -p daemon.info"
+
+depend() {
+	need localmount
+	use logger
+	after blikvm-data blikvm-system
+	before blikvmd
+}
+
+start() {
+	if [ ! -x "$command" ]; then
+		einfo "$command is not installed, skipping"
+		return 0
+	fi
+	default_start
+}
+
+stop() {
+	[ -x "$command" ] || return 0
+	default_stop
+}
+
+status() {
+	[ -x "$command" ] || return 3
+	default_status
+}

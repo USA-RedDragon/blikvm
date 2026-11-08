@@ -11,6 +11,7 @@ healthy() {
 	rc-service -q sshd status >/dev/null 2>&1 || return 1
 	if [ -x /usr/sbin/blikvmd ]; then
 		rc-service -q blikvmd status >/dev/null 2>&1 || return 1
+		rc-service -q blikvm-helper status >/dev/null 2>&1 || return 1
 	fi
 	return 0
 }
@@ -27,7 +28,7 @@ start() {
 		/usr/sbin/blikvm-slot confirm
 		return $?
 	fi
-	eend 1 "eth0 is missing, or sshd or blikvmd is not running"
+	eend 1 "eth0 is missing, or sshd, blikvmd or blikvm-helper is not running"
 	if blikvm_cmdline blikvm.lastresort >/dev/null || blikvm_cmdline blikvm.nocount >/dev/null; then
 		ewarn "U-Boot did not count this boot: staying up for recovery"
 		return 1

@@ -1,2 +1,4 @@
 sshd_disable_keygen="yes"
 rc_need="blikvm-hostkeys"
+# SSH off (localhost only) or password login from the web UI settings.
+if [ -r /run/blikvm/sshd.conf ]; then . /run/blikvm/sshd.conf; fi

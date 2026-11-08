@@ -1,0 +1,27 @@
+ctrl_interface=/run/wpa_supplicant
+update_config=0
+{{- if .Country}}
+country={{.Country}}
+{{- end}}
+
+network={
+	ssid={{.SSIDHex}}
+{{- if .Hidden}}
+	scan_ssid=1
+{{- end}}
+{{- if eq .Security "open"}}
+	key_mgmt=NONE
+{{- else if eq .Security "wpa2"}}
+	key_mgmt=WPA-PSK
+	psk={{.PSKHex}}
+{{- else if eq .Security "wpa3"}}
+	key_mgmt=SAE
+	sae_password={{.PassphraseQuoted}}
+	ieee80211w=2
+{{- else}}
+	key_mgmt=WPA-PSK SAE
+	psk={{.PSKHex}}
+	sae_password={{.PassphraseQuoted}}
+	ieee80211w=1
+{{- end}}
+}

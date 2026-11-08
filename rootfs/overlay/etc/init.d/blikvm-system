@@ -1,0 +1,49 @@
+#!/sbin/openrc-run
+
+description="Apply the saved system settings and import SSH keys from the boot partition"
+
+depend() {
+	need localmount
+	after blikvm-data hostname
+	before networking sshd ntpd blikvm-wifi blikvm-helper blikvmd
+	keyword -docker -lxc -podman
+}
+
+# import_card_keys adds the keys in authorized_keys (or authorized_keys.txt)
+# on the FAT boot partition to the admin keys, then renames the file so that
+# it is imported only once.
+import_card_keys() (
+	. /usr/libexec/blikvm/common.sh
+	disk=$(blikvm_disk) && part=$(blikvm_part "$disk" 1) || exit 0
+	mkdir -p /run/blikvm
+	exec 9>/run/blikvm/slot.lock
+	flock 9
+	mounted=
+	mkdir -p "$BLIKVM_BOOT_MNT"
+	if ! grep -q " $BLIKVM_BOOT_MNT " /proc/mounts; then
+		mount -t vfat -o rw,noatime,nosuid,nodev,noexec,iocharset=ascii,flush "/dev/$part" "$BLIKVM_BOOT_MNT" || exit 0
+		mounted=1
+	fi
+	for f in authorized_keys authorized_keys.txt; do
+		[ -f "$BLIKVM_BOOT_MNT/$f" ] || continue
+		ebegin "Importing SSH keys from the boot partition ($f)"
+		if /usr/sbin/blikvmd system import-keys "$BLIKVM_BOOT_MNT/$f"; then
+			mv -f "$BLIKVM_BOOT_MNT/$f" "$BLIKVM_BOOT_MNT/$f.imported"
+			eend $?
+		else
+			eend 1 "Import failed; the file is kept for the next boot"
+		fi
+	done
+	sync
+	[ -n "$mounted" ] && umount "$BLIKVM_BOOT_MNT"
+	exit 0
+)
+
+start() {
+	[ -x /usr/sbin/blikvmd ] || return 0
+	ebegin "Applying the saved system settings"
+	/usr/sbin/blikvmd system boot
+	eend $? "Some settings were not applied (see the log)"
+	import_card_keys
+	return 0
+}
