@@ -21,8 +21,8 @@ import (
 
 // Load returns the certificate at certFile and keyFile. When both are empty
 // it uses dir/cert.pem and dir/key.pem, creating a self-signed pair if they
-// do not exist.
-func Load(certFile, keyFile, dir, hostname string, ips []string) (tls.Certificate, bool, error) {
+// do not exist. ips is called only to create a pair and may be nil.
+func Load(certFile, keyFile, dir, hostname string, ips func() []string) (tls.Certificate, bool, error) {
 	if certFile != "" {
 		c, err := tls.LoadX509KeyPair(certFile, keyFile)
 		return c, false, err
@@ -34,7 +34,11 @@ func Load(certFile, keyFile, dir, hostname string, ips []string) (tls.Certificat
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return tls.Certificate{}, false, err
 	}
-	if err := Generate(certFile, keyFile, hostname, ips); err != nil {
+	var addrs []string
+	if ips != nil {
+		addrs = ips()
+	}
+	if err := Generate(certFile, keyFile, hostname, addrs); err != nil {
 		return tls.Certificate{}, false, err
 	}
 	c, err := tls.LoadX509KeyPair(certFile, keyFile)

@@ -327,7 +327,9 @@ func serve(args []string) error {
 
 	sys := sysinfo.Reader{Root: "/"}
 	host, _ := os.Hostname()
-	cert, created, err := tlscert.Load(c.TLS.Cert, c.TLS.Key, filepath.Join(c.DataDir, "tls"), host, sysinfo.IPv4s())
+	cert, created, err := tlscert.Load(c.TLS.Cert, c.TLS.Key, filepath.Join(c.DataDir, "tls"), host, func() []string {
+		return waitIPv4s(ctx, certAddrWait, logger)
+	})
 	if err != nil {
 		return fmt.Errorf("tls: %w", err)
 	}
@@ -647,6 +649,31 @@ func setupH264(c config.Config, broker *stream.Broker, logger *slog.Logger) (*h2
 		return nil, nil, err
 	}
 	return hub, srv, nil
+}
+
+// certAddrWait is how long a new self-signed certificate waits for an IPv4
+// address to name. The boot does not wait for DHCP, so on the first boot
+// blikvmd can start before the lease arrives.
+const certAddrWait = 10 * time.Second
+
+// waitIPv4s returns the global IPv4 addresses, waiting up to d for one.
+func waitIPv4s(ctx context.Context, d time.Duration, logger *slog.Logger) []string {
+	ctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	t := time.NewTicker(200 * time.Millisecond)
+	defer t.Stop()
+	for {
+		ips := sysinfo.IPv4s()
+		if len(ips) > 0 {
+			return ips
+		}
+		select {
+		case <-ctx.Done():
+			logger.Warn("no IPv4 address yet; the new certificate names only the host name and 127.0.0.1")
+			return nil
+		case <-t.C:
+		}
+	}
 }
 
 // newHTTPServer returns the HTTPS server. HTTP/2 is turned off: with it the
