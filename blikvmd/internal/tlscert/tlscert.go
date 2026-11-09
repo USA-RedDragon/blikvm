@@ -27,7 +27,8 @@ import (
 
 // Load returns the certificate at certFile and keyFile. When both are empty
 // it uses dir/cert.pem and dir/key.pem, creating a self-signed pair if they
-// do not exist. ips is called only to create a pair and may be nil.
+// do not exist or cannot be loaded (for example files left empty by a
+// power loss). ips is called only to create a pair and may be nil.
 func Load(certFile, keyFile, dir, hostname string, ips func() []string) (tls.Certificate, bool, error) {
 	if certFile != "" {
 		c, err := tls.LoadX509KeyPair(certFile, keyFile)
@@ -37,8 +38,6 @@ func Load(certFile, keyFile, dir, hostname string, ips func() []string) (tls.Cer
 	keyFile = filepath.Join(dir, "key.pem")
 	if c, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil {
 		return c, false, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return tls.Certificate{}, false, err
 	}
 	var addrs []string
 	if ips != nil {
@@ -91,10 +90,10 @@ func Generate(certFile, keyFile, hostname string, ips []string) error {
 	if err := os.MkdirAll(filepath.Dir(certFile), 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kb}), 0o600); err != nil {
+	if err := writeFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kb}), 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+	return writeFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
 }
 
 // Fingerprint returns the SHA-256 fingerprint of the leaf certificate.
@@ -326,6 +325,8 @@ func (s *Store) ResetCustom() (Info, error) {
 	return s.Info(), nil
 }
 
+// writeFile replaces path with data through a synced temporary file, so a
+// power loss leaves the old file or the new one, never a partial one.
 func writeFile(path string, data []byte, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
 	if err != nil {
@@ -343,8 +344,23 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 		if err == nil {
 			err = os.Rename(tmp.Name(), path)
 		}
+		if err == nil {
+			err = syncDir(filepath.Dir(path))
+		}
 		return err
 	}
 	tmp.Close()
+	return err
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	if cerr := d.Close(); err == nil {
+		err = cerr
+	}
 	return err
 }
