@@ -6,7 +6,6 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
-	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -27,7 +26,8 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+// quiet() returns a logger that discards everything.
+func quiet() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 type sub struct {
 	ch   chan *stream.Frame
@@ -164,15 +164,19 @@ func expected(t *testing.T, img []byte) h264test.Frame {
 		t.Fatal(err)
 	}
 	pic := h264.NewPicture(64, 48)
-	ve.ToPicture(m.(*image.YCbCr), pic)
+	yc, ok := m.(*image.YCbCr)
+	if !ok {
+		t.Fatalf("decoded %T, want *image.YCbCr", m)
+	}
+	ve.ToPicture(yc, pic)
 	return h264test.Frame{Y: pic.Y, Cb: pic.Cb, Cr: pic.Cr}
 }
 
 func run(t *testing.T, udpPort int) {
 	src := &source{subs: make(chan *sub, 4)}
 	hub := h264enc.NewHub(src.open, func() (ve.Engine, error) { return ve.NewSoft(), nil },
-		h264enc.Options{Entropy: h264.CABAC, MinIDRGap: time.Millisecond, Queue: 64}, quiet)
-	srv, err := New(Config{UDPPort: udpPort, Loopback: true, Log: quiet})
+		h264enc.Options{Entropy: h264.CABAC, MinIDRGap: time.Millisecond, Queue: 64}, quiet())
+	srv, err := New(Config{UDPPort: udpPort, Loopback: true, Log: quiet()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,14 +260,18 @@ func TestWebRTCSinglePort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := l.LocalAddr().(*net.UDPAddr).Port
+	addr, ok := l.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		t.Fatalf("local address %T", l.LocalAddr())
+	}
+	port := addr.Port
 	l.Close()
 	run(t, port)
 }
 
 func TestRejectsOfferWithoutProfile(t *testing.T) {
-	hub := h264enc.NewHub(func() h264enc.FrameSub { return nil }, nil, h264enc.Options{}, quiet)
-	srv, err := New(Config{Loopback: true, Log: quiet})
+	hub := h264enc.NewHub(func() h264enc.FrameSub { return nil }, nil, h264enc.Options{}, quiet())
+	srv, err := New(Config{Loopback: true, Log: quiet()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,8 +303,8 @@ func offerFixture(t *testing.T, name string) string {
 }
 
 func TestNegotiate(t *testing.T) {
-	main := h264enc.NewHub(nil, nil, h264enc.Options{Entropy: h264.CABAC}, quiet)
-	base := h264enc.NewHub(nil, nil, h264enc.Options{Entropy: h264.CAVLC}, quiet)
+	main := h264enc.NewHub(nil, nil, h264enc.Options{Entropy: h264.CABAC}, quiet())
+	base := h264enc.NewHub(nil, nil, h264enc.Options{Entropy: h264.CAVLC}, quiet())
 	both := Hubs{Main: main, Baseline: base}
 	baseOnly := Hubs{Baseline: base}
 	cases := []struct {
@@ -334,9 +342,9 @@ func TestNegotiate(t *testing.T) {
 // TestAnswerFirefox answers the Firefox offer with OpenH264: the answer
 // takes its packetization mode 1 format (payload type 126, 42e01f).
 func TestAnswerFirefox(t *testing.T) {
-	main := h264enc.NewHub(nil, nil, h264enc.Options{Entropy: h264.CABAC}, quiet)
-	base := h264enc.NewHub(nil, nil, h264enc.Options{Entropy: h264.CAVLC}, quiet)
-	srv, err := New(Config{Loopback: true, Log: quiet})
+	main := h264enc.NewHub(nil, nil, h264enc.Options{Entropy: h264.CABAC}, quiet())
+	base := h264enc.NewHub(nil, nil, h264enc.Options{Entropy: h264.CAVLC}, quiet())
+	srv, err := New(Config{Loopback: true, Log: quiet()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,10 +392,10 @@ func TestWebRTCBaselineViewer(t *testing.T) {
 	mainSrc := &source{subs: make(chan *sub, 4)}
 	baseSrc := &source{subs: make(chan *sub, 4)}
 	opt := h264enc.Options{Entropy: h264.CABAC, MinIDRGap: time.Millisecond, Queue: 64}
-	mainHub := h264enc.NewHub(mainSrc.open, func() (ve.Engine, error) { return ve.NewSoft(), nil }, opt, quiet)
+	mainHub := h264enc.NewHub(mainSrc.open, func() (ve.Engine, error) { return ve.NewSoft(), nil }, opt, quiet())
 	opt.Entropy = h264.CAVLC
-	baseHub := h264enc.NewHub(baseSrc.open, func() (ve.Engine, error) { return ve.NewSoft(), nil }, opt, quiet)
-	srv, err := New(Config{Loopback: true, Log: quiet})
+	baseHub := h264enc.NewHub(baseSrc.open, func() (ve.Engine, error) { return ve.NewSoft(), nil }, opt, quiet())
+	srv, err := New(Config{Loopback: true, Log: quiet()})
 	if err != nil {
 		t.Fatal(err)
 	}

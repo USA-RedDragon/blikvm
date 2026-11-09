@@ -17,7 +17,7 @@ import (
 func limitHub() *h264enc.Hub {
 	src := &source{subs: make(chan *sub, 4)}
 	return h264enc.NewHub(src.open, func() (ve.Engine, error) { return ve.NewSoft(), nil },
-		h264enc.Options{Entropy: h264.CABAC, Queue: 64, MaxViewers: 4}, quiet)
+		h264enc.Options{Entropy: h264.CABAC, Queue: 64, MaxViewers: 4}, quiet())
 }
 
 func answer(t *testing.T, srv *Server, hub *h264enc.Hub) (*Session, error) {
@@ -35,7 +35,7 @@ func TestOffersThatNeverConnectAreCheap(t *testing.T) {
 		t.Fatalf("a TWCC entry takes %d bytes", unsafe.Sizeof(twccSent{}))
 	}
 	hub := limitHub()
-	srv, err := New(Config{Loopback: true, Log: quiet})
+	srv, err := New(Config{Loopback: true, Log: quiet()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestOffersThatNeverConnectAreCheap(t *testing.T) {
 	runtime.GC()
 	runtime.ReadMemStats(&ms)
 	before := ms.HeapAlloc
-	var ss []*Session
+	ss := make([]*Session, 0, 10)
 	for range 10 {
 		s, err := answer(t, srv, hub)
 		if err != nil {
@@ -65,7 +65,7 @@ func TestOffersThatNeverConnectAreCheap(t *testing.T) {
 
 func TestSessionLimit(t *testing.T) {
 	hub := limitHub()
-	srv, err := New(Config{Loopback: true, Log: quiet, MaxSessions: 2})
+	srv, err := New(Config{Loopback: true, Log: quiet(), MaxSessions: 2})
 	if err != nil {
 		t.Fatal(err)
 	}

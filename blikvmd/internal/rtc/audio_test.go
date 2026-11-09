@@ -2,6 +2,7 @@ package rtc
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -93,7 +94,7 @@ func (c *audioClient) offer(t *testing.T) string {
 func TestWebRTCAudio(t *testing.T) {
 	src := &source{subs: make(chan *sub, 4)}
 	hub := h264enc.NewHub(src.open, func() (ve.Engine, error) { return ve.NewSoft(), nil },
-		h264enc.Options{Entropy: h264.CABAC, Queue: 64}, quiet)
+		h264enc.Options{Entropy: h264.CABAC, Queue: 64}, quiet())
 	// The capture times jitter by 1 ms and the sample clock runs 746 ppm
 	// fast, as on the board; the RTP timestamps must still step by exactly
 	// one packet's samples.
@@ -102,8 +103,8 @@ func TestWebRTCAudio(t *testing.T) {
 		f.Jitter, f.PPM = time.Millisecond, 746
 		return f, nil
 	}, audio.NewOpus,
-		audio.Options{IdleStop: 50 * time.Millisecond}, quiet)
-	srv, err := New(Config{Loopback: true, Log: quiet, Audio: true})
+		audio.Options{IdleStop: 50 * time.Millisecond}, quiet())
+	srv, err := New(Config{Loopback: true, Log: quiet(), Audio: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,8 +174,8 @@ func TestWebRTCAudio(t *testing.T) {
 }
 
 func TestWebRTCAudioOff(t *testing.T) {
-	hub := h264enc.NewHub(func() h264enc.FrameSub { return nil }, nil, h264enc.Options{}, quiet)
-	srv, err := New(Config{Loopback: true, Log: quiet})
+	hub := h264enc.NewHub(func() h264enc.FrameSub { return nil }, nil, h264enc.Options{}, quiet())
+	srv, err := New(Config{Loopback: true, Log: quiet()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +186,7 @@ func TestWebRTCAudioOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close()
-	if sess.HasAudio() || sess.StartAudio(nil, 0) != ErrNoAudioTrack {
+	if sess.HasAudio() || !errors.Is(sess.StartAudio(nil, 0), ErrNoAudioTrack) {
 		t.Fatal("audio track without Config.Audio")
 	}
 }
@@ -232,10 +233,10 @@ func TestRTPClock(t *testing.T) {
 func TestStartAudioAfterClose(t *testing.T) {
 	src := &source{subs: make(chan *sub, 4)}
 	hub := h264enc.NewHub(src.open, func() (ve.Engine, error) { return ve.NewSoft(), nil },
-		h264enc.Options{Entropy: h264.CABAC, Queue: 64}, quiet)
+		h264enc.Options{Entropy: h264.CABAC, Queue: 64}, quiet())
 	ahub := audio.NewHub(func() (audio.Source, error) { return audio.NewFakeSource(), nil }, audio.NewOpus,
-		audio.Options{IdleStop: 50 * time.Millisecond}, quiet)
-	srv, err := New(Config{Loopback: true, Log: quiet, Audio: true})
+		audio.Options{IdleStop: 50 * time.Millisecond}, quiet())
+	srv, err := New(Config{Loopback: true, Log: quiet(), Audio: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +249,7 @@ func TestStartAudioAfterClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	sess.Close()
-	if err := sess.StartAudio(ahub, 0); err != ErrClosed {
+	if err := sess.StartAudio(ahub, 0); !errors.Is(err, ErrClosed) {
 		t.Fatalf("StartAudio on a closed session: %v", err)
 	}
 	sess.Close()
