@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 	"unsafe"
@@ -42,9 +43,7 @@ func opusErr(op string, code C.int) error {
 // low-delay application (CELT only, 2.5 ms look-ahead) with VBR.
 func NewOpus(o Options) (Encoder, error) {
 	o.defaults()
-	switch o.Frame {
-	case 2500 * time.Microsecond, 5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond, 60 * time.Millisecond:
-	default:
+	if !slices.Contains([]time.Duration{2500 * time.Microsecond, 5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond, 60 * time.Millisecond}, o.Frame) {
 		return nil, fmt.Errorf("opus frame %v not supported", o.Frame)
 	}
 	var code C.int
