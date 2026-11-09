@@ -17,9 +17,9 @@ import (
 // Absolute paths. Paths.P puts them under a test root.
 const (
 	SystemDir     = "/data/system"
-	SettingsFile  = SystemDir + "/settings.json"
-	SecretsFile   = SystemDir + "/secrets.json"
-	PendingFile   = SystemDir + "/network-pending.json"
+	SettingsFile  = SystemDir + "/settings.yaml"
+	SecretsFile   = SystemDir + "/secrets.yaml"
+	PendingFile   = SystemDir + "/network-pending.yaml"
 	UpdateDir     = SystemDir + "/update"
 	ShadowFile    = SystemDir + "/shadow"
 	ShadowImage   = "/etc/shadow.image"
@@ -42,6 +42,13 @@ const (
 	RunSudoersDir = RunDir + "/sudoers.d"
 	RunNoPasswd   = RunSudoersDir + "/nopasswd"
 	RunResolv     = "/run/resolv.conf"
+)
+
+// The JSON files of earlier builds, converted to YAML once at boot.
+const (
+	LegacySettingsFile = SystemDir + "/settings.json"
+	LegacySecretsFile  = SystemDir + "/secrets.json"
+	LegacyPendingFile  = SystemDir + "/network-pending.json"
 )
 
 // Paths maps the absolute paths above into Root, which is "" in production.

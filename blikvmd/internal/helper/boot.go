@@ -27,6 +27,7 @@ func (h *Helper) Boot(ctx context.Context) error {
 	if err := os.MkdirAll(h.paths.P(SystemDir), 0o755); err != nil {
 		note("creating "+SystemDir, err)
 	}
+	note("converting the JSON settings files", h.migrateJSON())
 	if h.paths.Root == "" && h.SettingsGID >= 0 {
 		if err := os.Chown(h.paths.P(SettingsFile), 0, h.SettingsGID); err != nil && !errors.Is(err, os.ErrNotExist) {
 			note("settings owner", err)

@@ -25,7 +25,7 @@ type Helper struct {
 	now   func() time.Time
 	// afterFunc is time.AfterFunc; tests replace it.
 	afterFunc func(time.Duration, func()) stopper
-	// SettingsGID is the group that may read settings.json (blikvmd), or -1.
+	// SettingsGID is the group that may read settings.yaml (blikvmd), or -1.
 	SettingsGID int
 
 	mu          sync.Mutex

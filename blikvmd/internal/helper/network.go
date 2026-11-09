@@ -2,7 +2,6 @@ package helper
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
@@ -26,8 +25,12 @@ func (h *Helper) loadPending() (*Pending, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodePending(b, sysconf.DecodeYAML)
+}
+
+func decodePending(b []byte, dec func([]byte, any) error) (*Pending, error) {
 	var p Pending
-	if err := json.Unmarshal(b, &p); err != nil {
+	if err := dec(b, &p); err != nil {
 		return nil, err
 	}
 	if err := p.Previous.Validate(); err != nil {

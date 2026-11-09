@@ -3,6 +3,7 @@ package sysconf
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -92,24 +93,30 @@ func TestDeviceValidate(t *testing.T) {
 }
 
 func TestDecodeStrict(t *testing.T) {
-	if _, err := Decode([]byte(`{"version":1,"network":{"mode":"dhcp"},"bogus":1}`)); err == nil {
-		t.Error("unknown field accepted")
+	if _, err := Decode([]byte("version: 1\nnetwork:\n  mode: dhcp\nbogus: 1\n")); err == nil {
+		t.Error("unknown key accepted")
 	}
-	if _, err := Decode([]byte(`{"version":2,"network":{"mode":"dhcp"}}`)); err == nil {
+	if _, err := Decode([]byte("version: 1\nnetwork:\n  mode: dhcp\ndevice:\n  screen_brightnes: 50\n")); err == nil {
+		t.Error("unknown nested key accepted")
+	}
+	if _, err := Decode([]byte("version: 2\nnetwork:\n  mode: dhcp\n")); err == nil {
 		t.Error("wrong version accepted")
 	}
-	if _, err := Decode([]byte(`{"version":1,"network":{"mode":"static","address":"1.2.3.4"}}`)); err == nil {
+	if _, err := Decode([]byte("version: 1\nnetwork:\n  mode: static\n  address: 1.2.3.4\n")); err == nil {
 		t.Error("invalid network accepted")
+	}
+	if _, err := Decode([]byte(`{"version":1,"network":{"mode":"dhcp"},"bogus":1}`)); err == nil {
+		t.Error("unknown key in flow style accepted")
 	}
 	s, err := Decode(Marshal(Default()))
 	if err != nil || s.Network.Mode != ModeDHCP {
 		t.Fatal(s, err)
 	}
 	dir := t.TempDir()
-	if s, err := Load(filepath.Join(dir, "none.json")); err != nil || s.Version != Version {
+	if s, err := Load(filepath.Join(dir, "none.yaml")); err != nil || s.Version != Version {
 		t.Fatal(s, err)
 	}
-	p := filepath.Join(dir, "s.json")
+	p := filepath.Join(dir, "s.yaml")
 	want := Default()
 	want.Region = "DE"
 	want.SSH.PasswordLogin = true
@@ -127,6 +134,36 @@ func TestDecodeStrict(t *testing.T) {
 	bad.SSH = SSH{Disabled: true, PasswordLogin: true}
 	if bad.Validate() == nil {
 		t.Error("password login with SSH off accepted")
+	}
+}
+
+func TestDecodeLegacy(t *testing.T) {
+	s, err := DecodeLegacy([]byte(`{"version":1,"network":{"mode":"dhcp","dns":["1.1.1.1"]},"region":"DE","device":{"vendor_id":4660,"atx":"disabled"}}`))
+	if err != nil || s.Region != "DE" || *s.Device.VendorID != 0x1234 || *s.Device.ATX != "disabled" || s.Network.DNS[0] != "1.1.1.1" {
+		t.Fatal(s, err)
+	}
+	back, err := Decode(Marshal(s))
+	if err != nil || !reflect.DeepEqual(back, s) {
+		t.Fatalf("YAML round trip: %+v %v", back, err)
+	}
+	if _, err := DecodeLegacy([]byte(`{"version":1,"network":{"mode":"dhcp"},"bogus":1}`)); err == nil {
+		t.Error("unknown JSON field accepted")
+	}
+	if _, err := DecodeLegacy([]byte(`{"version":1,"network":{"mode":"dhcp"}} {}`)); err == nil {
+		t.Error("trailing JSON accepted")
+	}
+	sec, err := DecodeLegacySecrets([]byte(`{"wifi_passphrase":"no: really # 1"}`))
+	if err != nil || sec.WiFiPassphrase != "no: really # 1" {
+		t.Fatal(sec, err)
+	}
+	if got, err := DecodeSecrets(Marshal(sec)); err != nil || got != sec {
+		t.Fatalf("secrets round trip: %+v %v", got, err)
+	}
+	if _, err := DecodeSecrets([]byte("wifi_passphrase: short\n")); err == nil {
+		t.Error("short passphrase accepted")
+	}
+	if _, err := DecodeSecrets([]byte("wifi_pass: abcdefgh\n")); err == nil {
+		t.Error("unknown secrets key accepted")
 	}
 }
 

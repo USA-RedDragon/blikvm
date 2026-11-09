@@ -86,10 +86,10 @@ type GetResult struct {
 
 // Pending is a network change that waits for confirmation.
 type Pending struct {
-	Previous sysconf.Network `json:"previous"`
-	Next     sysconf.Network `json:"next"`
-	Deadline time.Time       `json:"deadline"`
-	Applied  time.Time       `json:"applied"`
+	Previous sysconf.Network `json:"previous" yaml:"previous"`
+	Next     sysconf.Network `json:"next" yaml:"next"`
+	Deadline time.Time       `json:"deadline" yaml:"deadline"`
+	Applied  time.Time       `json:"applied" yaml:"applied"`
 }
 
 // AuthState is the answer to OpAuthState.

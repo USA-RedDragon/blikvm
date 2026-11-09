@@ -16,19 +16,20 @@ import (
 	"unicode/utf8"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
+	"github.com/goccy/go-yaml"
 )
 
 // Version is the settings file format version.
 const Version = 1
 
-// Settings is the content of /data/system/settings.json. It holds no secrets.
+// Settings is the content of /data/system/settings.yaml. It holds no secrets.
 type Settings struct {
-	Version int     `json:"version"`
-	Network Network `json:"network"`
-	Region  string  `json:"region"`
-	WiFi    WiFi    `json:"wifi"`
-	SSH     SSH     `json:"ssh"`
-	Device  Device  `json:"device"`
+	Version int     `json:"version" yaml:"version"`
+	Network Network `json:"network" yaml:"network"`
+	Region  string  `json:"region" yaml:"region"`
+	WiFi    WiFi    `json:"wifi" yaml:"wifi"`
+	SSH     SSH     `json:"ssh" yaml:"ssh"`
+	Device  Device  `json:"device" yaml:"device"`
 }
 
 // Network modes.
@@ -39,13 +40,13 @@ const (
 
 // Network is the wired network setup. Changes go through confirm-or-revert.
 type Network struct {
-	Hostname string   `json:"hostname"`
-	Mode     string   `json:"mode"`
-	Address  string   `json:"address,omitempty"`
-	Prefix   int      `json:"prefix,omitempty"`
-	Gateway  string   `json:"gateway,omitempty"`
-	DNS      []string `json:"dns,omitempty"`
-	NTP      []string `json:"ntp,omitempty"`
+	Hostname string   `json:"hostname" yaml:"hostname"`
+	Mode     string   `json:"mode" yaml:"mode"`
+	Address  string   `json:"address,omitempty" yaml:"address,omitempty"`
+	Prefix   int      `json:"prefix,omitempty" yaml:"prefix,omitempty"`
+	Gateway  string   `json:"gateway,omitempty" yaml:"gateway,omitempty"`
+	DNS      []string `json:"dns,omitempty" yaml:"dns,omitempty"`
+	NTP      []string `json:"ntp,omitempty" yaml:"ntp,omitempty"`
 }
 
 // Wi-Fi security modes.
@@ -58,36 +59,36 @@ const (
 
 // WiFi is the Wi-Fi network. The passphrase is kept in Secrets.
 type WiFi struct {
-	Enabled  bool   `json:"enabled"`
-	SSID     string `json:"ssid,omitempty"`
-	Security string `json:"security,omitempty"`
-	Hidden   bool   `json:"hidden,omitempty"`
+	Enabled  bool   `json:"enabled" yaml:"enabled"`
+	SSID     string `json:"ssid,omitempty" yaml:"ssid,omitempty"`
+	Security string `json:"security,omitempty" yaml:"security,omitempty"`
+	Hidden   bool   `json:"hidden,omitempty" yaml:"hidden,omitempty"`
 }
 
 // SSH holds the SSH server switches. The zero value is the default:
 // SSH on, keys only.
 type SSH struct {
-	Disabled      bool `json:"disabled,omitempty"`
-	PasswordLogin bool `json:"password_login,omitempty"`
+	Disabled      bool `json:"disabled,omitempty" yaml:"disabled,omitempty"`
+	PasswordLogin bool `json:"password_login,omitempty" yaml:"password_login,omitempty"`
 }
 
-// Device holds blikvmd settings that override /etc/blikvmd/config.toml.
-// Nil means "use the configuration file".
+// Device holds blikvmd settings that override the built-in defaults (and
+// the developer override file). Nil means "use the default".
 type Device struct {
-	ScreenTimeout    *int    `json:"screen_timeout,omitempty"`
-	ScreenBrightness *int    `json:"screen_brightness,omitempty"`
-	ScreenOn         *bool   `json:"screen_on,omitempty"`
-	RelativeMouse    *bool   `json:"relative_mouse,omitempty"`
-	VendorID         *uint16 `json:"vendor_id,omitempty"`
-	ProductID        *uint16 `json:"product_id,omitempty"`
-	ATX              *string `json:"atx,omitempty"`
-	PasteLayout      *string `json:"paste_layout,omitempty"`
-	RemoteWakeup     *bool   `json:"remote_wakeup,omitempty"`
+	ScreenTimeout    *int    `json:"screen_timeout,omitempty" yaml:"screen_timeout,omitempty"`
+	ScreenBrightness *int    `json:"screen_brightness,omitempty" yaml:"screen_brightness,omitempty"`
+	ScreenOn         *bool   `json:"screen_on,omitempty" yaml:"screen_on,omitempty"`
+	RelativeMouse    *bool   `json:"relative_mouse,omitempty" yaml:"relative_mouse,omitempty"`
+	VendorID         *uint16 `json:"vendor_id,omitempty" yaml:"vendor_id,omitempty"`
+	ProductID        *uint16 `json:"product_id,omitempty" yaml:"product_id,omitempty"`
+	ATX              *string `json:"atx,omitempty" yaml:"atx,omitempty"`
+	PasteLayout      *string `json:"paste_layout,omitempty" yaml:"paste_layout,omitempty"`
+	RemoteWakeup     *bool   `json:"remote_wakeup,omitempty" yaml:"remote_wakeup,omitempty"`
 }
 
-// Secrets is the content of /data/system/secrets.json (root only).
+// Secrets is the content of /data/system/secrets.yaml (root only).
 type Secrets struct {
-	WiFiPassphrase string `json:"wifi_passphrase,omitempty"`
+	WiFiPassphrase string `json:"wifi_passphrase,omitempty" yaml:"wifi_passphrase,omitempty"`
 }
 
 // Default returns the settings of a new box.
@@ -305,16 +306,44 @@ func eqPtr[T comparable](a, b *T) bool {
 	return *a == *b
 }
 
-// Decode parses settings JSON strictly and validates it.
-func Decode(b []byte) (Settings, error) {
-	var s Settings
+// DecodeYAML decodes b into v and rejects keys that v has no field for.
+// The error is one line, with the line and column of the problem.
+func DecodeYAML(b []byte, v any) error {
+	if err := yaml.UnmarshalWithOptions(b, v, yaml.Strict()); err != nil {
+		return errors.New(yaml.FormatError(err, false, false))
+	}
+	return nil
+}
+
+// DecodeJSON decodes b into v and rejects fields that v does not have.
+// Only the conversion of the JSON files of earlier builds uses it.
+func DecodeJSON(b []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&s); err != nil {
-		return Settings{}, err
+	if err := dec.Decode(v); err != nil {
+		return err
 	}
 	if dec.More() {
-		return Settings{}, errors.New("trailing data")
+		return errors.New("trailing data")
+	}
+	return nil
+}
+
+// Decode parses settings YAML strictly and validates it.
+func Decode(b []byte) (Settings, error) {
+	return decode(b, DecodeYAML)
+}
+
+// DecodeLegacy parses the settings JSON of earlier builds strictly and
+// validates it.
+func DecodeLegacy(b []byte) (Settings, error) {
+	return decode(b, DecodeJSON)
+}
+
+func decode(b []byte, dec func([]byte, any) error) (Settings, error) {
+	var s Settings
+	if err := dec(b, &s); err != nil {
+		return Settings{}, err
 	}
 	if err := s.Validate(); err != nil {
 		return Settings{}, err
@@ -338,25 +367,41 @@ func Load(path string) (Settings, error) {
 	return s, nil
 }
 
-// LoadSecrets reads the secrets file. A missing file gives no secrets.
-func LoadSecrets(path string) (Secrets, error) {
+// DecodeSecrets parses secrets YAML strictly and validates it.
+func DecodeSecrets(b []byte) (Secrets, error) {
+	return decodeSecrets(b, DecodeYAML)
+}
+
+// DecodeLegacySecrets parses the secrets JSON of earlier builds.
+func DecodeLegacySecrets(b []byte) (Secrets, error) {
+	return decodeSecrets(b, DecodeJSON)
+}
+
+func decodeSecrets(b []byte, dec func([]byte, any) error) (Secrets, error) {
 	var s Secrets
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
-	if err != nil {
-		return s, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&s); err != nil {
-		return Secrets{}, fmt.Errorf("%s: %w", path, err)
+	if err := dec(b, &s); err != nil {
+		return Secrets{}, err
 	}
 	if s.WiFiPassphrase != "" {
 		if err := ValidPassphrase(s.WiFiPassphrase); err != nil {
-			return Secrets{}, fmt.Errorf("%s: %w", path, err)
+			return Secrets{}, err
 		}
+	}
+	return s, nil
+}
+
+// LoadSecrets reads the secrets file. A missing file gives no secrets.
+func LoadSecrets(path string) (Secrets, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Secrets{}, nil
+	}
+	if err != nil {
+		return Secrets{}, err
+	}
+	s, err := DecodeSecrets(b)
+	if err != nil {
+		return Secrets{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return s, nil
 }
@@ -408,8 +453,11 @@ func SyncDir(dir string) error {
 	return d.Sync()
 }
 
-// Marshal encodes v as indented JSON with a final newline.
+// Marshal encodes v as YAML.
 func Marshal(v any) []byte {
-	b, _ := json.MarshalIndent(v, "", "  ")
-	return append(b, '\n')
+	b, err := yaml.Marshal(v)
+	if err != nil {
+		panic(fmt.Sprintf("sysconf: encoding %T: %v", v, err))
+	}
+	return b
 }

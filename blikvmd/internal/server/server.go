@@ -303,7 +303,7 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 	}
 
 	sessions := auth.NewSessions(c.Auth.SessionIdle, c.Auth.SessionMax)
-	if err := sessions.Persist(filepath.Join(c.DataDir, "sessions.json")); err != nil {
+	if err := sessions.Persist(filepath.Join(c.DataDir, "sessions.yaml"), filepath.Join(c.DataDir, "sessions.json")); err != nil {
 		logger.Warn("could not load saved sessions; starting without them", "err", err)
 	}
 	defer sessions.Flush()

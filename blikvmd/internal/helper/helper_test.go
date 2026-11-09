@@ -771,3 +771,89 @@ func TestStaleRevertApplyIsSkipped(t *testing.T) {
 		t.Fatal("runtime files do not match the pending change")
 	}
 }
+
+func TestBootConvertsJSON(t *testing.T) {
+	e := newEnv(t)
+	write(t, e.path(LegacySettingsFile), `{"version":1,"network":{"mode":"dhcp","hostname":"oldbox"},"region":"DE","device":{"atx":"disabled"}}`, 0o640)
+	write(t, e.path(LegacySecretsFile), `{"wifi_passphrase":"correct horse"}`, 0o600)
+	if err := e.h.Boot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{LegacySettingsFile, LegacySecretsFile} {
+		if _, err := os.Stat(e.path(f)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s kept", f)
+		}
+	}
+	s, err := sysconf.Load(e.path(SettingsFile))
+	if err != nil || s.Network.Hostname != "oldbox" || s.Region != "DE" || *s.Device.ATX != "disabled" {
+		t.Fatal(s, err)
+	}
+	if st, _ := os.Stat(e.path(SettingsFile)); st.Mode().Perm() != 0o640 {
+		t.Errorf("settings mode %v", st.Mode())
+	}
+	sec, err := sysconf.LoadSecrets(e.path(SecretsFile))
+	if err != nil || sec.WiFiPassphrase != "correct horse" {
+		t.Fatal(sec, err)
+	}
+	if st, _ := os.Stat(e.path(SecretsFile)); st.Mode().Perm() != 0o600 {
+		t.Errorf("secrets mode %v", st.Mode())
+	}
+	if e.os.hostname != "oldbox" {
+		t.Errorf("converted host name not applied: %v", e.os.cmds)
+	}
+
+	write(t, e.path(LegacySettingsFile), `{"version":1,"network":{"mode":"dhcp","hostname":"stale"}}`, 0o640)
+	if err := e.h.Boot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(e.path(LegacySettingsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("a stale JSON file next to the YAML file was kept")
+	}
+	if s, _ := sysconf.Load(e.path(SettingsFile)); s.Network.Hostname != "oldbox" {
+		t.Error("a stale JSON file replaced the YAML settings")
+	}
+
+	os.Remove(e.path(SettingsFile))
+	write(t, e.path(LegacySettingsFile), `{"version":1,"network":{"mode":"dhcp"},"bogus":true}`, 0o640)
+	if err := e.h.Boot(context.Background()); err == nil {
+		t.Error("a broken JSON file converted without an error")
+	}
+	if _, err := os.Stat(e.path(LegacySettingsFile)); err != nil {
+		t.Error("a broken JSON file was removed")
+	}
+	if _, err := os.Stat(e.path(SettingsFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("a broken JSON file was converted")
+	}
+}
+
+func TestBootConvertsPendingJSON(t *testing.T) {
+	e := newEnv(t)
+	e.ok(OpSetNetwork, SetNetworkArgs{Network: sysconf.Network{Mode: sysconf.ModeStatic, Address: "10.0.2.15", Prefix: 24}}, nil)()
+	os.Remove(e.path(PendingFile))
+	write(t, e.path(LegacyPendingFile), `{"previous":{"hostname":"","mode":"dhcp"},"next":{"hostname":"","mode":"static","address":"10.0.2.15","prefix":24},"deadline":"2026-11-08T12:01:00Z","applied":"2026-11-08T12:00:00Z"}`, 0o600)
+	h2 := New(Paths{Root: e.root}, e.os, quiet)
+	if err := h2.Boot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := sysconf.Load(e.path(SettingsFile)); s.Network.Mode != sysconf.ModeDHCP {
+		t.Error("boot did not revert the unconfirmed change from the JSON file")
+	}
+	for _, f := range []string{LegacyPendingFile, PendingFile} {
+		if _, err := os.Stat(e.path(f)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s kept after boot", f)
+		}
+	}
+}
+
+func TestPendingRoundTrip(t *testing.T) {
+	e := newEnv(t)
+	e.ok(OpSetNetwork, SetNetworkArgs{Network: sysconf.Network{Mode: sysconf.ModeStatic, Address: "10.0.2.15", Prefix: 24}}, nil)
+	p, err := e.h.loadPending()
+	if err != nil || p == nil || !p.Deadline.Equal(e.clock.Add(DefaultConfirm*time.Second)) || p.Next.Address != "10.0.2.15" {
+		t.Fatalf("%+v %v\n%s", p, err, e.read(PendingFile))
+	}
+	write(t, e.path(PendingFile), e.read(PendingFile)+"extra: 1\n", 0o600)
+	if _, err := e.h.loadPending(); err == nil {
+		t.Error("unknown key in the pending file accepted")
+	}
+}

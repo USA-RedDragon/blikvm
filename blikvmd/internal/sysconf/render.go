@@ -34,7 +34,7 @@ func OwnDNS(n Network) bool { return n.Mode == ModeStatic || len(n.DNS) > 0 }
 // ResolvConf renders resolv.conf for the configured DNS servers.
 func ResolvConf(n Network) string {
 	var b strings.Builder
-	b.WriteString("# written by blikvmd from /data/system/settings.json\n")
+	b.WriteString("# written by blikvmd from /data/system/settings.yaml\n")
 	for _, d := range n.DNS {
 		fmt.Fprintf(&b, "nameserver %s\n", d)
 	}
