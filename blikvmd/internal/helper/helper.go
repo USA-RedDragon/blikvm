@@ -31,6 +31,9 @@ type Helper struct {
 	mu          sync.Mutex
 	pending     *Pending
 	revertTimer stopper
+	// netGen counts network changes and reverts, so that a delayed apply
+	// of an older one does nothing.
+	netGen uint64
 
 	chkMu sync.Mutex
 	limit backoff

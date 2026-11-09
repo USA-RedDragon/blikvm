@@ -750,3 +750,19 @@ func TestBackoffParallel(t *testing.T) {
 		t.Fatalf("parallel wrong passwords: %v", codes)
 	}
 }
+
+func TestStaleRevertApplyIsSkipped(t *testing.T) {
+	e := newEnv(t)
+	static := sysconf.Network{Mode: sysconf.ModeStatic, Address: "10.0.2.15", Prefix: 24}
+	e.ok(OpSetNetwork, SetNetworkArgs{Network: static}, nil)()
+	revertApply := e.ok(OpRevertNetwork, nil, nil)
+	e.ok(OpSetNetwork, SetNetworkArgs{Network: static}, nil)()
+	e.os.reset()
+	revertApply()
+	if e.os.took("ifup") {
+		t.Fatal("a stale revert was applied over a newer change")
+	}
+	if !strings.Contains(e.read(RunInterfaces), "10.0.2.15/24") {
+		t.Fatal("runtime files do not match the pending change")
+	}
+}

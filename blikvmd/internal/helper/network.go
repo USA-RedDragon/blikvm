@@ -137,12 +137,14 @@ func (h *Helper) setNetwork(ctx context.Context, a SetNetworkArgs) (*Pending, fu
 		return nil, nil, err
 	}
 	h.pending = p
+	h.netGen++
+	gen := h.netGen
 	h.armRevert(p)
 	h.log.Info("network change saved, waiting for confirmation", "deadline", p.Deadline.Format(time.RFC3339), "mode", a.Network.Mode, "address", a.Network.Address)
 	apply := func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		if h.pending != p {
+		if h.pending != p || h.netGen != gen {
 			return
 		}
 		if err := h.applyNetwork(context.Background(), p.Previous, p.Next); err != nil {
@@ -210,8 +212,13 @@ func (h *Helper) revertNetwork() (func(), error) {
 		return nil, err
 	}
 	h.pending = nil
+	h.netGen++
+	gen := h.netGen
 	h.log.Info("network settings reverted")
 	return func() {
+		if h.netGen != gen {
+			return
+		}
 		if err := h.applyNetwork(context.Background(), p.Next, p.Previous); err != nil {
 			h.log.Error("applying the reverted network settings", "err", err)
 		}
