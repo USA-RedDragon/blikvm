@@ -1,9 +1,13 @@
 """Boot the BliKVM card image under QEMU (U-Boot, A/B boot.scr, squashfs root) and check it."""
 
+import base64
 import bisect
+import http.client
 import json
 import os
 import re
+import shlex
+import ssl
 import shutil
 import socket
 import ssl
@@ -29,6 +33,7 @@ CARD_SIZE = 2 * 1024 * 1024 * 1024
 SSH_PORT = 2222
 HTTPS_PORT = 2443
 KEY = "/root/.ssh/id_blikvm"
+WEB_PASSWORD = "qemu test p4ss: \"quoted\" \\ and spaces"
 BOOT_TIMEOUT = 900
 
 QEMU_BASE = [
@@ -167,19 +172,94 @@ class Qemu:
 
 
 def ssh_cmd(user="admin", extra=(), key=KEY):
-    return ["ssh", "-p", str(SSH_PORT), "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+    return ["ssh", *extra, "-p", str(SSH_PORT), "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
             "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-            "-o", "LogLevel=ERROR", *extra, f"{user}@127.0.0.1"]
+            "-o", "LogLevel=ERROR", f"{user}@127.0.0.1"]
 
 
-def ssh(cmd, user="admin", extra=(), stdin=None, check_rc=True, timeout=600, key=KEY):
-    p = subprocess.run(ssh_cmd(user, extra, key) + [cmd], capture_output=True, text=stdin is None,
-                       stdin=stdin, timeout=timeout)
-    out = p.stdout if isinstance(p.stdout, str) else p.stdout.decode()
-    err = p.stderr if isinstance(p.stderr, str) else p.stderr.decode()
+def ssh(cmd, user="admin", extra=(), data=None, check_rc=True, timeout=600, key=KEY, env=None):
+    p = subprocess.run(ssh_cmd(user, extra, key) + [cmd], capture_output=True,
+                       input=data if data is not None else b"", timeout=timeout, env=env)
+    out = p.stdout.decode("utf-8", "replace")
+    err = p.stderr.decode("utf-8", "replace")
     if check_rc and p.returncode != 0:
         raise RuntimeError(f"ssh {cmd!r} failed ({p.returncode}): {out}{err}")
     return p.returncode, out + err
+
+
+# The admin password. None while the box is in first-run setup, when sudo
+# needs no password.
+PASSWORD = None
+
+
+def sudo(cmd, data=None, **kw):
+    """Run cmd as root through sudo, giving it the admin password once one is set."""
+    q = shlex.quote(cmd)
+    if PASSWORD is None:
+        return ssh(f"sudo -n sh -c {q}", data=data, **kw)
+    return ssh(f"sudo -S -p '' sh -c {q}", data=(PASSWORD + "\n").encode() + (data or b""), **kw)
+
+
+class Web:
+    """A tiny HTTPS client for the blikvmd API. Every request uses a new connection."""
+
+    def __init__(self):
+        self.cookie = ""
+        self.csrf = ""
+        self.ctx = ssl.create_default_context()
+        self.ctx.check_hostname = False
+        self.ctx.verify_mode = ssl.CERT_NONE
+
+    def req(self, method, path, body=None, headers=None, raw=None, timeout=120, conn=None):
+        c = conn or http.client.HTTPSConnection("127.0.0.1", HTTPS_PORT, context=self.ctx, timeout=timeout)
+        h = {"Host": "127.0.0.1"}
+        if self.cookie:
+            h["Cookie"] = self.cookie
+        if method != "GET" and self.csrf:
+            h["X-CSRF-Token"] = self.csrf
+        data = raw
+        if body is not None:
+            data = json.dumps(body).encode()
+            h["Content-Type"] = "application/json"
+        h.update(headers or {})
+        try:
+            c.request(method, path, body=data, headers=h)
+            r = c.getresponse()
+            text = r.read().decode("utf-8", "replace")
+        except (OSError, http.client.HTTPException) as e:
+            if conn is None:
+                raise
+            return -1, {"error": repr(e)}
+        finally:
+            if conn is None:
+                c.close()
+        for k, v in r.getheaders():
+            if k.lower() == "set-cookie" and v.startswith("__Host-blikvmd="):
+                self.cookie = v.split(";", 1)[0]
+        try:
+            j = json.loads(text) if text else {}
+        except ValueError:
+            j = {"raw": text}
+        return r.status, j
+
+    def login(self, password):
+        st, j = self.req("POST", "/api/login", {"user": "admin", "password": password})
+        if st == 200:
+            self.csrf = j["csrf"]
+        return st, j
+
+
+def wait_web(timeout=300):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            st, _ = Web().req("GET", "/", timeout=10)
+            if st == 200:
+                return
+        except OSError:
+            pass
+        time.sleep(3)
+    raise TimeoutError("the web UI did not come up")
 
 
 def wait_ssh(timeout=BOOT_TIMEOUT):
@@ -246,10 +326,10 @@ def make_bundle(name, build_id=None, mutate=None, garbage=False):
 
 
 def push_bundle(d):
-    ssh("sudo rm -rf /data/update && sudo mkdir -p /data/update")
+    sudo("rm -rf /data/update && mkdir -p /data/update")
     for name in ("root.sqfs", "Image", "board.dtb", "SHA256SUMS"):
         with open(f"{d}/{name}", "rb") as f:
-            ssh(f"sudo sh -c 'cat > /data/update/{name}'", stdin=f)
+            sudo(f"cat > /data/update/{name}", data=f.read())
 
 
 def boot_slot(q, slot):
@@ -273,6 +353,64 @@ def prepare():
         mtools(CARD, "mcopy", "-o", f"{QEMU_DIR}/Image", f"::/{slot}/Image")
         mtools(CARD, "mcopy", "-o", f"{WORK}/virt.dtb", f"::/{slot}/board.dtb")
         mtools(CARD, "mcopy", "-o", f"{QEMU_DIR}/initrd", f"::/{slot}/initrd")
+    put_card_key()
+
+
+def put_card_key():
+    """Put the harness public key on the boot partition, as an owner would."""
+    pub = sh("ssh-keygen", "-y", "-f", KEY)
+    with open(f"{WORK}/authorized_keys", "w") as f:
+        f.write("# keys for the QEMU test\n" + pub.strip() + " qemu-harness\n")
+    mtools(CARD, "mcopy", "-o", f"{WORK}/authorized_keys", "::/authorized_keys")
+
+
+def setup_code():
+    rc, out = sudo("logread | grep -F 'msg=\"setup required' | grep -v COMMAND= | tail -n 1")
+    m = re.search(r"code=([A-Z0-9]+)", out)
+    return m.group(1) if m else ""
+
+
+def serial_login(q, password, expect_ok):
+    q.send("\r")
+    q.expect(r"login: ", timeout=60)
+    q.send("admin\r")
+    q.expect(r"Password: ", timeout=60)
+    q.send(password + "\r")
+    m = q.expect(r"(blikvm|kvmtest)\S*:~\$ |Login incorrect", timeout=60)
+    if m.group(0) == "Login incorrect":
+        return False
+    q.send("id\r")
+    q.expect(r"uid=\d+\(admin\)", timeout=60)
+    q.send("exit\r")
+    return True
+
+
+def web_setup():
+    global PASSWORD
+    w = Web()
+    st, j = w.req("GET", "/api/setup")
+    check("the web UI is in setup mode on first boot", st == 200 and j.get("required") is True and j.get("user") == "admin", f"{st} {j}")
+    st, j = w.req("GET", "/api/status")
+    check("the API refuses everything but setup before setup", st == 503 and j.get("setup") is True, f"{st} {j}")
+    code = setup_code()
+    st, j = w.req("POST", "/api/setup", {"code": "AAAAA" if code != "AAAAA" else "CCCCC", "user": "admin", "password": WEB_PASSWORD, "confirm": WEB_PASSWORD})
+    check("a wrong setup code is refused", st == 401, f"{st} {j}")
+    time.sleep(2.5)
+    st, j = w.req("POST", "/api/setup", {"code": code, "user": "admin", "password": WEB_PASSWORD, "confirm": WEB_PASSWORD})
+    check("setup with the code from the screen sets the password", st == 201, f"{st} {j}")
+    PASSWORD = WEB_PASSWORD
+    rc, out = ssh("sudo -n true", check_rc=False)
+    check("after setup sudo asks for the password", rc != 0 and "password is required" in out, out.strip())
+    rc, out = sudo("id -u")
+    check("sudo with the admin password gives root", out.strip() == "0", out.strip())
+    rc, out = sudo("ls /run/blikvm/sudoers.d; grep -E '^(root|admin):' /etc/shadow; readlink /etc/shadow; stat -c '%U:%G %a' /data/system/shadow")
+    check("the admin password is a $6$ hash in /data/system/shadow and root stays locked",
+          "admin:$6$" in out and "root:!:" in out and "/data/system/shadow" in out and "root:shadow 640" in out and "nopasswd" not in out,
+          out.strip().replace("\n", "; ")[:200])
+    st, _ = Web().login("wrong password")
+    check("web login with a wrong password is refused", st == 401, str(st))
+    st, _ = Web().login(WEB_PASSWORD)
+    check("web login with the admin password works", st == 200, str(st))
 
 
 def first_boot(q):
@@ -280,8 +418,15 @@ def first_boot(q):
     counts = boot_slot(q, "A")
     check("U-Boot read initial A/B state", counts == ("A B", "3", "3"), str(counts))
     q.expect(r"First boot: creating the data filesystem")
+    q.expect(r"Importing SSH keys from the boot partition")
     q.expect(r"blikvm-slot: slot A confirmed")
     wait_ssh()
+    check("the harness key from the boot partition logs in", True, "")
+    rc, out = ssh("test ! -e /etc/ssh/authorized_keys && echo nokeys; cat /data/ssh/authorized_keys/admin")
+    check("the image has no SSH keys and the card key was imported to /data",
+          out.startswith("nokeys") and "qemu-harness" in out, out.strip()[:200])
+    rc, out = sudo("mkdir -p /run/t && mount -t vfat -o ro,iocharset=ascii /dev/vda1 /run/t && ls /run/t; umount /run/t", check_rc=False)
+    check("the card key file was renamed after the import", "authorized_keys.imported" in out and "authorized_keys\n" not in out, out.replace("\n", " "))
 
     rc, out = ssh("rc-status -r")
     check("OpenRC reached the default runlevel", out.strip() == "default", out.strip())
@@ -302,7 +447,7 @@ def first_boot(q):
     rc, out = ssh("df -k /data | tail -1")
     size_kb = int(out.split()[1])
     check("first boot grew /data to the end of the 2 GiB disk", size_kb > 600 * 1024, f"{size_kb} KiB")
-    rc, out = ssh("sudo netstat -tulpn")
+    rc, out = sudo("netstat -tulpn")
     log("netstat:\n" + out)
     listen = [l for l in out.splitlines() if "LISTEN" in l or l.startswith("udp")]
     tcp_ports = sorted({l.split()[3].rsplit(":", 1)[1] for l in listen if l.startswith("tcp")})
@@ -310,11 +455,12 @@ def first_boot(q):
     check("only sshd and blikvmd listen on TCP", set(tcp_ports) == {"22", "80", "443"}, str(tcp_ports))
     check("no UDP sockets listen on a well-known port (ntpd is client-only)",
           all(int(l.split()[3].rsplit(':', 1)[1]) > 1023 or ":68 " in l for l in udp), str(udp))
-    rc, out = ssh("rc-service blikvmd status", check_rc=False)
-    check("blikvmd service is started", "started" in out, out.strip())
+    rc, out = ssh("rc-service blikvmd status; rc-service blikvm-helper status; stat -c '%F %U:%G %a' /run/blikvm/helper.sock", check_rc=False)
+    check("blikvmd and its root helper are started, the helper socket is root:blikvmd 660",
+          out.count("started") == 2 and "socket root:blikvmd 660" in out, out.strip().replace("\n", "; "))
     check_cert_names_address()
     check_rootless()
-    rc, out = ssh("sudo logread | grep blikvmd", check_rc=False)
+    rc, out = sudo("logread | grep blikvmd", check_rc=False)
     check("blikvmd waits for setup before serving the UI", "no password is set" in out and "code=" in out, out.strip()[-300:])
     check("blikvmd output is logged as daemon.info, not daemon.err",
           "daemon.info blikvmd" in out and "daemon.err blikvmd" not in out, "")
@@ -322,13 +468,21 @@ def first_boot(q):
     lines = out.split()
     check("blikvmd reports the image build ID as its version",
           len(lines) >= 2 and lines[-1] != "dev" and lines[-1] in lines[0], out.strip().replace("\n", "; "))
-    rc, out = ssh("sudo id -u")
-    check("sudo gives root to admin", out.strip() == "0", out.strip())
-    rc, out = ssh("sudo blikvm-slot status")
+    rc, out = ssh("sudo -n id -u; sudo -n ls /run/blikvm/sudoers.d", check_rc=False)
+    check("before setup sudo needs no password", out.split()[:2] == ["0", "nopasswd"], out.strip())
+    rc, out = sudo("grep -E '^(root|admin):' /etc/shadow")
+    check("before setup root and admin are locked", "root:!:" in out and "admin:*:" in out, out.strip())
+    check("the serial console refuses admin before setup", not serial_login(q, "anything", False), "")
+
+    web_setup()
+    check("the serial console logs in as admin with the password", serial_login(q, PASSWORD, True), "")
+
+    rc, out = sudo("blikvm-slot status")
     log(out)
     check("slot A confirmed with 3 attempts", "booted slot:   A" in out and "A attempts:    3" in out, "")
     rc, out = ssh("true", extra=("-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password,keyboard-interactive"), check_rc=False)
     check("password login is refused", rc != 0 and "Permission denied (publickey)" in out, out.strip())
+    wait_ssh()
     rc, out = ssh("true", user="root", check_rc=False)
     check("root login with a valid key is refused", rc != 0 and "Permission denied" in out, out.strip())
     data_key = f"{WORK}/id_data"
@@ -336,31 +490,23 @@ def first_boot(q):
         if os.path.exists(f):
             os.remove(f)
     sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", data_key)
+    wait_ssh()
     rc, out = ssh("true", key=data_key, check_rc=False)
     check("an unknown key is refused", rc != 0 and "Permission denied" in out, out.strip())
+    wait_ssh()
     with open(data_key + ".pub", "rb") as f:
-        ssh("sudo sh -c 'cat > /data/ssh/authorized_keys/admin'", stdin=f)
+        sudo("cat >> /data/ssh/authorized_keys/admin", data=f.read())
     rc, out = ssh("id -un", key=data_key, check_rc=False)
     check("a key added in /data/ssh/authorized_keys works", rc == 0 and out.strip() == "admin", out.strip())
-    rc, out = ssh("sudo grep -E '^(root|admin):' /etc/shadow")
-    check("root is locked and admin has no password", "root:!:" in out and "admin:*:" in out, out.strip())
     rc, out = ssh("hostname; cat /etc/resolv.conf; ls -l /etc/resolv.conf; cat /etc/hosts")
     log(out)
     check("hostname and resolv.conf set up", out.startswith("blikvm") and "nameserver" in out, "")
-    rc, out = ssh("sudo sysctl kernel.kptr_restrict kernel.dmesg_restrict net.ipv4.conf.all.accept_redirects user.max_user_namespaces")
+    rc, out = sudo("sysctl kernel.kptr_restrict kernel.dmesg_restrict net.ipv4.conf.all.accept_redirects user.max_user_namespaces")
     check("hardening sysctls applied", "kernel.kptr_restrict = 2" in out and "user.max_user_namespaces = 0" in out, out.strip().replace("\n", "; "))
     rc, out = ssh("logread | tail -n 5")
     check("syslog keeps a RAM log readable with logread", rc == 0 and out.strip(), "")
 
-    start = q.mark()
-    q.send("\r")
-    q.expect(r"blikvm:~\$ ", timeout=60)
-    q.send("id\r")
-    m = q.expect(r"uid=\d+\((\w+)\)", timeout=60)
-    check("serial console logs in as admin", m.group(1) == "admin", m.group(0))
-    q.send("exit\r")
-
-    ssh("sudo sh -c 'echo persist-123 > /data/persist-test'")
+    sudo("echo persist-123 > /data/persist-test")
     rc, out = ssh("cat /data/dhcp/eth0.ip", check_rc=False)
     check("the DHCP lease address is saved on /data", out.strip() == "10.0.2.15", out.strip())
     global DHCP_MARK
@@ -387,8 +533,8 @@ def check_cert_names_address():
 
 
 def check_rootless():
-    rc, out = ssh("pid=$(cat /run/blikvmd.pid); child=$(pgrep -P $pid | head -n 1); "
-                  "sudo grep -E '^(Uid|Gid|CapInh|CapPrm|CapEff|CapAmb|NoNewPrivs):' /proc/$child/status; id -u blikvmd")
+    rc, out = sudo("pid=$(cat /run/blikvmd.pid); child=$(pgrep -P $pid | head -n 1); "
+                   "grep -E '^(Uid|Gid|CapInh|CapPrm|CapEff|CapAmb|NoNewPrivs):' /proc/$child/status; id -u blikvmd")
     st = dict(l.split(":", 1) for l in out.splitlines() if ":" in l)
     uid = out.split()[-1]
     check("blikvmd runs as the blikvmd user, not root",
@@ -397,10 +543,10 @@ def check_rootless():
     check("blikvmd has only CAP_NET_BIND_SERVICE (permitted, effective, ambient)",
           set(caps.values()) == {"0000000000000400"}, str(caps))
     check("blikvmd runs with no_new_privs", st.get("NoNewPrivs", "").strip() == "1", st.get("NoNewPrivs", ""))
-    rc, out = ssh("sudo netstat -tlnp | grep blikvmd")
+    rc, out = sudo("netstat -tlnp | grep blikvmd")
     ports = sorted({l.split()[3].rsplit(":", 1)[1] for l in out.splitlines()})
     check("blikvmd without root still listens on 80 and 443", ports == ["443", "80"], str(ports))
-    rc, out = ssh("sudo stat -c '%U:%G %a' /data/blikvmd; sudo find /data/blikvmd ! -user blikvmd | wc -l")
+    rc, out = sudo("stat -c '%U:%G %a' /data/blikvmd; find /data/blikvmd ! -user blikvmd | wc -l")
     check("the blikvmd state dir is blikvmd:blikvmd 0700 and owns all its files",
           out.split() == ["blikvmd:blikvmd", "700", "0"], out.strip().replace("\n", "; "))
     rc, out = ssh("if [ -e /dev/sun50i-ve ]; then stat -c '%U:%G %a' /dev/sun50i-ve; else echo absent; fi")
@@ -414,9 +560,9 @@ def check_rootless():
           out.startswith("fifo root:blikvmd 620") and "started" in out, out.strip().replace("\n", "; "))
     rc, out = ssh("printf reboot > /run/blikvm/reboot", check_rc=False)
     check("another user cannot send a reboot request", rc != 0 and "Permission denied" in out, out.strip())
-    rc, out = ssh("sudo -u nobody sh -c 'printf reboot > /run/blikvm/reboot'", check_rc=False)
+    rc, out = sudo("sudo -u nobody sh -c 'printf reboot > /run/blikvm/reboot'", check_rc=False)
     check("user nobody cannot send a reboot request either", rc != 0 and "Permission denied" in out, out.strip())
-    rc, out = ssh("sudo -u blikvmd test -w /run/blikvm/reboot && echo writable")
+    rc, out = sudo("sudo -u blikvmd test -w /run/blikvm/reboot && echo writable")
     check("the blikvmd user can reach the reboot helper", out.strip() == "writable", out.strip())
 
 
@@ -424,14 +570,14 @@ def reboot_via_helper(q):
     log("reboot through the blikvmd reboot helper")
     global REBOOT_T0, REBOOT_MARK, REBOOT_PROBE
     REBOOT_MARK, REBOOT_T0 = q.mark(), time.time()
-    ssh("sudo -u blikvmd sh -c 'printf \"reboot\\n\" > /run/blikvm/reboot'", check_rc=False)
+    sudo("sudo -u blikvmd sh -c 'printf \"reboot\\n\" > /run/blikvm/reboot'", check_rc=False)
     q.expect(r"U-Boot 20\d\d", timeout=300)
     REBOOT_PROBE = Probe()
     check("a request from the blikvmd user reboots through the helper", True, "")
 
 
 def reboot(q):
-    ssh("sudo reboot", check_rc=False)
+    sudo("reboot", check_rc=False)
 
 
 SHUTDOWN_EVENTS = [
@@ -582,9 +728,14 @@ def udp_times(path, dport):
 
 
 def serial_cmd(q, cmd, timeout=120):
-    """Run cmd on the serial console (logged in as admin) and return its output."""
+    """Run cmd on the serial console, logging in as admin first, and return its output."""
     q.send("\r")
-    q.expect(r"blikvm:~\$ ", timeout=timeout)
+    m = q.expect(r"login: |blikvm:~\$ ", timeout=timeout)
+    if m.group(0) == "login: ":
+        q.send("admin\r")
+        q.expect(r"Password: ", timeout=timeout)
+        q.send(PASSWORD + "\r")
+        q.expect(r"blikvm:~\$ ", timeout=timeout)
     q.send(f"echo __B''EGIN; {cmd}; echo __E''ND\r")
     m = q.expect(r"__BEGIN\n([\s\S]*?)__END", timeout=timeout)
     return m.group(1)
@@ -670,20 +821,230 @@ def second_boot(q, key1):
     check("/data content survives a reboot", out.strip() == "persist-123", out.strip())
     key2 = host_key()
     check("SSH host key survives a reboot", key1 and key1 == key2, key2[:20])
-    rc, out = ssh("sudo ls -l /data/ssh/")
+    rc, out = sudo("ls -l /data/ssh/")
     log(out)
     return key2
+
+
+def gen_key(name):
+    path = f"{WORK}/{name}"
+    for f in (path, path + ".pub"):
+        if os.path.exists(f):
+            os.remove(f)
+    sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", path)
+    with open(path + ".pub") as f:
+        return path, f.read().strip()
+
+
+def password_ssh(password, cmd="id -un"):
+    askpass = f"{WORK}/askpass.sh"
+    with open(askpass, "w") as f:
+        f.write("#!/bin/sh\nprintf '%s\\n' \"$QEMU_PW\"\n")
+    os.chmod(askpass, 0o700)
+    env = dict(os.environ, SSH_ASKPASS=askpass, SSH_ASKPASS_REQUIRE="force", DISPLAY=":0", QEMU_PW=password)
+    extra = ("-o", "BatchMode=no", "-o", "PubkeyAuthentication=no", "-o", "PreferredAuthentications=password",
+             "-o", "NumberOfPasswordPrompts=1")
+    return ssh(cmd, extra=extra, check_rc=False, env=env, key="/dev/null")
+
+
+def settings_get(w):
+    st, j = w.req("GET", "/api/settings")
+    if st != 200:
+        raise RuntimeError(f"GET /api/settings: {st} {j}")
+    return j
+
+
+def settings_checks(q):
+    global PASSWORD
+    log("settings through the web API")
+    w = Web()
+    st, _ = w.login(PASSWORD)
+    check("login for the settings checks", st == 200, str(st))
+    j = settings_get(w)
+    check("GET /api/settings shows the defaults and the keys", j["settings"]["network"]["mode"] == "dhcp" and len(j["ssh_keys"]) >= 2 and j["admin_user"] == "admin",
+          json.dumps(j)[:300])
+    bare = Web()
+    bare.cookie = w.cookie
+    st, _ = bare.req("PUT", "/api/settings/region", {"region": "DE"})
+    check("settings refuse a request without the CSRF token", st == 403, str(st))
+    st, _ = Web().req("GET", "/api/settings")
+    check("settings refuse a request without a session", st == 401, str(st))
+
+    api_key, pub = gen_key("api-key")
+    st, _ = w.req("POST", "/api/settings/ssh/keys", {"key": pub, "current_password": "not the password"})
+    check("adding an SSH key needs the current password", st == 403, str(st))
+    st, _ = w.req("POST", "/api/settings/ssh/keys", {"key": "command=\"/bin/sh\" " + pub, "current_password": PASSWORD})
+    check("a key with options is refused", st == 400, str(st))
+    st, j = w.req("POST", "/api/settings/ssh/keys", {"key": pub, "current_password": PASSWORD})
+    check("an SSH key added through the API is accepted", st == 200, f"{st} {j}")
+    wait_ssh()
+    rc, out = ssh("id -un", key=api_key, check_rc=False)
+    check("the key added through the API logs in", rc == 0 and out.strip() == "admin", out.strip())
+    fp = sh("ssh-keygen", "-l", "-E", "sha256", "-f", api_key + ".pub").split()[1]
+    keys = settings_get(w)["ssh_keys"]
+    mine = [k for k in keys if k["comment"] == "api-key"]
+    check("the key list shows the fingerprint and comment", mine and mine[0]["fingerprint"] == fp and mine[0]["type"] == "ssh-ed25519", str(mine))
+    st, _ = w.req("POST", "/api/settings/ssh/keys/remove", {"fingerprint": fp, "current_password": PASSWORD})
+    check("removing the key through the API works", st == 200, str(st))
+    rc, out = ssh("true", key=api_key, check_rc=False)
+    check("the removed key is refused", rc != 0 and "Permission denied" in out, out.strip())
+    wait_ssh()
+
+    ssid = 'Café "net" }\nnetwork={'
+    wpw = 'p@ss "w0rd" \\ } x'
+    st, j = w.req("PUT", "/api/settings/wifi", {"wifi": {"enabled": True, "ssid": ssid, "security": "wpa2-wpa3", "hidden": True}, "passphrase": wpw})
+    check("Wi-Fi settings are accepted", st == 200, f"{st} {j}")
+    st, _ = w.req("PUT", "/api/settings/wifi", {"wifi": {"enabled": True, "ssid": "x", "security": "wpa2"}, "passphrase": "short"})
+    check("a short Wi-Fi passphrase is refused", st == 400, str(st))
+    st, _ = w.req("PUT", "/api/settings/region", {"region": "XX"})
+    check("an unknown region is refused", st == 400, str(st))
+    st, _ = w.req("PUT", "/api/settings/region", {"region": "DE"})
+    check("region DE is accepted", st == 200, str(st))
+    time.sleep(2)
+    rc, conf = sudo("cat /run/blikvm/wpa_supplicant.conf; stat -c 'mode=%a %U' /run/blikvm/wpa_supplicant.conf")
+    log("rendered wpa_supplicant.conf:\n" + conf)
+    check("the Wi-Fi config has the SSID as hex, the quoted SAE password, the region, mode 600",
+          f"ssid={ssid.encode().hex()}\n" in conf and f'sae_password="{wpw}"' in conf and "country=DE" in conf
+          and "scan_ssid=1" in conf and re.search(r"psk=[0-9a-f]{64}\n", conf) and "mode=600 root" in conf, "")
+    rc, out = sudo("wpa_supplicant -c /run/blikvm/wpa_supplicant.conf -i qemu-nowifi0 -D nl80211 2>&1; true")
+    log("wpa_supplicant: " + out.strip().replace("\n", "; "))
+    check("wpa_supplicant parses the rendered config", "Successfully initialized wpa_supplicant" in out and "parse" not in out.lower() and "Line " not in out,
+          out.strip().replace("\n", "; ")[:300])
+    rc, out = sudo("logread | grep blikvm-helper | grep -v COMMAND= | grep -E 'reg set|region changed'")
+    check("the helper ran iw reg set DE (QEMU has no cfg80211, so it fails here)", "reg set DE" in out, out.strip().replace("\n", "; ")[-300:])
+
+    st, _ = w.req("PUT", "/api/settings/ssh", {"ssh": {"password_login": True}, "current_password": "wrong"})
+    check("SSH settings need the current password", st == 403, str(st))
+    time.sleep(1.2)
+    rc, out = password_ssh(PASSWORD)
+    check("SSH password login is off by default", rc != 0, out.strip())
+    wait_ssh()
+    st, _ = w.req("PUT", "/api/settings/ssh", {"ssh": {"password_login": True}, "current_password": PASSWORD})
+    check("turning on SSH password login is accepted", st == 200, str(st))
+    time.sleep(3)
+    rc, out = password_ssh(PASSWORD)
+    check("SSH password login works when turned on", rc == 0 and out.strip() == "admin", out.strip())
+    check("the settings report password login on (the UI shows a warning chip)", settings_get(w)["settings"]["ssh"].get("password_login") is True, "")
+    st, _ = w.req("PUT", "/api/settings/ssh", {"ssh": {"disabled": True}, "current_password": PASSWORD})
+    check("turning SSH off is accepted", st == 200, str(st))
+    time.sleep(3)
+    rc, out = ssh("true", check_rc=False, timeout=30)
+    check("with SSH off, port 22 does not answer from the network", rc != 0 and "Permission denied" not in out, out.strip())
+    rc, out = password_ssh(PASSWORD)
+    check("with SSH off, password login is gone too", rc != 0, out.strip())
+    st, _ = w.req("PUT", "/api/settings/ssh", {"ssh": {}, "current_password": PASSWORD})
+    check("turning SSH back on (keys only) is accepted", st == 200, str(st))
+    wait_ssh()
+    rc, out = sudo("netstat -tlnp | grep sshd; cat /run/blikvm/sshd.conf 2>&1", check_rc=False)
+    check("sshd listens on all addresses again with keys only", ":::22" in out or "0.0.0.0:22" in out, out.strip().replace("\n", "; "))
+
+    pid1 = ssh("cat /run/blikvmd.pid")[1].strip()
+    st, j = w.req("PUT", "/api/settings/device", {"device": {"screen_timeout": 60, "screen_brightness": 50, "relative_mouse": True}})
+    check("device settings are accepted and need a gadget restart", st == 200 and j.get("gadget") is True, f"{st} {j}")
+    time.sleep(8)
+    wait_web()
+    rc, out = ssh("cat /run/blikvmd.pid; rc-service blikvmd status", check_rc=False)
+    check("blikvmd restarted for the device settings", "started" in out and out.split()[0] != pid1, out.strip().replace("\n", "; "))
+    st, _ = w.req("PUT", "/api/settings/device", {"device": {}})
+    time.sleep(8)
+    wait_web()
+    w = Web()
+    w.login(PASSWORD)
+
+    log("network: a change that is not confirmed reverts")
+    st, j = w.req("PUT", "/api/settings/network", {"network": {"mode": "static", "address": "10.0.2.99", "prefix": 24, "gateway": "10.0.2.2", "dns": ["10.0.2.3"]}, "timeout": 30})
+    check("a static address change is accepted with a 30 s window", st == 200 and j.get("deadline"), f"{st} {j}")
+    time.sleep(5)
+    rc, out = ssh("true", check_rc=False, timeout=20)
+    check("the box is unreachable on the old address after the change", rc != 0, out.strip())
+    time.sleep(35)
+    wait_ssh(timeout=120)
+    rc, out = sudo("cat /data/system/settings.json; ls /data/system; ip -4 addr show dev eth0; logread | grep 'not confirmed in time'")
+    check("the unconfirmed change reverted to DHCP by itself", '"mode": "dhcp"' in out and "network-pending.json" not in out
+          and "10.0.2.15/24" in out and "not confirmed in time" in out, out.strip().replace("\n", "; ")[-400:])
+
+    log("network: a confirmed static change persists")
+    w = Web()
+    w.login(PASSWORD)
+    old = http.client.HTTPSConnection("127.0.0.1", HTTPS_PORT, context=w.ctx, timeout=60)
+    st, j = w.req("PUT", "/api/settings/network", {"network": {"hostname": "kvmtest", "mode": "static", "address": "10.0.2.15", "prefix": 24, "gateway": "10.0.2.2", "dns": ["10.0.2.3"], "ntp": ["10.0.2.2"]}, "timeout": 60}, conn=old)
+    check("a static change to the same address is accepted", st == 200, f"{st} {j}")
+    time.sleep(6)
+    st, j = w.req("POST", "/api/settings/network/confirm", {}, conn=old)
+    check("confirming on a connection opened before the change is refused", st in (409, -1), f"{st} {j}")
+    old.close()
+    st, j = w.req("POST", "/api/settings/network/confirm", {})
+    check("confirming on a new connection keeps the change", st == 200, f"{st} {j}")
+    wait_ssh()
+    rc, out = sudo("hostname; ip -4 addr show dev eth0; cat /etc/resolv.conf; ps -o args | grep '[n]tpd'; ls /data/system; ps -o args | grep -q '^/sbin/udhcpc .*-i eth0' || echo no-udhcpc")
+    check("the static setup is live: host name, address, DNS, NTP, no DHCP client",
+          out.startswith("kvmtest") and "10.0.2.15/24" in out and "nameserver 10.0.2.3" in out and "-p 10.0.2.2" in out
+          and "network-pending.json" not in out and "no-udhcpc" in out, out.strip().replace("\n", "; "))
+    rc, out = sudo("sudo -n true 2>&1; true")
+    check("sudo prints no host name warnings after a host name change", "resolve" not in out, out.strip())
+    reboot(q)
+    boot_slot(q, "A")
+    q.expect(r"blikvm-slot: slot A confirmed")
+    wait_ssh()
+    rc, out = sudo("hostname; ip -4 addr show dev eth0; cat /etc/resolv.conf; ps -o args | grep -q '^/sbin/udhcpc .*-i eth0' || echo no-udhcpc")
+    check("the static setup and host name persist across a reboot",
+          out.startswith("kvmtest") and "10.0.2.15/24" in out and "nameserver 10.0.2.3" in out and "no-udhcpc" in out, out.strip().replace("\n", "; "))
+    wait_web()
+    w = Web()
+    w.login(PASSWORD)
+    st, j = w.req("PUT", "/api/settings/network", {"network": {"mode": "dhcp"}, "timeout": 60})
+    time.sleep(8)
+    st2, j2 = w.req("POST", "/api/settings/network/confirm", {})
+    check("going back to DHCP is accepted and confirmed", st == 200 and st2 == 200, f"{st} {j} {st2} {j2}")
+    wait_ssh()
+    rc, out = sudo("hostname; ps -o args | grep -q '^/sbin/udhcpc .*-i eth0' >/dev/null && echo dhcp-running")
+    check("DHCP and the default host name are back", out.startswith("blikvm") and "dhcp-running" in out, out.strip().replace("\n", "; "))
+
+    log("password change")
+    new_pw = "second qemu password"
+    st, j = w.req("POST", "/api/settings/password", {"current_password": "wrong", "new_password": new_pw, "confirm": new_pw})
+    check("changing the password needs the current one", st == 403, str(st))
+    time.sleep(1.2)
+    st, j = w.req("POST", "/api/settings/password", {"current_password": PASSWORD, "new_password": new_pw, "confirm": new_pw})
+    check("the password change is accepted", st == 200 and j.get("csrf"), f"{st} {j}")
+    if st == 200:
+        old_pw, PASSWORD = PASSWORD, new_pw
+        time.sleep(1.2)
+        check("web login with the old password is refused", Web().login(old_pw)[0] == 401, "")
+        time.sleep(1.2)
+        check("web login with the new password works", Web().login(new_pw)[0] == 200, "")
+        rc, out = sudo("id -u")
+        check("sudo takes the new password", out.strip() == "0", out.strip())
 
 
 def update_to_b(q, key):
     log("update: install a new image into slot B")
     d = make_bundle("good", "qemu-test-B")
-    push_bundle(d)
-    rc, out = ssh("sudo blikvm-slot install /data/update")
-    log(out)
-    rc, out = ssh("sudo blikvm-slot status")
-    check("install switched the order to B first", "boot order:    B A" in out and "B attempts:    3" in out, out.replace("\n", "; "))
-    reboot(q)
+    import tarfile
+    tar = f"{WORK}/update.tar"
+    with tarfile.open(tar, "w", format=tarfile.USTAR_FORMAT) as t:
+        for name in ("root.sqfs", "Image", "board.dtb", "SHA256SUMS"):
+            t.add(f"{d}/{name}", arcname=name)
+    with open(tar, "rb") as f:
+        body = f.read()
+    w = Web()
+    w.login(PASSWORD)
+    pw64 = base64.b64encode(PASSWORD.encode()).decode()
+    st, j = w.req("PUT", "/api/system/update", raw=body[:1000] + b"x" * (len(body) - 1000), headers={"X-Current-Password": pw64})
+    check("an upload that is not a valid bundle is accepted for checking", st == 202, f"{st} {j}")
+    for _ in range(60):
+        st, j = w.req("GET", "/api/system/update")
+        if j.get("state") in ("failed", "rebooting"):
+            break
+        time.sleep(1)
+    check("a corrupt bundle fails the check and nothing is installed", j.get("state") == "failed", f"{st} {j}")
+    rc, out = sudo("blikvm-slot status; ls /data/system")
+    check("after a failed update A stays first and the staging dir is gone", "boot order:    A B" in out and "update" not in out.split("B attempts")[1], out.replace("\n", "; "))
+    st, j = w.req("PUT", "/api/system/update", raw=body, headers={"X-Current-Password": base64.b64encode(b"wrong").decode()})
+    check("an update upload with a wrong password is refused", st == 403, f"{st} {j}")
+    time.sleep(1.2)
+    st, j = w.req("PUT", "/api/system/update", raw=body, headers={"X-Current-Password": pw64})
+    check("the update bundle upload is accepted", st == 202, f"{st} {j}")
     counts = boot_slot(q, "B")
     check("U-Boot booted the new slot B", counts == ("B A", "3", "3"), str(counts))
     q.expect(r"blikvm-slot: slot B confirmed")
@@ -699,7 +1060,7 @@ def broken_a(q):
     log("fallback: install an unbootable image into slot A")
     d = make_bundle("broken", garbage=True)
     push_bundle(d)
-    rc, out = ssh("sudo blikvm-slot install /data/update")
+    rc, out = sudo("blikvm-slot install /data/update")
     log(out)
     reboot(q)
     seen = []
@@ -712,7 +1073,7 @@ def broken_a(q):
           seen == [("A B", "3", "3"), ("A B", "2", "3"), ("A B", "1", "3"), ("A B", "0", "3")], str(seen))
     q.expect(r"blikvm-slot: slot B confirmed")
     wait_ssh()
-    rc, out = ssh("sudo blikvm-slot status")
+    rc, out = sudo("blikvm-slot status")
     check("after fallback B is first and A has no attempts left",
           "booted slot:   B" in out and "boot order:    B A" in out and "A attempts:    0" in out, out.replace("\n", "; "))
 
@@ -726,7 +1087,7 @@ def unhealthy_a(q):
 
     d = make_bundle("unhealthy", "qemu-test-unhealthy", mutate=break_sshd)
     push_bundle(d)
-    ssh("sudo blikvm-slot install /data/update")
+    sudo("blikvm-slot install /data/update")
     reboot(q)
     seen = []
     for _ in range(3):
@@ -739,6 +1100,50 @@ def unhealthy_a(q):
     wait_ssh()
 
 
+def factory_reset(q, key):
+    global PASSWORD
+    log("factory reset")
+    w = Web()
+    w.login(PASSWORD)
+    w.req("PUT", "/api/settings/region", {"region": "FR"})
+    sudo("echo before-reset > /data/persist-test")
+    st, _ = w.req("POST", "/api/system/factory-reset", {"confirm": "yes", "current_password": PASSWORD})
+    check("factory reset needs the typed confirmation", st == 400, str(st))
+    st, _ = w.req("POST", "/api/system/factory-reset", {"confirm": "RESET", "current_password": "wrong"})
+    check("factory reset needs the current password", st == 403, str(st))
+    time.sleep(1.2)
+    st, _ = w.req("POST", "/api/system/factory-reset", {"confirm": "RESET", "current_password": PASSWORD})
+    check("factory reset is accepted", st == 200, str(st))
+    q.expect(r"Factory reset requested: erasing")
+    q.expect(r"First boot: creating the data filesystem")
+    q.expect(r"blikvm-slot: slot B confirmed")
+    PASSWORD = None
+    wait_web()
+    st, j = Web().req("GET", "/api/setup")
+    check("after the reset the web UI is back in first-run setup", st == 200 and j.get("required") is True, f"{st} {j}")
+    key2 = host_key()
+    check("the reset made a new SSH host key", key2 and key2 != key, "")
+    rc, out = ssh("true", check_rc=False)
+    check("the reset removed the SSH keys", rc != 0 and "Permission denied" in out, out.strip())
+    log("power off by force, put the key on the card again, boot")
+    q.proc.kill()
+    q.wait_exit()
+    put_card_key()
+    q = Qemu()
+    q.expect(r"Importing SSH keys from the boot partition")
+    q.expect(r"blikvm-slot: slot B confirmed")
+    wait_ssh()
+    rc, out = ssh("sudo -n sh -c 'ls /data /data/system; cat /data/persist-test 2>/dev/null; grep ^admin: /etc/shadow; grep -c ^ssh- /data/ssh/authorized_keys/admin; hostname; logread | grep -c \"setup required\"'", check_rc=False)
+    check("after the reset: no settings, no data, admin locked, only the card key, sudo without password, setup code shown",
+          "settings.json" not in out and "persist" not in out and "admin:*:" in out and "\n1\n" in out
+          and "\nblikvm\n" in out and rc == 0, out.strip().replace("\n", "; "))
+    st, j = Web().req("POST", "/api/setup", {"code": setup_code(), "user": "admin", "password": WEB_PASSWORD, "confirm": WEB_PASSWORD})
+    check("setup works again after the reset", st == 201, f"{st} {j}")
+    if st == 201:
+        PASSWORD = WEB_PASSWORD
+    return q
+
+
 def last_resort():
     log("last resort: both slots out of attempts")
     with open(f"{WORK}/ab.env", "w") as f:
@@ -749,7 +1154,7 @@ def last_resort():
     q.expect(r"A/B: last resort, booting slot B without counting")
     q.expect(r"blikvm-slot: slot B confirmed")
     wait_ssh()
-    rc, out = ssh("cat /proc/cmdline; sudo blikvm-slot status")
+    rc, out = sudo("cat /proc/cmdline; blikvm-slot status")
     check("last-resort boot of B came up and confirmed B",
           "blikvm.lastresort" in out and "B attempts:    3" in out, out.replace("\n", "; "))
     return q
@@ -770,7 +1175,9 @@ def no_dhcp_boot():
         check("with no DHCP server, sshd and blikvmd listen and udhcpc keeps trying in the background",
               "default" in out and "udhcpc-running" in out and out.count("status: started") >= 2
               and ":22 " in out and ":443 " in out, out.strip().replace("\n", "; ")[-400:])
-        q.send("sudo poweroff\r")
+        q.send("sudo -S -p 'sudo-pw:' poweroff\r")
+        q.expect(r"sudo-pw:", timeout=60)
+        q.send(PASSWORD + "\r")
         q.wait_exit()
         check("clean power-off without DHCP", q.proc.returncode == 0, str(q.proc.returncode))
     finally:
@@ -818,7 +1225,7 @@ def late_link_boot():
         rc, out = ssh("cat /data/dhcp/eth0.ip; ip -4 addr show eth0")
         check("after a late link the address is configured and saved", out.startswith("10.0.2.15") and "inet 10.0.2.15/" in out,
               out.strip().replace("\n", "; "))
-        ssh("sudo poweroff", check_rc=False)
+        sudo("poweroff", check_rc=False)
         q.wait_exit()
         check("clean power-off after a late link", q.proc.returncode == 0, str(q.proc.returncode))
     finally:
@@ -834,14 +1241,16 @@ def main():
         key = first_boot(q)
         reboot_via_helper(q)
         key = second_boot(q, key)
+        settings_checks(q)
         update_to_b(q, key)
         broken_a(q)
         unhealthy_a(q)
-        ssh("sudo poweroff", check_rc=False)
+        q = factory_reset(q, key)
+        sudo("poweroff", check_rc=False)
         q.wait_exit()
         log(f"ab.env after power-off: {read_ab(CARD)!r}")
         q = last_resort()
-        ssh("sudo poweroff", check_rc=False)
+        sudo("poweroff", check_rc=False)
         q.wait_exit()
         check("clean power-off", q.proc.returncode == 0, str(q.proc.returncode))
         no_dhcp_boot()

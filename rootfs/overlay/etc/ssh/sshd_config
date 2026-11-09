@@ -16,7 +16,7 @@ MaxSessions 4
 LoginGraceTime 30
 MaxStartups 10:30:60
 PerSourceMaxStartups 4
-PerSourcePenalties authfail:15s noauth:2s grace-exceeded:15s max:10m
+PerSourcePenalties authfail:10s noauth:1s grace-exceeded:10s max:10m
 ClientAliveInterval 60
 ClientAliveCountMax 3
 UseDNS no
