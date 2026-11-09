@@ -53,6 +53,7 @@ function showApp() {
 
 function stopAll() {
   stopVideo();
+  if (typeof blikvmdAudio !== "undefined") blikvmdAudio.stop();
   clearTimeout(wsTimer);
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   setConnState(true);

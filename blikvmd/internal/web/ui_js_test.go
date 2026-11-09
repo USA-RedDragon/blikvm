@@ -1,0 +1,19 @@
+package web
+
+import (
+	"os/exec"
+	"testing"
+)
+
+// TestUIJS runs the page state tests in testdata/ui_test.js with node,
+// when node is installed.
+func TestUIJS(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	out, err := exec.Command(node, "--test", "testdata/ui_test.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}

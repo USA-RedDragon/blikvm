@@ -45,6 +45,8 @@ const blikvmdAudio = {
   clicks: [],
   rtcLatency: null,
   error: "",
+  retryMs: 1000,
+  retryTimer: 0,
 
   volume() {
     const v = Number(load("audio-volume"));
@@ -81,6 +83,8 @@ const blikvmdAudio = {
 
   stop() {
     this.on = false;
+    clearTimeout(this.retryTimer);
+    this.retryMs = 1000;
     this.disconnect();
     if (this.ctx && this.ctx.state === "running") this.ctx.suspend().catch(() => {});
     this.render();
@@ -142,11 +146,15 @@ const blikvmdAudio = {
       if (this.ws !== sock) return;
       this.stopWS();
       this.transport = "";
-      if (this.on) setTimeout(() => this.connect(), 1000);
+      if (!this.on) return;
+      clearTimeout(this.retryTimer);
+      this.retryTimer = setTimeout(() => this.connect(), this.retryMs);
+      this.retryMs = Math.min(this.retryMs * 2, 30000);
     };
   },
 
   async hello(m, sock) {
+    this.retryMs = 1000;
     let format = "pcm";
     if (m.formats.includes("opus") && typeof AudioDecoder !== "undefined") {
       try {
