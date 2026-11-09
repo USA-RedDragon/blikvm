@@ -171,3 +171,22 @@ reboot_command = ["/sbin/reboot"]
 # root helper blikvm-reboot instead of running reboot_command, so that it can
 # run without root. Set reboot_request = "" to always run reboot_command.
 reboot_request = "/run/blikvm/reboot"
+
+[audio]
+# HDMI audio from the capture chip's USB audio interface, sent to viewers
+# that turn audio on. The capture runs only while one of them listens.
+enabled = true
+# "auto" uses the sound card with USB ID usb_id, preferably the one on the
+# same USB device as video.device. Or give a PCM node: "/dev/snd/pcmC1D0c".
+device = "auto"
+usb_id = "345f:2131"
+# Opus bit rate in kbit/s (stereo, 48 kHz), and the rate for viewers on
+# the "low" preset.
+bitrate = 128
+low_bitrate = 48
+# Duration of one packet: 2.5ms, 5ms, 10ms or 20ms. Shorter means lower
+# latency and more packets.
+frame = "10ms"
+# Opus encoder complexity, 0 to 10. Lower uses less CPU.
+complexity = 10
+idle_stop = "2s"

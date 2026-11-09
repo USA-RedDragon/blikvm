@@ -48,6 +48,22 @@ type Config struct {
 	MSD     MSD    `toml:"msd"`
 	ATX     ATX    `toml:"atx"`
 	Screen  Screen `toml:"screen"`
+	Audio   Audio  `toml:"audio"`
+}
+
+// Audio holds the HDMI audio settings. Bit rates are in kbit/s.
+type Audio struct {
+	Enabled bool `toml:"enabled"`
+	// Device is a PCM capture node such as /dev/snd/pcmC1D0c, or "auto"
+	// for the sound card with USB ID USBID, preferably on the same USB
+	// device as the video capture.
+	Device     string   `toml:"device"`
+	USBID      string   `toml:"usb_id"`
+	Bitrate    int      `toml:"bitrate"`
+	LowBitrate int      `toml:"low_bitrate"`
+	Frame      Duration `toml:"frame"`
+	Complexity int      `toml:"complexity"`
+	IdleStop   Duration `toml:"idle_stop"`
 }
 
 // Server holds the HTTPS listener settings.
@@ -254,6 +270,16 @@ func Default() Config {
 			RemoteWakeup: true,
 		},
 		MSD: MSD{Enabled: true},
+		Audio: Audio{
+			Enabled:    true,
+			Device:     "auto",
+			USBID:      "345f:2131",
+			Bitrate:    128,
+			LowBitrate: 48,
+			Frame:      Duration{10 * time.Millisecond},
+			Complexity: 10,
+			IdleStop:   Duration{2 * time.Second},
+		},
 		ATX: ATX{
 			Mode:       ATXEnabled,
 			PowerLine:  "atx-power-button",
@@ -351,6 +377,9 @@ func (c *Config) finish() error {
 	}
 	if c.Video.WebRTC.UDPPort < 0 || c.Video.WebRTC.UDPPort > 65535 {
 		return errors.New("video.webrtc.udp_port must be 0 to 65535")
+	}
+	if err := c.Audio.check(); err != nil {
+		return err
 	}
 	if (c.TLS.Cert == "") != (c.TLS.Key == "") {
 		return errors.New("tls.cert and tls.key must be set together")
@@ -506,4 +535,22 @@ func LoadWithSettings(path, settingsPath string, warn func(error)) (Config, erro
 		warn(err)
 	}
 	return c, nil
+}
+
+func (a *Audio) check() error {
+	switch a.Frame.Duration {
+	case 2500 * time.Microsecond, 5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond:
+	default:
+		return errors.New("audio.frame must be 2.5ms, 5ms, 10ms or 20ms")
+	}
+	if a.Bitrate < 6 || a.Bitrate > 510 || a.LowBitrate < 6 || a.LowBitrate > a.Bitrate {
+		return errors.New("audio.bitrate and audio.low_bitrate must be 6 to 510 kbit/s, low_bitrate not above bitrate")
+	}
+	if a.Complexity < 0 || a.Complexity > 10 {
+		return errors.New("audio.complexity must be 0 to 10")
+	}
+	if a.Device == "" {
+		return errors.New("audio.device must be \"auto\" or a PCM capture node")
+	}
+	return nil
 }
