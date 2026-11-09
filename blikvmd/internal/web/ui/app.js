@@ -1412,7 +1412,8 @@ screenEl.addEventListener("keydown", (e) => {
 });
 
 // macOS sends no keyup for keys released while Command is held, so when
-// Command goes up the page releases every key that is still down.
+// Command goes up the page releases every key that is still down except
+// the modifiers, whose keyup macOS does send.
 const macOS = /Mac|iPhone|iPad/.test(navigator.platform || "");
 
 screenEl.addEventListener("keyup", (e) => {
@@ -1420,8 +1421,11 @@ screenEl.addEventListener("keyup", (e) => {
   pressed.delete(e.code);
   send({ t: "k", c: e.code, d: false });
   if (macOS && (e.code === "MetaLeft" || e.code === "MetaRight") && !pressed.has("MetaLeft") && !pressed.has("MetaRight")) {
-    for (const c of pressed) send({ t: "k", c, d: false });
-    pressed.clear();
+    for (const c of [...pressed]) {
+      if (/^(Shift|Control|Alt|Meta)(Left|Right)$/.test(c)) continue;
+      pressed.delete(c);
+      send({ t: "k", c, d: false });
+    }
   }
 });
 

@@ -127,6 +127,7 @@ test("macOS: releasing Command releases the keys pressed with it", () => {
   hidSocket(ev);
   const screen = ev("screenEl");
   const key = (type, code) => screen.dispatch(type, { code, repeat: false, preventDefault() {} });
+  key("keydown", "ShiftLeft");
   key("keydown", "MetaLeft");
   key("keydown", "KeyC");
   key("keyup", "MetaLeft");
