@@ -5,7 +5,6 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
-	"io"
 	"log/slog"
 	"slices"
 	"sync"
@@ -20,7 +19,8 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve/vetest"
 )
 
-var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+// quiet() returns a logger that discards everything.
+func quiet() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 type fakeSub struct {
 	ch     chan *stream.Frame
@@ -90,7 +90,7 @@ type rig struct {
 
 func newRig(opt Options) *rig {
 	r := &rig{src: &fakeSource{}, op: &softOpener{}, t0: time.Unix(1_700_000_000, 0), jpgs: map[int64][]byte{}}
-	r.hub = NewHub(r.src.source, r.op.open, opt, quiet)
+	r.hub = NewHub(r.src.source, r.op.open, opt, quiet())
 	return r
 }
 
@@ -128,7 +128,11 @@ func picture(t *testing.T, img []byte, w, h int) h264test.Frame {
 	}
 	p := &h264.Params{Width: w, Height: h}
 	pic := h264.NewPicture(p.CodedWidth(), p.CodedHeight())
-	ve.ToPicture(m.(*image.YCbCr), pic)
+	yc, ok := m.(*image.YCbCr)
+	if !ok {
+		t.Fatalf("decoded %T, want *image.YCbCr", m)
+	}
+	ve.ToPicture(yc, pic)
 	var f h264test.Frame
 	for y := 0; y < h; y++ {
 		f.Y = append(f.Y, pic.Y[y*pic.Width:][:w]...)
@@ -280,13 +284,13 @@ func TestJoinGetsIDRAndSlowViewerDrops(t *testing.T) {
 	}
 }
 
-func waitStats(t *testing.T, h *Hub, ok func(Stats) bool) Stats {
+func waitStats(t *testing.T, h *Hub, ok func(Stats) bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		st := h.Stats()
 		if ok(st) {
-			return st
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("stats %+v", st)
@@ -347,7 +351,7 @@ func (f *faultEngine) Encode(r *ve.EncodeRequest) (ve.EncodeResult, error) {
 func TestEngineErrors(t *testing.T) {
 	fe := &faultEngine{Soft: ve.NewSoft(), fail: map[int]ve.StatusError{3: ve.ErrNoPass, 5: ve.ErrStreamFull, 7: ve.ErrEngineError}}
 	src := &fakeSource{}
-	hub := NewHub(src.source, func() (ve.Engine, error) { return fe, nil }, Options{Queue: 64}, quiet)
+	hub := NewHub(src.source, func() (ve.Engine, error) { return fe, nil }, Options{Queue: 64}, quiet())
 	r := &rig{src: src, hub: hub, t0: time.Unix(1_700_000_000, 0), jpgs: map[int64][]byte{}}
 	v, _ := hub.Join(0)
 	defer v.Close()
@@ -450,7 +454,7 @@ func concat(aus []*AccessUnit) []byte {
 }
 
 func TestOverflowKeepsIDR(t *testing.T) {
-	h := NewHub(nil, nil, Options{Queue: 2}, quiet)
+	h := NewHub(nil, nil, Options{Queue: 2}, quiet())
 	v := &Viewer{h: h, ch: make(chan *AccessUnit, 2)}
 	v.offer(&AccessUnit{Key: true, Seq: 1})
 	v.offer(&AccessUnit{Seq: 2})
@@ -535,16 +539,16 @@ func TestTwoHubsShareTheEngine(t *testing.T) {
 	}
 	broker := stream.NewBroker(func() (stream.Capturer, error) {
 		return &pacedJPEG{imgs: imgs, period: time.Second / 30}, nil
-	}, 0, time.Second, quiet)
+	}, 0, time.Second, quiet())
 	broker.SetMaxFPS(30)
 	var engine sync.Mutex
 	open := func() (ve.Engine, error) {
 		return &vetest.Model{Complexity: 2e6, DecodeTime: 11200 * time.Microsecond, EncodeTime: 7700 * time.Microsecond, Engine: &engine}, nil
 	}
 	opt := Options{Entropy: h264.CABAC, Queue: 64, EngineLock: &sync.Mutex{}}
-	mainHub := NewHub(BrokerSource(broker), open, opt, quiet)
+	mainHub := NewHub(BrokerSource(broker), open, opt, quiet())
 	opt.Entropy = h264.CAVLC
-	baseHub := NewHub(BrokerSource(broker), open, opt, quiet)
+	baseHub := NewHub(BrokerSource(broker), open, opt, quiet())
 	type result struct {
 		n        int
 		lat      []time.Duration
