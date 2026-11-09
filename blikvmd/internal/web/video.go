@@ -118,7 +118,7 @@ func (v *videoConn) send(ctx context.Context, msg any) error {
 }
 
 func (v *videoConn) fail(ctx context.Context, msg string) {
-	_ = v.send(ctx, map[string]string{"t": "error", "error": msg})
+	_ = v.send(ctx, map[string]string{"t": keyError, keyError: msg})
 }
 
 // presetBitrate returns the preset name and its ceiling in bit/s.
@@ -174,7 +174,7 @@ func (s *Server) handleVideoWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess := sessionFrom(r)
-	if !sameOrigin(r) || !sess.CheckCSRF(r.URL.Query().Get("csrf")) {
+	if !sameOrigin(r) || !sess.CheckCSRF(r.URL.Query().Get(keyCSRF)) {
 		writeErr(w, http.StatusForbidden, "CSRF check failed")
 		return
 	}
@@ -203,8 +203,8 @@ func (s *Server) handleVideoWS(w http.ResponseWriter, r *http.Request) {
 	if profile == "" {
 		profile = "main"
 	}
-	if err := v.send(ctx, map[string]any{"t": "hello", "presets": presets, "preset": s.d.H264Preset,
-		"profile": profile, "webrtc": s.d.RTC != nil, "audio": s.d.Audio != nil, "header_len": VideoHeaderLen}); err != nil {
+	if err := v.send(ctx, map[string]any{"t": "hello", "presets": presets, keyPreset: s.d.H264Preset,
+		"profile": profile, "webrtc": s.d.RTC != nil, keyAudio: s.d.Audio != nil, "header_len": VideoHeaderLen}); err != nil {
 		return
 	}
 	go v.housekeeping(ctx, r, sess)
@@ -301,9 +301,9 @@ func (v *videoConn) started() bool { return v.viewer != nil || v.rtc != nil }
 
 func (v *videoConn) handle(ctx context.Context, m videoIn) bool {
 	switch m.T {
-	case "ping":
-		return v.send(ctx, map[string]any{"t": "pong", "id": m.ID, "server_us": clock.NowMicros()}) == nil
-	case "webcodecs":
+	case msgPing:
+		return v.send(ctx, map[string]any{"t": msgPong, "id": m.ID, keyServerUS: clock.NowMicros()}) == nil
+	case transportWebCodecs:
 		name, b, ok := v.s.presetBitrate(m.Preset)
 		if !ok {
 			v.fail(ctx, "unknown preset")
@@ -328,7 +328,7 @@ func (v *videoConn) handle(ctx context.Context, m videoIn) bool {
 		v.sent = bwe.SentMeter{}
 		v.mu.Unlock()
 		go v.pump(ctx, vw)
-		return v.send(ctx, map[string]any{"t": "started", "transport": "webcodecs", "preset": name}) == nil
+		return v.send(ctx, map[string]any{"t": "started", "transport": transportWebCodecs, keyPreset: name}) == nil
 	case "offer":
 		return v.offer(ctx, m)
 	case "fb":
@@ -342,7 +342,7 @@ func (v *videoConn) handle(ctx context.Context, m videoIn) bool {
 				v.s.d.Log.Debug("webrtc candidate", "err", err)
 			}
 		}
-	case "preset":
+	case keyPreset:
 		name, b, ok := v.s.presetBitrate(m.Preset)
 		if !ok {
 			v.fail(ctx, "unknown preset")
@@ -359,8 +359,8 @@ func (v *videoConn) handle(ctx context.Context, m videoIn) bool {
 			v.rtc.SetBitrate(b)
 		}
 		v.mu.Unlock()
-		return v.send(ctx, map[string]any{"t": "preset", "preset": name}) == nil
-	case "audio":
+		return v.send(ctx, map[string]any{"t": keyPreset, keyPreset: name}) == nil
+	case keyAudio:
 		return v.audio(ctx, m)
 	case "keyframe":
 		v.mu.Lock()
@@ -386,17 +386,17 @@ func (v *videoConn) audio(ctx context.Context, m videoIn) bool {
 	}
 	if !m.On {
 		sess.StopAudio()
-		return v.send(ctx, map[string]any{"t": "audio", "on": false}) == nil
+		return v.send(ctx, map[string]any{"t": keyAudio, "on": false}) == nil
 	}
 	bitrate := 0
-	if m.Preset == "low" {
+	if m.Preset == presetLow {
 		bitrate = v.s.d.Audio.Options().LowBitrate
 	}
 	if err := sess.StartAudio(v.s.d.Audio, bitrate); err != nil {
 		v.fail(ctx, err.Error())
 		return true
 	}
-	return v.send(ctx, map[string]any{"t": "audio", "on": true}) == nil
+	return v.send(ctx, map[string]any{"t": keyAudio, "on": true}) == nil
 }
 
 func (v *videoConn) offer(ctx context.Context, m videoIn) bool {
@@ -438,12 +438,12 @@ func (v *videoConn) offer(ctx context.Context, m videoIn) bool {
 			}
 			msg := map[string]string{"t": "closed"}
 			if err := sess.Err(); err != nil {
-				msg["error"] = err.Error()
+				msg[keyError] = err.Error()
 			}
 			_ = v.send(ctx, msg)
 		}
 	}()
-	return v.send(ctx, map[string]any{"t": "answer", "sdp": answer, "preset": name}) == nil
+	return v.send(ctx, map[string]any{"t": "answer", "sdp": answer, keyPreset: name}) == nil
 }
 
 // pump sends access units to a WebCodecs viewer: the header and the data

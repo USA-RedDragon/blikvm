@@ -104,7 +104,7 @@ func (s *Server) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess := sessionFrom(r)
-	if !sameOrigin(r) || !sess.CheckCSRF(r.URL.Query().Get("csrf")) {
+	if !sameOrigin(r) || !sess.CheckCSRF(r.URL.Query().Get(keyCSRF)) {
 		writeErr(w, http.StatusForbidden, "CSRF check failed")
 		return
 	}
@@ -122,13 +122,13 @@ func (s *Server) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 	defer a.stop()
 	s.d.Log.Info("audio websocket connected", "ip", clientIP(r), "user", sess.User)
 	defer s.d.Log.Info("audio websocket closed", "ip", clientIP(r))
-	formats := []string{"pcm"}
+	formats := []string{formatPCM}
 	if s.d.Audio.HasOpus() {
-		formats = []string{"opus", "pcm"}
+		formats = []string{formatOpus, formatPCM}
 	}
 	if a.send(ctx, map[string]any{"t": "hello", "formats": formats, "rate": o.Rate, "channels": o.Channels,
 		"frame_ms": float64(o.Frame.Microseconds()) / 1000, "bitrate": o.Bitrate,
-		"presets": map[string]int{"default": o.Bitrate, "low": o.LowBitrate}, "header_len": AudioHeaderLen}) != nil {
+		"presets": map[string]int{"default": o.Bitrate, presetLow: o.LowBitrate}, "header_len": AudioHeaderLen}) != nil {
 		return
 	}
 	go func() {
@@ -173,7 +173,7 @@ func (a *audioConn) housekeeping(ctx context.Context, r *http.Request, sess *aut
 		}
 		late, sendMs := a.late, a.sentMs
 		a.mu.Unlock()
-		if on && a.send(ctx, map[string]any{"t": "stats", "audio": a.s.d.Audio.Stats(), "drops": drops, "late": late, "send_ms": sendMs}) != nil {
+		if on && a.send(ctx, map[string]any{"t": "stats", keyAudio: a.s.d.Audio.Stats(), "drops": drops, "late": late, "send_ms": sendMs}) != nil {
 			return
 		}
 	}
@@ -184,23 +184,23 @@ func (a *audioConn) housekeeping(ctx context.Context, r *http.Request, sess *aut
 func (a *audioConn) handle(ctx context.Context, m audioIn) bool {
 	o := a.o
 	switch m.T {
-	case "ping":
-		return a.send(ctx, map[string]any{"t": "pong", "id": m.ID, "server_us": clock.NowMicros()}) == nil
+	case msgPing:
+		return a.send(ctx, map[string]any{"t": msgPong, "id": m.ID, keyServerUS: clock.NowMicros()}) == nil
 	case "start":
 		f := audio.Opus
-		if m.Format == "pcm" {
+		if m.Format == formatPCM {
 			f = audio.PCM
-		} else if m.Format != "" && m.Format != "opus" {
-			_ = a.send(ctx, map[string]string{"t": "error", "error": "unknown format " + m.Format})
+		} else if m.Format != "" && m.Format != formatOpus {
+			_ = a.send(ctx, map[string]string{"t": keyError, keyError: "unknown format " + m.Format})
 			return true
 		}
 		if err := a.start(ctx, f, audioBitrate(o, m)); err != nil {
-			_ = a.send(ctx, map[string]string{"t": "error", "error": err.Error()})
+			_ = a.send(ctx, map[string]string{"t": keyError, keyError: err.Error()})
 			return true
 		}
-		name := "opus"
+		name := formatOpus
 		if f == audio.PCM {
-			name = "pcm"
+			name = formatPCM
 		}
 		return a.send(ctx, map[string]any{"t": "started", "format": name, "rate": o.Rate, "channels": o.Channels,
 			"frame_samples": o.FrameSamples()}) == nil
@@ -220,7 +220,7 @@ func (a *audioConn) handle(ctx context.Context, m audioIn) bool {
 // audioBitrate is the rate a start or bitrate message asks for: the
 // "low" preset's rate, or an explicit bit rate, or 0 for the default.
 func audioBitrate(o audio.Options, m audioIn) int {
-	if m.Preset == "low" {
+	if m.Preset == presetLow {
 		return o.LowBitrate
 	}
 	return m.Bitrate

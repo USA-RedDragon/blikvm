@@ -26,7 +26,7 @@ type wsIn struct {
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	sess := sessionFrom(r)
-	if !sameOrigin(r) || !sess.CheckCSRF(r.URL.Query().Get("csrf")) {
+	if !sameOrigin(r) || !sess.CheckCSRF(r.URL.Query().Get(keyCSRF)) {
 		writeErr(w, http.StatusForbidden, "CSRF check failed")
 		return
 	}
@@ -72,8 +72,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
-		if m.T == "ping" {
-			if send(ctx, map[string]any{"t": "pong", "id": m.ID, "server_us": clock.NowMicros()}) != nil {
+		if m.T == msgPing {
+			if send(ctx, map[string]any{"t": msgPong, "id": m.ID, keyServerUS: clock.NowMicros()}) != nil {
 				return
 			}
 			continue
@@ -99,7 +99,7 @@ func (s *Server) wsPush(ctx context.Context, c *websocket.Conn, send func(contex
 	defer ping.Stop()
 	check := time.NewTicker(s.recheck)
 	defer check.Stop()
-	if err := send(ctx, map[string]any{"t": "status", "status": s.status()}); err != nil {
+	if err := send(ctx, map[string]any{"t": keyStatus, keyStatus: s.status()}); err != nil {
 		return
 	}
 	for {
@@ -111,7 +111,7 @@ func (s *Server) wsPush(ctx context.Context, c *websocket.Conn, send func(contex
 				return
 			}
 		case <-tick.C:
-			if send(ctx, map[string]any{"t": "status", "status": s.status()}) != nil {
+			if send(ctx, map[string]any{"t": keyStatus, keyStatus: s.status()}) != nil {
 				return
 			}
 		case <-check.C:

@@ -39,6 +39,25 @@ var uiFS embed.FS
 // require Secure, Path=/ and no Domain.
 const CookieName = "__Host-blikvmd"
 
+// JSON keys, message types and values that several handlers share.
+const (
+	keyError           = "error"
+	keyCSRF            = "csrf"
+	keyUser            = "user"
+	keyAudio           = "audio"
+	keyPreset          = "preset"
+	keyStatus          = "status"
+	msgPing            = "ping"
+	msgPong            = "pong"
+	formatOpus         = "opus"
+	formatPCM          = "pcm"
+	presetLow          = "low"
+	transportWebCodecs = "webcodecs"
+	keyServerUS        = "server_us"
+)
+
+const setupPath = "/api/setup"
+
 // VideoInfo describes the configured capture.
 type VideoInfo struct {
 	Enabled    bool   `json:"enabled"`
@@ -247,7 +266,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveSetupMode(w, r)
 		return
 	}
-	if r.URL.Path == "/api/setup" {
+	if r.URL.Path == setupPath {
 		s.clearSetup()
 		writeErr(w, http.StatusNotFound, "not found")
 		return
@@ -267,7 +286,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, map[string]string{"error": msg})
+	writeJSON(w, code, map[string]string{keyError: msg})
 }
 
 func readJSON(r *http.Request, v any) error {
@@ -380,7 +399,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 	})
 	s.d.Log.Info("login", "ip", ip, "user", req.User)
-	writeJSON(w, http.StatusOK, map[string]string{"user": sess.User, "csrf": sess.CSRF})
+	writeJSON(w, http.StatusOK, map[string]string{keyUser: sess.User, keyCSRF: sess.CSRF})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -393,7 +412,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	sess := sessionFrom(r)
-	writeJSON(w, http.StatusOK, map[string]string{"user": sess.User, "csrf": sess.CSRF, "version": s.d.Version})
+	writeJSON(w, http.StatusOK, map[string]string{keyUser: sess.User, keyCSRF: sess.CSRF, "version": s.d.Version})
 }
 
 // Status is the full device status.
@@ -726,7 +745,7 @@ func (s *Server) handlePaste(w http.ResponseWriter, r *http.Request) { //nolint:
 	bad := layout.Unsupported(req.Text)
 	if len(bad) > 0 && !req.Skip {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
-			"error":       "the " + layout.Name() + " layout cannot type some characters",
+			keyError:      "the " + layout.Name() + " layout cannot type some characters",
 			"layout":      layout.ID(),
 			"unsupported": bad,
 		})

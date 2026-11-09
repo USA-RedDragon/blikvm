@@ -91,15 +91,15 @@ func (s *Server) clearSetup() {
 func (s *Server) serveSetupMode(w http.ResponseWriter, r *http.Request) {
 	s.SetupCode(r.Context())
 	switch {
-	case r.URL.Path == "/api/setup" && r.Method == http.MethodGet:
+	case r.URL.Path == setupPath && r.Method == http.MethodGet:
 		st, _ := s.authState(r.Context())
-		writeJSON(w, http.StatusOK, map[string]any{"required": true, "min_password": MinPasswordLen, "code_length": auth.SetupCodeLen, "user": st.User})
-	case r.URL.Path == "/api/setup" && r.Method == http.MethodPost:
+		writeJSON(w, http.StatusOK, map[string]any{"required": true, "min_password": MinPasswordLen, "code_length": auth.SetupCodeLen, keyUser: st.User})
+	case r.URL.Path == setupPath && r.Method == http.MethodPost:
 		s.handleSetup(w, r)
-	case r.URL.Path == "/api/setup":
+	case r.URL.Path == setupPath:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	case strings.HasPrefix(r.URL.Path, "/api/"):
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "setup required", "setup": true})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{keyError: "setup required", "setup": true})
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
 		s.mux.ServeHTTP(w, r)
 	default:
@@ -196,5 +196,5 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		go s.d.SetupChanged()
 	}
 	s.d.Log.Info("setup done: password set from the web UI", "user", req.User, "ip", ip)
-	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "user": req.User})
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, keyUser: req.User})
 }

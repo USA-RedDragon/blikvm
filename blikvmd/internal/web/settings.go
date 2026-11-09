@@ -248,7 +248,7 @@ func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 	})
 	s.d.Log.Warn("password changed; other sessions end", "user", sess.User, "ip", clientIP(r))
-	writeJSON(w, http.StatusOK, map[string]string{"user": ns.User, "csrf": ns.CSRF})
+	writeJSON(w, http.StatusOK, map[string]string{keyUser: ns.User, keyCSRF: ns.CSRF})
 }
 
 func (s *Server) tlsOr404(w http.ResponseWriter) bool {
