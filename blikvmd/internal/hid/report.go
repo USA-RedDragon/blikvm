@@ -138,6 +138,12 @@ func clampI8(v int) int8 {
 	return int8(v)
 }
 
+// deltaByte clamps v to a signed 8-bit field and encodes it in two's
+// complement.
+func deltaByte(v int) byte {
+	return byte(clampI8(v)) //nolint:gosec // two's complement encoding of a signed HID field
+}
+
 func clampAbs(v int) uint16 {
 	if v < 0 {
 		return 0
@@ -154,12 +160,12 @@ func AbsReport(buttons byte, x, y, wheel, pan int) [AbsMouseReportLen]byte {
 	r[0] = buttons
 	binary.LittleEndian.PutUint16(r[1:], clampAbs(x))
 	binary.LittleEndian.PutUint16(r[3:], clampAbs(y))
-	r[5] = byte(clampI8(wheel))
-	r[6] = byte(clampI8(pan))
+	r[5] = deltaByte(wheel)
+	r[6] = deltaByte(pan)
 	return r
 }
 
 // RelReport encodes a relative mouse report.
 func RelReport(buttons byte, dx, dy, wheel, pan int) [RelMouseReportLen]byte {
-	return [RelMouseReportLen]byte{buttons, byte(clampI8(dx)), byte(clampI8(dy)), byte(clampI8(wheel)), byte(clampI8(pan))}
+	return [RelMouseReportLen]byte{buttons, deltaByte(dx), deltaByte(dy), deltaByte(wheel), deltaByte(pan)}
 }

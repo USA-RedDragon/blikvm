@@ -23,7 +23,7 @@ const (
 )
 
 func decodeStroke(v uint16) Stroke {
-	return Stroke{Usage: byte(v), Shift: v&strokeShift != 0, AltGr: v&strokeAltGr != 0}
+	return Stroke{Usage: byte(v & 0xff), Shift: v&strokeShift != 0, AltGr: v&strokeAltGr != 0}
 }
 
 // layoutEntry types r with stroke a, then stroke b if b is not 0. Two
