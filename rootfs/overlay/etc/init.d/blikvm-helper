@@ -2,6 +2,9 @@
 
 description="Root helper that applies settings for blikvmd"
 
+# blikvmd logs plain text, without color codes (https://no-color.org).
+export NO_COLOR=1
+
 supervisor=supervise-daemon
 command=/usr/sbin/blikvmd
 command_args="helper"

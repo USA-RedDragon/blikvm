@@ -2,6 +2,9 @@
 
 description="Hand the devices and the USB gadget to the blikvmd user"
 
+# blikvmd logs plain text, without color codes (https://no-color.org).
+export NO_COLOR=1
+
 daemon_user=blikvmd
 
 depend() {

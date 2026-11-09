@@ -2,6 +2,9 @@
 
 description="Apply the saved system settings and import SSH keys from the boot partition"
 
+# blikvmd logs plain text, without color codes (https://no-color.org).
+export NO_COLOR=1
+
 depend() {
 	need localmount
 	after blikvm-data hostname
