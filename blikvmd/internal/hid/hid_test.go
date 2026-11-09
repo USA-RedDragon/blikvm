@@ -144,12 +144,12 @@ func (w *rec) WriteReport(b []byte) error {
 func TestControllerKeys(t *testing.T) {
 	kb, abs := &rec{}, &rec{}
 	c := NewController(kb, abs, nil, 0)
-	c.Key("ShiftLeft", true)
-	c.Key("KeyA", true)
-	c.Key("KeyA", true)
-	c.Key("KeyA", false)
-	c.Key("Nonsense", true)
-	c.Key("ShiftLeft", false)
+	must(t, c.Key("ShiftLeft", true))
+	must(t, c.Key("KeyA", true))
+	must(t, c.Key("KeyA", true))
+	must(t, c.Key("KeyA", false))
+	must(t, c.Key("Nonsense", true))
+	must(t, c.Key("ShiftLeft", false))
 	want := [][]byte{{2, 0, 0, 0, 0, 0, 0, 0}, {2, 0, 4, 0, 0, 0, 0, 0}, {2, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}}
 	if len(kb.r) != len(want) {
 		t.Fatalf("%d reports: %x", len(kb.r), kb.r)
@@ -164,18 +164,18 @@ func TestControllerKeys(t *testing.T) {
 func TestControllerMouse(t *testing.T) {
 	kb, abs, rel := &rec{}, &rec{}, &rec{}
 	c := NewController(kb, abs, rel, 0)
-	c.AbsMove(100, 200)
-	c.AbsButtons(1)
-	c.AbsButtons(1)
-	c.Wheel(1, 0)
-	c.ReleaseAll()
+	must(t, c.AbsMove(100, 200))
+	must(t, c.AbsButtons(1))
+	must(t, c.AbsButtons(1))
+	must(t, c.Wheel(1, 0))
+	must(t, c.ReleaseAll())
 	if len(abs.r) != 4 {
 		t.Fatalf("abs reports %x", abs.r)
 	}
 	if abs.r[1][0] != 1 || abs.r[1][1] != 100 || abs.r[2][5] != 1 || abs.r[3][0] != 0 || abs.r[3][1] != 100 {
 		t.Fatalf("abs reports %x", abs.r)
 	}
-	c.RelMove(300, 0, 0)
+	must(t, c.RelMove(300, 0, 0))
 	if len(rel.r) != 3 || int8(rel.r[0][1]) != 127 || int8(rel.r[2][1]) != 46 {
 		t.Fatalf("rel split %x", rel.r)
 	}
@@ -184,7 +184,7 @@ func TestControllerMouse(t *testing.T) {
 func TestPaste(t *testing.T) {
 	kb := &rec{}
 	c := NewController(kb, &rec{}, nil, 0)
-	c.Key("ControlLeft", true)
+	must(t, c.Key("ControlLeft", true))
 	kb.r = nil
 	us, _ := LayoutByID("us")
 	skipped, err := c.Paste(context.Background(), "aB\r\né", us)
@@ -218,6 +218,13 @@ func TestPasteLayoutAltGrAndDeadKey(t *testing.T) {
 	checkReports(t, kb.r, want)
 }
 
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func checkReports(t *testing.T, got, want [][]byte) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -239,15 +246,15 @@ func TestWakeAndResync(t *testing.T) {
 	c := NewController(kb, abs, nil, 0)
 	w := &wakeCount{}
 	c.SetWaker(w)
-	c.AbsMove(10, 20)
-	c.Key("KeyA", false)
+	must(t, c.AbsMove(10, 20))
+	must(t, c.Key("KeyA", false))
 	if w.n != 0 {
 		t.Fatalf("motion or key release woke the host: %d", w.n)
 	}
-	c.Key("KeyA", true)
-	c.AbsButtons(1)
-	c.AbsButtons(0)
-	c.Wheel(1, 0)
+	must(t, c.Key("KeyA", true))
+	must(t, c.AbsButtons(1))
+	must(t, c.AbsButtons(0))
+	must(t, c.Wheel(1, 0))
 	if w.n != 3 {
 		t.Fatalf("%d wakeups, want 3", w.n)
 	}
@@ -269,7 +276,7 @@ func TestPasteBusyAndCancel(t *testing.T) {
 		done <- err
 	}()
 	time.Sleep(30 * time.Millisecond)
-	if _, err := c.Paste(context.Background(), "x", us); err != ErrPasteBusy {
+	if _, err := c.Paste(context.Background(), "x", us); !errors.Is(err, ErrPasteBusy) {
 		t.Fatalf("second paste: %v", err)
 	}
 	cancel()

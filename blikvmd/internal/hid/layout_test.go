@@ -125,8 +125,9 @@ var layoutCases = map[string]map[rune]string{
 
 func parseStrokes(t *testing.T, s string) []Stroke {
 	t.Helper()
-	var out []Stroke
-	for _, tok := range strings.Fields(s) {
+	toks := strings.Fields(s)
+	out := make([]Stroke, 0, len(toks))
+	for _, tok := range toks {
 		var st Stroke
 		parts := strings.Split(tok, "+")
 		for _, m := range parts[:len(parts)-1] {
