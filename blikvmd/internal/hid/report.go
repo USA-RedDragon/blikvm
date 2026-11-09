@@ -44,6 +44,13 @@ const (
 	RelMouseReportLen = 5
 )
 
+// Byte offsets of the signed relative fields (motion, wheel and pan) of
+// the mouse reports. These fields carry changes, not state.
+var (
+	AbsMouseDeltas = []int{5, 6}
+	RelMouseDeltas = []int{1, 2, 3, 4}
+)
+
 // LED bits in the keyboard output report.
 const (
 	LEDNumLock    = 0x01

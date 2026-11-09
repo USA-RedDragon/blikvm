@@ -31,14 +31,26 @@ type Endpoint struct {
 	drops  atomic.Uint64
 	onLEDs func(byte)
 	ledMu  sync.Mutex
+	// deltas are the byte offsets of the signed fields that carry changes
+	// (mouse motion, wheel, pan) instead of state. When the queue is full
+	// the values of a dropped report are carried into the next one, so a
+	// burst loses no motion.
+	deltas  []int
+	carryMu sync.Mutex
+	carry   []int
 }
 
-func openEndpoint(path string, readLEDs bool, bus *Bus, log *slog.Logger) (*Endpoint, error) {
+// maxCarry bounds each carried field, so a long burst cannot move the
+// pointer far after the host catches up.
+const maxCarry = 4096
+
+func openEndpoint(path string, readLEDs bool, deltas []int, bus *Bus, log *slog.Logger) (*Endpoint, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
-	e := &Endpoint{f: f, ch: make(chan []byte, 16), done: make(chan struct{}), log: log, bus: bus, stalls: readLEDs}
+	e := &Endpoint{f: f, ch: make(chan []byte, 16), done: make(chan struct{}), log: log, bus: bus, stalls: readLEDs,
+		deltas: deltas, carry: make([]int, len(deltas))}
 	e.wg.Add(1)
 	go e.writer()
 	if readLEDs {
@@ -57,7 +69,7 @@ func (e *Endpoint) OnOutput(fn func(byte)) {
 
 // WriteReport queues one report. When the queue is full the oldest report
 // is dropped, so the newest state (for example a key release) always
-// reaches the host.
+// reaches the host; its changes (see deltas) go into the next report.
 func (e *Endpoint) WriteReport(r []byte) error {
 	b := append([]byte(nil), r...)
 	for {
@@ -67,11 +79,54 @@ func (e *Endpoint) WriteReport(r []byte) error {
 		default:
 		}
 		select {
-		case <-e.ch:
-			e.drops.Add(1)
+		case old := <-e.ch:
+			e.addCarry(old)
 		default:
 		}
 	}
+}
+
+func (e *Endpoint) addCarry(b []byte) {
+	if len(e.deltas) == 0 {
+		e.drops.Add(1)
+		return
+	}
+	e.carryMu.Lock()
+	for i, o := range e.deltas {
+		if o < len(b) {
+			e.carry[i] = max(-maxCarry, min(maxCarry, e.carry[i]+int(int8(b[o]))))
+		}
+	}
+	e.carryMu.Unlock()
+}
+
+// withCarry adds the carried changes to b, as much as its fields hold, and
+// reports whether some are left for a later report.
+func (e *Endpoint) withCarry(b []byte) ([]byte, bool) {
+	if len(e.deltas) == 0 {
+		return b, false
+	}
+	e.carryMu.Lock()
+	defer e.carryMu.Unlock()
+	left := false
+	for i, o := range e.deltas {
+		if e.carry[i] == 0 || o >= len(b) {
+			continue
+		}
+		v := int(int8(b[o])) + e.carry[i]
+		c := max(-127, min(127, v))
+		b[o] = byte(int8(c))
+		e.carry[i] = v - c
+		left = left || e.carry[i] != 0
+	}
+	return b, left
+}
+
+// dropCarry forgets the carried changes, for a host that is not reading.
+func (e *Endpoint) dropCarry() {
+	e.carryMu.Lock()
+	clear(e.carry)
+	e.carryMu.Unlock()
 }
 
 // Drops returns how many reports could not be delivered.
@@ -84,7 +139,8 @@ const writeTimeout = 200 * time.Millisecond
 
 // writer sends the queued reports in order. A report that does not reach
 // the host stays pending, and a newer report replaces it, because every
-// report carries the full state. While the bus is asleep (see Bus.Hold)
+// report carries the full state; the relative fields of a host that does
+// not read are dropped with it. While the bus is asleep (see Bus.Hold)
 // reports are held back instead of written; Bus.Wake lets them through.
 // During a wakeup reports keep their order and wait in the queue, so the
 // keys typed while the host wakes up arrive (up to the queue length).
@@ -110,6 +166,7 @@ func (e *Endpoint) writer() {
 			continue
 		}
 		if e.bus != nil && e.bus.Hold() {
+			e.dropCarry()
 			select {
 			case b := <-e.ch:
 				pending = b
@@ -120,10 +177,20 @@ func (e *Endpoint) writer() {
 			}
 			continue
 		}
+		var left bool
+		pending, left = e.withCarry(pending)
 		_ = e.f.SetWriteDeadline(time.Now().Add(writeTimeout))
 		_, err := e.f.Write(pending)
 		if err == nil {
-			pending = nil
+			if left && len(e.ch) == 0 {
+				next := append([]byte(nil), pending...)
+				for _, o := range e.deltas {
+					next[o] = 0
+				}
+				pending = next
+			} else {
+				pending = nil
+			}
 			warned = false
 			okRun++
 			if okRun >= 2 && e.bus != nil {
@@ -132,6 +199,7 @@ func (e *Endpoint) writer() {
 			continue
 		}
 		okRun = 0
+		e.dropCarry()
 		if errors.Is(err, os.ErrDeadlineExceeded) && e.bus != nil && e.stalls {
 			e.bus.stalledReport()
 		}

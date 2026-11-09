@@ -425,22 +425,22 @@ func (g *Gadget) devNode(fn string) (string, error) {
 func (g *Gadget) openEndpoints() error {
 	g.Bus = newBus(g.udc, g.opts.RemoteWakeup, g.log)
 	g.Bus.start()
-	open := func(fn string, readLEDs bool) (*Endpoint, error) {
+	open := func(fn string, readLEDs bool, deltas []int) (*Endpoint, error) {
 		p, err := g.devNode(fn)
 		if err != nil {
 			return nil, err
 		}
-		return openEndpoint(p, readLEDs, g.Bus, g.log.With("hid", fn))
+		return openEndpoint(p, readLEDs, deltas, g.Bus, g.log.With("hid", fn))
 	}
 	var err error
-	if g.Keyboard, err = open("hid.keyboard", true); err != nil {
+	if g.Keyboard, err = open("hid.keyboard", true, nil); err != nil {
 		return err
 	}
-	if g.AbsMouse, err = open("hid.mouse", false); err != nil {
+	if g.AbsMouse, err = open("hid.mouse", false, hid.AbsMouseDeltas); err != nil {
 		return err
 	}
 	if g.opts.RelativeMouse {
-		if g.RelMouse, err = open("hid.mouse_rel", false); err != nil {
+		if g.RelMouse, err = open("hid.mouse_rel", false, hid.RelMouseDeltas); err != nil {
 			return err
 		}
 	}

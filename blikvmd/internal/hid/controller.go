@@ -9,8 +9,10 @@ import (
 )
 
 // ReportWriter sends one input report to the host. Implementations must not
-// block for long; dropping a report when the host does not read is fine
-// because every report carries the full state.
+// block for long. Dropping a report when the host does not read is fine
+// for the state it carries (keys, buttons, position), but the relative
+// fields (AbsMouseDeltas, RelMouseDeltas) are changes and must be added to
+// a later report instead.
 type ReportWriter interface {
 	WriteReport(r []byte) error
 }
