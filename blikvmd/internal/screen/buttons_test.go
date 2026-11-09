@@ -11,7 +11,7 @@ type clock struct{ t time.Time }
 func (c *clock) at(d time.Duration) time.Time { c.t = c.t.Add(d); return c.t }
 
 func newButtons() (*Buttons, *clock) {
-	return &Buttons{T: DefaultTiming}, &clock{t: time.Unix(1000, 0)}
+	return &Buttons{T: DefaultTiming()}, &clock{t: time.Unix(1000, 0)}
 }
 
 func acts(a ...Action) []Action { return a }

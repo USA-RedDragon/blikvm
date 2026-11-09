@@ -11,6 +11,7 @@ import (
 	"rsc.io/qr"
 )
 
+//nolint:gochecknoglobals // color palette; color.RGBA values cannot be constants
 var (
 	colAccent = color.RGBA{0x3d, 0x8b, 0xfd, 0xff}
 	colTrack  = color.RGBA{0x2a, 0x31, 0x40, 0xff}

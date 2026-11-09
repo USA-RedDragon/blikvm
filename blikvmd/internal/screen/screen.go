@@ -95,7 +95,7 @@ type Screen struct {
 // New returns a screen. It starts switched on unless opt.StartOff is set.
 func New(p Panel, src Source, opt Options, log *slog.Logger) *Screen {
 	if opt.Timing == (Timing{}) {
-		opt.Timing = DefaultTiming
+		opt.Timing = DefaultTiming()
 	}
 	if opt.SetupWake <= 0 {
 		opt.SetupWake = 30 * time.Second

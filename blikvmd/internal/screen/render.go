@@ -32,6 +32,7 @@ type Status struct {
 	PowerLED   bool
 }
 
+//nolint:gochecknoglobals // color palette; color.RGBA values cannot be constants
 var (
 	colBG     = color.RGBA{0x10, 0x14, 0x1c, 0xff}
 	colHeader = color.RGBA{0x1d, 0x4e, 0x89, 0xff}
@@ -43,6 +44,7 @@ var (
 	colWarn   = color.RGBA{0xf0, 0x88, 0x3e, 0xff}
 )
 
+//nolint:gochecknoglobals // font faces parsed once on the first render and shared by every view
 var (
 	faceOnce           sync.Once
 	titleFace, rowFace font.Face

@@ -47,9 +47,12 @@ type Timing struct {
 	Info      time.Duration
 }
 
-// DefaultTiming: a press of 0.5 s starts the hold bar, which fills over
-// 5 s, then a 5 s countdown runs before the reboot.
-var DefaultTiming = Timing{Threshold: 500 * time.Millisecond, Hold: 5 * time.Second, Countdown: 5 * time.Second, Info: 10 * time.Second}
+// DefaultTiming returns the default timings: a press of 0.5 s starts the
+// hold bar, which fills over 5 s, then a 5 s countdown runs before the
+// reboot.
+func DefaultTiming() Timing {
+	return Timing{Threshold: 500 * time.Millisecond, Hold: 5 * time.Second, Countdown: 5 * time.Second, Info: 10 * time.Second}
+}
 
 // Buttons turns key events and time into actions. A short press of the
 // info button shows the info view; holding it starts the reboot gesture.
