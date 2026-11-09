@@ -96,7 +96,7 @@ var ErrClosed = errors.New("the WebRTC session is closed")
 
 // AudioRTPTimestamp is the RTP timestamp of audio captured at t: the
 // capture time at 48 kHz, modulo 2^32, like RTPTimestamp for video.
-func AudioRTPTimestamp(t time.Time) uint32 { return uint32(clock.Micros(t) * 48 / 1000) }
+func AudioRTPTimestamp(t time.Time) uint32 { return uint32(clock.Micros(t) * 48 / 1000) } //nolint:gosec // modulo 2^32 on purpose
 
 // StartAudio sends the hub's Opus packets on the audio track at bitrate
 // bit/s (0 for the default) until StopAudio.
@@ -152,7 +152,7 @@ func (c *Session) stopAudio() {
 func (c *Session) sendAudio(l *audio.Listener, stop, done chan struct{}) {
 	defer close(done)
 	defer l.Close()
-	seq := uint16(randutil.NewMathRandomGenerator().Intn(1 << 16))
+	seq := uint16(randutil.NewMathRandomGenerator().Intn(1 << 16)) //nolint:gosec // Intn(1<<16) is in [0,65535]
 	var ts rtpClock
 	for {
 		var p *audio.Packet
@@ -203,8 +203,8 @@ const rtpResync = 2 * time.Second
 func (r *rtpClock) next(p *audio.Packet) (uint32, bool) {
 	want := AudioRTPTimestamp(p.Capture)
 	if r.started && p.Seq > r.seq {
-		ts := r.ts + uint32(p.Seq-r.seq)*uint32(r.samples)
-		if d := time.Duration(int32(want-ts)) * time.Second / 48000; d < rtpResync && d > -rtpResync {
+		ts := r.ts + uint32(p.Seq-r.seq)*uint32(r.samples)                                             //nolint:gosec // RTP timestamps count modulo 2^32
+		if d := time.Duration(int32(want-ts)) * time.Second / 48000; d < rtpResync && d > -rtpResync { //nolint:gosec // signed distance modulo 2^32
 			r.ts, r.seq, r.samples = ts, p.Seq, p.Samples
 			return ts, p.Gap
 		}

@@ -2,6 +2,7 @@ package rtc
 
 import (
 	"encoding/binary"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -63,7 +64,7 @@ func (o *twccObserver) BindLocalStream(info *interceptor.StreamInfo, writer inte
 	}
 	var id uint8
 	for _, e := range info.RTPHeaderExtensions {
-		if e.URI == sdp.TransportCCURI {
+		if e.URI == sdp.TransportCCURI && e.ID > 0 && e.ID <= math.MaxUint8 {
 			id = uint8(e.ID)
 		}
 	}
@@ -79,7 +80,7 @@ func (o *twccObserver) BindLocalStream(info *interceptor.StreamInfo, writer inte
 		if ext := h.GetExtension(id); len(ext) >= 2 {
 			seq := binary.BigEndian.Uint16(ext)
 			o.mu.Lock()
-			o.sent[seq] = twccSent{at: clock.NowMicros(), size: int32(h.MarshalSize() + len(payload)), ts: h.Timestamp}
+			o.sent[seq] = twccSent{at: clock.NowMicros(), size: int32(h.MarshalSize() + len(payload)), ts: h.Timestamp} //nolint:gosec // an RTP packet is far below 2 GiB
 			o.mu.Unlock()
 		}
 		return writer.Write(h, payload, a)

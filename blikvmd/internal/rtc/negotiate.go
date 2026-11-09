@@ -61,7 +61,7 @@ func parseH264(offer string) []h264Format {
 }
 
 func collect(pts []string, fmtp map[string]string) []h264Format {
-	var out []h264Format
+	out := make([]h264Format, 0, len(pts))
 	for _, pt := range pts {
 		f := h264Format{pt: pt, profileLevelID: "42000a"}
 		for _, kv := range strings.Split(fmtp[pt], ";") {

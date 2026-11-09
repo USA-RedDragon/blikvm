@@ -300,6 +300,8 @@ func (s *Server) Answer(ctx context.Context, offer string, hubs Hubs, r Rates) (
 			sess.startOnce()
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
 			sess.Close()
+		case webrtc.PeerConnectionStateUnknown, webrtc.PeerConnectionStateNew,
+			webrtc.PeerConnectionStateConnecting, webrtc.PeerConnectionStateDisconnected:
 		}
 	})
 	go sess.readRTCP(sender)
@@ -417,7 +419,7 @@ func (c *Session) join() {
 	v.SetLimit(c.ctl.Estimate())
 	c.mu.Unlock()
 	go c.send(v)
-	go c.control(v)
+	go c.control()
 }
 
 // RTPTimestamp returns the RTP timestamp of a frame captured at t: the
@@ -425,7 +427,7 @@ func (c *Session) join() {
 // modulo 2^32. A browser can take the capture time back from it
 // (requestVideoFrameCallback gives the rtpTimestamp) for the
 // capture-to-display latency.
-func RTPTimestamp(t time.Time) uint32 { return uint32(clock.Micros(t) * 9 / 100) }
+func RTPTimestamp(t time.Time) uint32 { return uint32(clock.Micros(t) * 9 / 100) } //nolint:gosec // modulo 2^32 on purpose
 
 // rtpMTU is the largest RTP payload; it leaves room for the header,
 // extensions and SRTP on a 1500 byte path.
@@ -433,7 +435,7 @@ const rtpMTU = 1200
 
 func (c *Session) send(v *h264enc.Viewer) {
 	var pay codecs.H264Payloader
-	seq := uint16(randutil.NewMathRandomGenerator().Intn(1 << 16))
+	seq := uint16(randutil.NewMathRandomGenerator().Intn(1 << 16)) //nolint:gosec // Intn(1<<16) is in [0,65535]
 	for {
 		select {
 		case <-c.done:
@@ -515,7 +517,7 @@ func (c *Session) updateLocked(f bwe.Feedback) {
 
 // control updates the estimate every 250 ms while no feedback arrives, so
 // a browser without transport-wide feedback stays at the start rate.
-func (c *Session) control(v *h264enc.Viewer) {
+func (c *Session) control() {
 	t := time.NewTicker(250 * time.Millisecond)
 	defer t.Stop()
 	for {
