@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+
+description="Bring the Ethernet link up early, so that autonegotiation runs during the boot"
+
+depend() {
+	before devfs dmesg
+	keyword -docker -lxc -podman
+}
+
+# Only the link: networking configures the address later. The PHY needs
+# about 2 seconds to negotiate, which now overlaps the rest of the boot.
+start() {
+	ip link show dev eth0 >/dev/null 2>&1 || return 0
+	ebegin "Bringing up the eth0 link"
+	ip link set dev eth0 up
+	eend $?
+}

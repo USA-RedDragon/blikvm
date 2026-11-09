@@ -42,7 +42,7 @@ RUN adduser -S -D -H -h /dev/null -s /sbin/nologin klogd \
     && ln -s /data/blikvmd /var/lib/blikvmd \
     && for c in reboot poweroff halt; do ln -sf /usr/libexec/blikvm/shutdown-request /sbin/$c; done \
     && rm -rf /var/tmp && ln -s /tmp /var/tmp \
-    && for s in sysfs devfs dmesg; do rc-update add $s sysinit; done \
+    && for s in sysfs devfs dmesg blikvm-link; do rc-update add $s sysinit; done \
     && for s in blikvm-clock hostname sysctl localmount syslog klogd networking blikvm-data blikvm-system blikvm-hostkeys; do rc-update add $s boot; done \
     && for s in sshd ntpd blikvm-reboot blikvm-helper blikvmd-prepare blikvmd blikvm-wifi blikvm-boot-ok; do rc-update add $s default; done \
     && for s in killprocs mount-ro; do rc-update add $s shutdown; done \

@@ -109,13 +109,14 @@ Not installed: a CA certificate bundle (nothing on the system makes TLS client c
 
 | Runlevel | Services |
 | --- | --- |
-| sysinit | `sysfs`, `devfs`, `dmesg` |
+| sysinit | `sysfs`, `devfs`, `dmesg`, `blikvm-link` |
 | boot | `blikvm-clock`, `hostname`, `sysctl`, `localmount` (with `fsck` and `root` as dependencies), `syslog`, `klogd`, `networking`, `blikvm-data`, `blikvm-system`, `blikvm-hostkeys` |
 | default | `sshd`, `ntpd`, `blikvm-reboot`, `blikvm-helper`, `blikvmd-prepare`, `blikvmd`, `blikvm-wifi`, `blikvm-boot-ok` |
 | shutdown | `killprocs`, `mount-ro` |
 
 Our services:
 
+- `blikvm-link` (sysinit) sets the `eth0` link up, without an address, as soon as OpenRC starts. The Ethernet PHY (the AC300 EPHY on EMAC1) needs about 2 seconds to negotiate 100 Mbit/s after the link goes up; this way that time overlaps the rest of the boot instead of starting when `networking` runs, and the DHCP client finds carrier at once. `networking` (boot runlevel, which starts only after sysinit is done) then only adds the address; `ip link set up` on a link that is up changes nothing.
 - `blikvm-clock` sets the clock to the image build time if the clock is older (the board has no RTC battery). `blikvm-data` then moves it forward to the time of the last clean shutdown, and `ntpd` sets the real time.
 - `blikvm-data` finds partition 4 on the disk that holds the root slot, formats it on first boot, runs `e2fsck -p`, and mounts it on `/data` with `nosuid,nodev,noexec,noatime`. If `e2fsck` cannot repair it, it mounts `/data` read-only so that the system still boots.
 - `blikvm-system` (root, before `networking` and `sshd`) runs `blikvmd system boot`, which applies the saved settings (see "Settings"), then imports SSH keys from the boot partition (see "First boot").
