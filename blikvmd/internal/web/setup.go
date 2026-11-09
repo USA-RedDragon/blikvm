@@ -43,8 +43,10 @@ func (s *Server) SetupCode() string {
 
 // SetupState returns the setup code and when it will be replaced.
 func (s *Server) SetupState() (string, time.Time) {
-	if s.passwordSet() {
-		s.clearSetup()
+	if st, err := s.authState(); err != nil || st.HasPassword {
+		if err == nil {
+			s.clearSetup()
+		}
 		return "", time.Time{}
 	}
 	s.setupMu.Lock()
