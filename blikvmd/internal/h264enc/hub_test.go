@@ -463,3 +463,33 @@ func TestOverflowKeepsIDR(t *testing.T) {
 		t.Fatal("overflow on a P frame did not wait for an IDR frame")
 	}
 }
+
+// TestJoinWithoutNewFrames: a viewer that joins while the IDR frame
+// requests are held back by MinIDRGap gets its IDR frame once the gap has
+// passed, even when no new capture frame arrives; the hub encodes it from
+// the picture it already has.
+func TestJoinWithoutNewFrames(t *testing.T) {
+	r := newRig(Options{MinIDRGap: 300 * time.Millisecond})
+	a, _ := r.hub.Join(0)
+	defer a.Close()
+	r.send(t, h264test.JPEG(t, 64, 48, 0), false)
+	if aus := drain(a, 1, 2*time.Second); len(aus) != 1 || !aus[0].Key {
+		t.Fatal("no first IDR frame")
+	}
+	late, _ := r.hub.Join(0)
+	defer late.Close()
+	r.send(t, h264test.JPEG(t, 64, 48, 1), false)
+	first := drain(late, 1, 2*time.Second)
+	if len(first) != 1 || !first[0].Key {
+		t.Fatal("late viewer got no IDR frame without a new capture frame")
+	}
+	aus := drain(a, 2, 2*time.Second)
+	if len(aus) != 2 || aus[0].Key || !aus[1].Key || aus[1].Capture.Sub(aus[0].Capture) <= 0 {
+		t.Fatalf("first viewer: %d access units", len(aus))
+	}
+	got := h264test.Decode(t, first[0].Data, 64, 48)
+	want := picture(t, r.jpgs[aus[0].Capture.UnixNano()], 64, 48)
+	if len(got) != 1 || !bytes.Equal(got[0].Y, want.Y) || !bytes.Equal(got[0].Cb, want.Cb) {
+		t.Fatal("the IDR frame does not show the current picture")
+	}
+}

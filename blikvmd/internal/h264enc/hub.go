@@ -478,6 +478,7 @@ func (h *Hub) run() {
 		case f := <-sub.C():
 			e.frame(f)
 		case <-tick.C:
+			e.refresh()
 		}
 		if h.stopIfIdle(e.close) {
 			return

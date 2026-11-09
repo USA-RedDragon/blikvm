@@ -215,7 +215,7 @@ func TestVideoWSWebCodecs(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		if i == 5 {
 			sendJSON(t, ctx, c, map[string]any{"t": "keyframe"})
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(30 * time.Millisecond)
 		}
 		if i > 0 {
 			v.send(s, i%6)

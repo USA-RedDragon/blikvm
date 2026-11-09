@@ -208,8 +208,8 @@ func run(t *testing.T, udpPort int) {
 	if err := c.pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: uint32(ssrc)}}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
-	send(6)
+	// No frame follows the PLI, so the hub answers it from the current
+	// picture; the next frame is a P frame again.
 	aus := c.wait(t, 7)
 	if !isIDR(aus[0]) || isIDR(aus[1]) {
 		t.Fatal("stream does not start with exactly one IDR frame")
@@ -217,12 +217,18 @@ func run(t *testing.T, udpPort int) {
 	if !isIDR(aus[6]) {
 		t.Fatal("PLI did not give an IDR frame")
 	}
+	send(6)
+	aus = c.wait(t, 8)
+	if isIDR(aus[7]) {
+		t.Fatal("the frame after the IDR frame is an IDR frame too")
+	}
+	imgs = append(imgs[:6:6], imgs[5], imgs[6])
 	var all []byte
 	for _, au := range aus {
 		all = append(all, au...)
 	}
 	got := h264test.Decode(t, all, 64, 48)
-	if len(got) != 7 {
+	if len(got) != 8 {
 		t.Fatalf("decoded %d pictures", len(got))
 	}
 	for i := range got {

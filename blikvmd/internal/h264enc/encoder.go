@@ -33,18 +33,23 @@ type encoder struct {
 	// stale is set when the capture changed since the last successful
 	// decode; a frame skipped by the rate control or a failed decode must
 	// not hide the change once the capture repeats the same bytes.
-	stale    bool
-	frameNum uint32
-	idrID    uint32
-	pending  uint32
-	commit   uint32
-	buf      []byte
-	skipMap  []bool
-	retryAt  time.Time
-	seq      uint64
-	failures int
-	encTime  time.Duration
-	encCount int
+	stale bool
+	// last is the capture time and read time of the picture in the
+	// current surface, for access units encoded again from it.
+	lastCapture, lastRead time.Time
+	// lastFrame is when the last capture frame came in.
+	lastFrame time.Time
+	frameNum  uint32
+	idrID     uint32
+	pending   uint32
+	commit    uint32
+	buf       []byte
+	skipMap   []bool
+	retryAt   time.Time
+	seq       uint64
+	failures  int
+	encTime   time.Duration
+	encCount  int
 }
 
 func (e *encoder) close() {
@@ -142,6 +147,7 @@ func avg(a *float64, v time.Duration) {
 }
 
 func (e *encoder) frame(f *stream.Frame) {
+	e.lastFrame = time.Now()
 	if !f.Dequeued.IsZero() {
 		e.h.mu.Lock()
 		avg(&e.h.stats.WaitMs, time.Since(f.Dequeued))
@@ -187,6 +193,41 @@ func (e *encoder) frame(f *stream.Frame) {
 	e.h.publish(au, e.rc.Stats())
 }
 
+// quietAfter is how long the capture must be silent before refresh
+// encodes a requested IDR frame from the current picture; while frames
+// come in, the next one carries it.
+const quietAfter = 100 * time.Millisecond
+
+// refresh sends an IDR frame that a viewer asked for (a join, a loss) from
+// the picture in the current surface when no new capture frame comes to
+// carry it, for example when the request had to wait for MinIDRGap and
+// the capture then went quiet. The access unit gets the picture's capture
+// time plus 1 ms, so that each access unit has its own timestamp (decoders
+// and RTP use it to tell frames apart).
+func (e *encoder) refresh() {
+	if e.eng == nil || e.surface < 0 || e.rc == nil {
+		return
+	}
+	now := time.Now()
+	if now.Sub(e.lastFrame) < quietAfter {
+		return
+	}
+	if !e.h.takeIDRRequest(now) {
+		return
+	}
+	e.rc.SetBitrate(e.h.target())
+	e.rc.RequestIDR()
+	d := e.rc.Plan(now, false)
+	au := e.encode(d)
+	if au == nil {
+		return
+	}
+	e.lastCapture = e.lastCapture.Add(time.Millisecond)
+	e.seq++
+	au.Seq, au.Capture, au.Dequeued, au.Encoded, au.Config = e.seq, e.lastCapture, e.lastRead, time.Now(), e.cfg
+	e.h.publish(au, e.rc.Stats())
+}
+
 func (e *encoder) decode(f *stream.Frame) bool {
 	s := 0
 	if e.surface == 0 {
@@ -214,6 +255,7 @@ func (e *encoder) decode(f *stream.Frame) bool {
 	}
 	e.surface = s
 	e.stale = false
+	e.lastCapture, e.lastRead = f.Time, f.Dequeued
 	return true
 }
 
