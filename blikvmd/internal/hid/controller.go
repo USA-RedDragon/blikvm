@@ -139,11 +139,16 @@ func (c *Controller) Wheel(dy, dx int) error {
 	return c.absW.WriteReport(r[:])
 }
 
+// MaxRelMove bounds each axis of one RelMove call, so that a client
+// cannot hold the controller for long with a huge move.
+const MaxRelMove = 4096
+
 // RelMove moves the relative mouse. Large moves are split into steps.
 func (c *Controller) RelMove(dx, dy int, buttons byte) error {
 	if c.relW == nil {
 		return nil
 	}
+	dx, dy = max(-MaxRelMove, min(dx, MaxRelMove)), max(-MaxRelMove, min(dy, MaxRelMove))
 	c.mu.Lock()
 	if buttons&^c.relBtn != 0 {
 		defer c.wake()

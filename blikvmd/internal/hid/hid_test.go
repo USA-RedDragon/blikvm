@@ -296,3 +296,25 @@ func TestLEDs(t *testing.T) {
 	default:
 	}
 }
+
+type countW struct{ n int }
+
+func (c *countW) WriteReport([]byte) error { c.n++; return nil }
+
+func TestRelMoveHugeIsBounded(t *testing.T) {
+	rel := &countW{}
+	c := NewController(&countW{}, &countW{}, rel, 0)
+	done := make(chan error, 1)
+	go func() { done <- c.RelMove(1<<62, -1<<62, 0) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a huge relative move holds the controller")
+	}
+	if want := (MaxRelMove + 126) / 127; rel.n > want {
+		t.Fatalf("%d reports for one move, want at most %d", rel.n, want)
+	}
+}
