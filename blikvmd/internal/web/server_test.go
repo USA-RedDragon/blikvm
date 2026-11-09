@@ -124,7 +124,10 @@ func (e *env) do(t *testing.T, method, path, csrf string, body any, hdr map[stri
 		b, _ := json.Marshal(body)
 		r = bytes.NewReader(b)
 	}
-	req, _ := http.NewRequest(method, e.srv.URL+path, r)
+	req, err := http.NewRequestWithContext(t.Context(), method, e.srv.URL+path, r)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if csrf != "" {
 		req.Header.Set("X-CSRF-Token", csrf)
 	}
@@ -499,7 +502,11 @@ func TestMSDFlow(t *testing.T) {
 func TestVideoEndpoints(t *testing.T) {
 	e := newEnv(t, true)
 	e.login(t)
-	resp, err := e.c.Get(e.srv.URL + "/api/snapshot.jpg")
+	sq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.srv.URL+"/api/snapshot.jpg", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := e.c.Do(sq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +515,10 @@ func TestVideoEndpoints(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" || len(b) != 7 {
 		t.Fatalf("snapshot %d %d", resp.StatusCode, len(b))
 	}
-	rq, _ := http.NewRequest("GET", e.srv.URL+"/api/snapshot.jpg", nil)
+	rq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.srv.URL+"/api/snapshot.jpg", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	rq.Header.Set("Range", "bytes=0-3")
 	resp, err = e.c.Do(rq)
 	if err != nil {

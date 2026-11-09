@@ -13,7 +13,10 @@ func TestStalledUploadIsCut(t *testing.T) {
 	csrf := e.login(t)
 	pr, pw := io.Pipe()
 	defer pw.Close()
-	req, _ := http.NewRequest("PUT", e.srv.URL+"/api/msd/images/slow.iso", pr)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, e.srv.URL+"/api/msd/images/slow.iso", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
 	req.ContentLength = 1 << 20
 	req.Header.Set("X-CSRF-Token", csrf)
 	go func() {

@@ -9,7 +9,8 @@ import (
 )
 
 func TestSetSendBuffer(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +23,8 @@ func TestSetSendBuffer(t *testing.T) {
 			c.Read(b)
 		}
 	}()
-	raw, err := net.Dial("tcp", ln.Addr().String())
+	var d net.Dialer
+	raw, err := d.DialContext(t.Context(), "tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}

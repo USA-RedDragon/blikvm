@@ -138,7 +138,10 @@ func TestUpdateUpload(t *testing.T) {
 	e := newEnv(t, true)
 	csrf := e.login(t)
 	put := func(pw string, body []byte) int {
-		req, _ := http.NewRequest("PUT", e.srv.URL+"/api/system/update", bytesReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, e.srv.URL+"/api/system/update", bytesReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
 		req.Header.Set("X-CSRF-Token", csrf)
 		if pw != "" {
 			req.Header.Set("X-Current-Password", base64.StdEncoding.EncodeToString([]byte(pw)))

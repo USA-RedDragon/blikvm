@@ -23,7 +23,7 @@ func TestRedirect(t *testing.T) {
 		{"443", "kvm.example", "//evil.example/x", "https://kvm.example//evil.example/x"},
 	}
 	for _, c := range cases {
-		req := httptest.NewRequest("GET", "http://placeholder"+c.target, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://placeholder"+c.target, nil)
 		req.Host = c.host
 		rec := httptest.NewRecorder()
 		Redirect(c.port, fallback).ServeHTTP(rec, req)
@@ -34,7 +34,7 @@ func TestRedirect(t *testing.T) {
 			t.Errorf("host %q: body %q", c.host, rec.Body.String())
 		}
 	}
-	req := httptest.NewRequest("POST", "http://x/api/login", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://x/api/login", nil)
 	req.Host = "bad host"
 	rec := httptest.NewRecorder()
 	Redirect("443", func() string { return "" }).ServeHTTP(rec, req)
