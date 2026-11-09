@@ -5,7 +5,7 @@ blikvmd is a KVM-over-IP daemon for the BliKVM v4 (MangoPi MCore, Allwinner H616
 ## What it does
 
 - Video: captures MJPEG from the HDMI capture chip (MacroSilicon MS2131, UVC) with native V4L2 mmap capture and sends the frames to browsers without re-encoding, as a multipart MJPEG stream and as single snapshots. The capture runs only while at least one viewer or snapshot request is active, and stops `video.idle-stop` after the last viewer leaves. Identical consecutive frames can be dropped to save bandwidth.
-- Audio: captures the HDMI audio from the capture chip's USB audio interface (48 kHz stereo) with native ALSA ioctls, encodes it to Opus, and sends it to browsers that turn audio on. See [Audio](#audio).
+- Audio: captures the HDMI audio from the capture chip's USB audio interface (48 kHz stereo) with alsa-lib, encodes it to Opus, and sends it to browsers that turn audio on. See [Audio](#audio).
 - H.264 video: in addition to MJPEG (the "full quality" mode), blikvmd can encode the captured frames to H.264 with the H616 video engine and send them over a WebSocket for WebCodecs or over WebRTC. See [H.264 video](#h264-video).
 - Keyboard and mouse: creates a USB gadget through configfs with a boot keyboard, an absolute mouse, an optional relative mouse, and a mass storage function. The browser sends input over a WebSocket. Keys are mapped from `KeyboardEvent.code` to HID usages, so the result does not depend on the browser's keyboard layout. The host's Num, Caps and Scroll Lock LEDs are shown in the UI. Text can be typed into the host as keystrokes for the keyboard layout that the host uses (see [Paste](#paste)). A key press, click or paste wakes a host that suspended USB (see [Remote wakeup](#remote-wakeup)).
 - Virtual media: stores images in a data directory. Upload, list, delete, and attach an image as a read-only CD-ROM or as a disk (read-only or read-write). Eject.
@@ -24,7 +24,7 @@ docker build -t blikvmd blikvmd
 docker run --rm -v "$PWD/out:/out" blikvmd
 ```
 
-The Docker build links libopus 1.6.1 (built from the release tarball, checked by SHA-256, with its NEON code for the Cortex-A53) statically through cgo. It cross-compiles with clang and lld against an arm64 Alpine musl sysroot that the build machine's apk installs, so nothing runs under emulation. The result is still one static binary.
+The Docker build links libopus 1.6.1 (built from the release tarball, checked by SHA-256, with its NEON code for the Cortex-A53) and alsa-lib 1.2.16.1 (built from the release tarball, checked by SHA-256, with the PCM and control interfaces only and without libdl) statically through cgo. It cross-compiles with clang and lld against an arm64 Alpine musl sysroot that the build machine's apk installs, so nothing runs under emulation. The result is still one static binary.
 
 Or with a local Go toolchain:
 
@@ -36,7 +36,7 @@ go test ./...
 
 `main.go` only builds the commands from `cmd/` (cobra) with the configuration loader from `internal/config` ([configulator](https://github.com/USA-RedDragon/configulator) v2, YAML through goccy/go-yaml) and runs them; `-ldflags "-X main.version=... -X main.commit=..."` sets the version. `internal/server` builds the daemon from the configuration, and `internal/system` holds the root-side commands. After a change to the `Config` struct, run `go generate ./internal/config`: it writes `config_configulator.go` and `override.example.yaml`.
 
-A `CGO_ENABLED=0` build uses gopus, a pure Go Opus encoder, instead of libopus. It gives the same quality but takes about 1.8 times the CPU time on the H616 (10.6% of a core instead of 6.0% at the default settings), so use it for development only; the log line `audio enabled` names the encoder. With cgo on a PC, the tests use the system libopus (`pkg-config opus`).
+A `CGO_ENABLED=0` build uses gopus, a pure Go Opus encoder, instead of libopus. It gives the same quality but takes about 1.8 times the CPU time on the H616 (10.6% of a core instead of 6.0% at the default settings), so use it for development only; the log line `audio enabled` names the encoder. A `CGO_ENABLED=0` build has no alsa-lib, so it cannot open the audio capture: the audio status shows the error. With cgo on a PC, the tests use the system libopus and alsa-lib (`pkg-config opus alsa`).
 
 The tests run on any Linux PC. Hardware is behind interfaces with fakes in the tests.
 
@@ -362,7 +362,7 @@ With `profile = "main"`, a second encoder makes Constrained Baseline (CAVLC) for
 
 The MS2131 has a USB Audio Class 1.0 interface next to the video: 48 kHz, 2 channels, 16 bit, on a synchronous isochronous endpoint, so its sample clock is the board's USB clock. The kernel's `snd-usb-audio` driver (built in) gives it a PCM capture node; blikvmd finds the card by its USB ID (`/proc/asound/cardN/usbid`), preferring the one on the same USB device as the video, and turns on its capture switch if it is off. The capture runs only while at least one viewer has audio on, and stops `audio.idle-stop` (2 s) after the last one turns it off.
 
-blikvmd reads the PCM with ALSA ioctls (no alsa-lib): interleaved S16_LE, 5 ms periods, a 100 ms buffer, and monotonic hardware timestamps, from which each packet gets the capture time of its first sample in the server clock (the same clock as the video's capture times). An overrun restarts the stream and marks a gap. The frames are cut into `audio.frame` packets and encoded once for all viewers with Opus in the restricted low-delay mode (CELT only, 2.5 ms look-ahead), VBR, at the lowest rate any viewer asks for. On the H616 libopus takes 6.0% of one core at 128 kbit/s, 10 ms frames and complexity 10 (4.6% at complexity 5, which measured up to 2.7 dB worse in noise-to-mask ratio on tonal material).
+blikvmd reads the PCM with alsa-lib. It opens the card and device with the hw plugin directly (`snd_pcm_hw_open`, `snd_ctl_hw_open`), so it needs no ALSA configuration files; the rootfs has none. It turns on the capture switches with alsa-lib's simple mixer on that control device. The hw plugin opens the card's control node (`/dev/snd/controlCN`) before the PCM node, so blikvmd needs both. The capture is interleaved S16_LE, 5 ms periods, a 100 ms buffer, and monotonic hardware timestamps, from which each packet gets the capture time of its first sample in the server clock (the same clock as the video's capture times). An overrun restarts the stream and marks a gap. The frames are cut into `audio.frame` packets and encoded once for all viewers with Opus in the restricted low-delay mode (CELT only, 2.5 ms look-ahead), VBR, at the lowest rate any viewer asks for. On the H616 libopus takes 6.0% of one core at 128 kbit/s, 10 ms frames and complexity 10 (4.6% at complexity 5, which measured up to 2.7 dB worse in noise-to-mask ratio on tonal material).
 
 Transports:
 
