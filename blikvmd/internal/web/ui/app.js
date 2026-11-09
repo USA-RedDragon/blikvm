@@ -267,6 +267,7 @@ function h264Socket(signal, handlers, stream) {
       let m;
       try { m = JSON.parse(ev.data); } catch (_) { return; }
       if (m.t === "hello") {
+        stream.hello = true;
         fillPresets(m.presets || {}, m.preset);
         h264.profile = m.profile;
         h264.webrtc = m.webrtc;
@@ -622,8 +623,11 @@ const player = {
   },
   // open starts a stream of the given kind ("mjpeg", "webcodecs" or
   // "webrtc"). onEnd runs when it fails or ends by itself. A stream that
-  // fails before its first frame marks its transport as failed (see
-  // videoChoice.failed), so the next start picks another one.
+  // reached the board (its socket got the hello) but fails before its
+  // first frame marks its transport as failed (see videoChoice.failed), so
+  // the next start picks another one. A stream that never reached the
+  // board says nothing about the transport: the board or the network is
+  // down, and the other transport would fail the same way.
   open(kind, onEnd) {
     const ctl = new AbortController();
     const st = { kind, ctl, started: performance.now(), lastFrame: performance.now(), firstAt: 0, link: null, log: [] };
@@ -649,7 +653,7 @@ const player = {
     const kind = videoChoice.kind();
     this.active = this.open(kind, (st, err) => {
       if (st !== this.active) return;
-      if (!st.firstAt) videoChoice.failed(kind, err);
+      if (!st.firstAt && st.hello) videoChoice.failed(kind, err);
       this.retry("No video.");
     });
   },
@@ -676,7 +680,7 @@ const player = {
     this.pending = null;
     clearTimeout(st.timeout);
     this.close(st);
-    videoChoice.failed(st.kind, err);
+    if (st.hello) videoChoice.failed(st.kind, err);
   },
   promote() {
     const st = this.pending;

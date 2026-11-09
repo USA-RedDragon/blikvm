@@ -47,3 +47,26 @@ test("the audio socket backs off when it keeps closing", () => {
   }
   assert.deepStrictEqual(delays, [1000, 2000, 4000]);
 });
+
+test("a stream that never reached the board does not mark its transport failed", async () => {
+  const ev = load();
+  ev(`videoChoice.kind = () => "webcodecs";
+      SOURCES.webcodecs.start = () => Promise.reject(new Error("network down"));
+      player.start();`);
+  await tick();
+  assert.strictEqual(ev("videoChoice.recentFail('webcodecs')"), false);
+  ev(`SOURCES.webcodecs.start = (signal, onFrame, st) => { st.hello = true; return Promise.reject(new Error("no decoder")); };
+      player.start();`);
+  await tick();
+  assert.strictEqual(ev("videoChoice.recentFail('webcodecs')"), true);
+});
+
+test("the video socket marks the stream when the board answers", () => {
+  const { WebSocket, all } = sockets();
+  const ev = load({ WebSocket });
+  const st = {};
+  ev("globalThis.__h264Socket = h264Socket");
+  ev("__h264Socket")(new AbortController().signal, { text() {}, binary() {}, close() {} }, st);
+  all[0].onmessage({ data: JSON.stringify({ t: "hello", presets: {}, preset: "default" }) });
+  assert.strictEqual(st.hello, true);
+});
