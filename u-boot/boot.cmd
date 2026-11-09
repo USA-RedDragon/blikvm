@@ -58,7 +58,7 @@ else
 fi
 part uuid ${devtype} ${devnum}:${ab_part} ab_uuid
 
-setenv bootargs "console=${ab_console} root=PARTUUID=${ab_uuid} rootfstype=squashfs ro rootwait=15 panic=10 blikvm.slot=${ab_slot} ${ab_extra} cfg80211.ieee80211_regdom=US usb-storage.quirks=0x2537:0x1066:u,0x2537:0x1068:u"
+setenv bootargs "console=${ab_console} root=PARTUUID=${ab_uuid} rootfstype=squashfs ro rootwait=15 panic=10 blikvm.slot=${ab_slot} ${ab_extra} usb-storage.quirks=0x2537:0x1066:u,0x2537:0x1068:u"
 
 echo "A/B: bootargs ${bootargs}"
 
