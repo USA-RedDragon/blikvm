@@ -26,7 +26,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+func quiet() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 type rec struct {
 	mu sync.Mutex
@@ -89,14 +89,14 @@ func newEnv(t *testing.T, withPassword bool) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := atx.New(atx.Lines{Power: e.power, Reset: &fakeOut{}}, atx.Timings{PowerShort: 10 * time.Millisecond, PowerLong: 10 * time.Millisecond, Reset: 10 * time.Millisecond}, "enabled", quiet)
+	a := atx.New(atx.Lines{Power: e.power, Reset: &fakeOut{}}, atx.Timings{PowerShort: 10 * time.Millisecond, PowerLong: 10 * time.Millisecond, Reset: 10 * time.Millisecond}, "enabled", quiet())
 	t.Cleanup(func() { a.Close() })
 	e.setups = make(chan struct{}, 100)
 	s := New(Deps{
 		SetupChanged: func() { e.setups <- struct{}{} },
-		Log:          quiet, Helper: e.h, DataDir: dir, Sessions: auth.NewSessions(time.Hour, time.Hour),
+		Log:          quiet(), Helper: e.h, DataDir: dir, Sessions: auth.NewSessions(time.Hour, time.Hour),
 		Limiter: auth.NewLimiter(3, time.Minute, time.Minute), SessionMax: time.Hour,
-		Video:     stream.NewBroker(func() (stream.Capturer, error) { return fakeCap{}, nil }, 0, 50*time.Millisecond, quiet),
+		Video:     stream.NewBroker(func() (stream.Capturer, error) { return fakeCap{}, nil }, 0, 50*time.Millisecond, quiet()),
 		VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 1920, Height: 1080, FPS: 30} },
 		HID:       hid.NewController(e.kbd, &rec{}, nil, 0), USBState: func() string { return "configured" },
 		USBBus:      func() hid.BusStatus { return hid.BusStatus{State: "suspended", HostAsleep: true, RemoteWakeup: true} },

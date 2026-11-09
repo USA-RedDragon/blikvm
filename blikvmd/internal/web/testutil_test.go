@@ -57,7 +57,7 @@ func (f *fakeHelper) called(op string) bool {
 	return false
 }
 
-var denied = &helper.Error{Code: helper.CodeDenied, Msg: "wrong password"}
+func denied() error { return &helper.Error{Code: helper.CodeDenied, Msg: "wrong password"} }
 
 func (f *fakeHelper) Call(_ context.Context, op string, args any, file *os.File, out any) error {
 	f.mu.Lock()
@@ -85,7 +85,7 @@ func (f *fakeHelper) Call(_ context.Context, op string, args any, file *os.File,
 		var a helper.VerifyArgs
 		_ = json.Unmarshal(raw, &a)
 		if a.User != f.user || a.Password != f.pw || f.pw == "" {
-			return denied
+			return denied()
 		}
 		return set(f.state())
 	case helper.OpSetInitial:
@@ -100,17 +100,17 @@ func (f *fakeHelper) Call(_ context.Context, op string, args any, file *os.File,
 		var a helper.ChangePasswordArgs
 		_ = json.Unmarshal(raw, &a)
 		if a.Current != f.pw {
-			return denied
+			return denied()
 		}
 		f.pw, f.gen = a.New, f.gen+1
 		return set(f.state())
 	case helper.OpSetSSH, helper.OpAddKey, helper.OpRemoveKey, helper.OpFactoryReset:
 		if pw.Current != f.pw {
-			return denied
+			return denied()
 		}
 	case helper.OpUpdateInstall:
 		if pw.Current != f.pw {
-			return denied
+			return denied()
 		}
 		if file == nil {
 			return &helper.Error{Code: helper.CodeInvalid, Msg: "no file"}

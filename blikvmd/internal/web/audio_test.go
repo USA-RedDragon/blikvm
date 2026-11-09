@@ -26,7 +26,7 @@ func newAudioEnv(t *testing.T) (*env, *audio.Hub) {
 	e := newEnv(t, true)
 	hub := audio.NewHub(func() (audio.Source, error) { return audio.NewFakeSource(), nil },
 		func(audio.Options) (audio.Encoder, error) { return pcmEnc{}, nil },
-		audio.Options{IdleStop: 50 * time.Millisecond}, quiet)
+		audio.Options{IdleStop: 50 * time.Millisecond}, quiet())
 	d := e.s.d
 	d.Audio = hub
 	d.SetupChanged = nil
@@ -129,7 +129,7 @@ func TestAudioDisabled(t *testing.T) {
 
 func TestVideoSocketAudioNeedsWebRTC(t *testing.T) {
 	v := newVideoEnv(t)
-	v.s.d.Audio = audio.NewHub(func() (audio.Source, error) { return audio.NewFakeSource(), nil }, nil, audio.Options{}, quiet)
+	v.s.d.Audio = audio.NewHub(func() (audio.Source, error) { return audio.NewFakeSource(), nil }, nil, audio.Options{}, quiet())
 	csrf := v.login(t)
 	c, ctx := v.dial(t, csrf)
 	m, _ := next(t, ctx, c)

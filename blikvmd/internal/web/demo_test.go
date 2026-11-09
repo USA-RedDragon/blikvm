@@ -78,9 +78,6 @@ func demoBus() hid.BusStatus {
 	return st
 }
 
-// demoStill makes the busy picture stand still (the same JPEG every time).
-var demoStill atomic.Bool
-
 // demoBusyCap captures a 960x540 picture, half of it fixed noise, which
 // makes every JPEG large (like a busy screen for MJPEG), with a box that
 // moves (so the software H.264 engine codes only a few macroblocks per
@@ -88,6 +85,8 @@ var demoStill atomic.Bool
 type demoBusyCap struct {
 	frames [][]byte
 	i      int
+	// still makes the picture stand still (the same JPEG every time).
+	still *atomic.Bool
 }
 
 func newDemoBusyCap() *demoBusyCap {
@@ -127,7 +126,7 @@ func newDemoBusyCap() *demoBusyCap {
 
 func (d *demoBusyCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
 	time.Sleep(time.Second / 30)
-	if !demoStill.Load() {
+	if d.still == nil || !d.still.Load() {
 		d.i = (d.i + 1) % len(d.frames)
 	}
 	return append(dst, d.frames[d.i]...), time.Now(), nil
@@ -137,11 +136,14 @@ func (d *demoBusyCap) Close() error { return nil }
 
 // originToHTTPS lets the demo run on plain http://localhost: the server
 // accepts only HTTPS origins.
-type originToHTTPS struct{ h http.Handler }
+type originToHTTPS struct {
+	h     http.Handler
+	still *atomic.Bool
+}
 
 func (o originToHTTPS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/demo/still" {
-		demoStill.Store(r.URL.Query().Get("on") == "1")
+		o.still.Store(r.URL.Query().Get("on") == "1")
 		return
 	}
 	if v := r.Header.Get("Origin"); strings.HasPrefix(v, "http://") {
@@ -179,22 +181,23 @@ func TestUIDemo(t *testing.T) {
 	}
 	open := func() (stream.Capturer, error) { return &demoCap{start: time.Now()}, nil }
 	w, h := 320, 180
+	var still atomic.Bool
 	if os.Getenv("BLIKVMD_UI_DEMO_PICTURE") == "busy" {
 		busy := newDemoBusyCap()
 		t.Logf("busy picture: %d KB per frame", len(busy.frames[0])/1024)
-		open = func() (stream.Capturer, error) { return &demoBusyCap{frames: busy.frames}, nil }
+		open = func() (stream.Capturer, error) { return &demoBusyCap{frames: busy.frames, still: &still}, nil }
 		w, h = 960, 540
 	}
-	broker := stream.NewBroker(open, 30, 3*time.Second, quiet)
+	broker := stream.NewBroker(open, 30, 3*time.Second, quiet())
 	hub := h264enc.NewHub(h264enc.BrokerSource(broker), func() (ve.Engine, error) { return ve.NewSoft(), nil },
-		h264enc.Options{Entropy: h264.CABAC, MaxBitrate: 50_000_000}, quiet)
-	r, err := rtc.New(rtc.Config{Loopback: true, Log: quiet, MaxBitrate: 50_000_000, Audio: true})
+		h264enc.Options{Entropy: h264.CABAC, MaxBitrate: 50_000_000}, quiet())
+	r, err := rtc.New(rtc.Config{Loopback: true, Log: quiet(), MaxBitrate: 50_000_000, Audio: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
 	s := New(Deps{
-		Log: quiet, Helper: newFakeHelper("demo-password"), TLS: certs, DataDir: dir, Sessions: auth.NewSessions(time.Hour, time.Hour),
+		Log: quiet(), Helper: newFakeHelper("demo-password"), TLS: certs, DataDir: dir, Sessions: auth.NewSessions(time.Hour, time.Hour),
 		Limiter: auth.NewLimiter(100, time.Minute, time.Minute), SessionMax: time.Hour,
 		Video: broker, VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: w, Height: h, FPS: 30} },
 		Version: "demo", H264: hub, RTC: r, H264Preset: "default", H264Profile: "main", H264StartBitrate: 20_000_000,
@@ -206,11 +209,11 @@ func TestUIDemo(t *testing.T) {
 			f.PPM, _ = strconv.ParseFloat(os.Getenv("BLIKVMD_UI_DEMO_PPM"), 64)
 			f.Jitter, _ = time.ParseDuration(os.Getenv("BLIKVMD_UI_DEMO_AUDIO_JITTER"))
 			return f, nil
-		}, audio.NewOpus, audio.Options{}, quiet),
+		}, audio.NewOpus, audio.Options{}, quiet()),
 	})
 	defer s.Close()
 	t.Logf("serving the UI demo on http://%s/ (admin / demo-password)", addr)
-	hs := &http.Server{Addr: addr, Handler: originToHTTPS{s}, ConnContext: ConnContext}
+	hs := &http.Server{Addr: addr, Handler: originToHTTPS{h: s, still: &still}, ConnContext: ConnContext}
 	if err := hs.ListenAndServe(); err != nil {
 		t.Fatal(err)
 	}
