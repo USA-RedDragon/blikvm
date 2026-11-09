@@ -19,6 +19,7 @@ import (
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/atx"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/helper"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
@@ -590,7 +591,7 @@ func TestWebSocket(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	before := time.Now().UnixMicro()
+	before := clock.NowMicros()
 	if err := c.Write(ctx, websocket.MessageText, []byte(`{"t":"ping","id":7}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -610,7 +611,7 @@ func TestWebSocket(t *testing.T) {
 		if m.T != "pong" {
 			continue
 		}
-		if m.ID != 7 || m.ServerUS < before || m.ServerUS > time.Now().UnixMicro() {
+		if m.ID != 7 || m.ServerUS < before || m.ServerUS > clock.NowMicros() {
 			t.Fatalf("pong %s", data)
 		}
 		break

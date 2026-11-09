@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264/h264test"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
@@ -279,7 +280,7 @@ func readWebCodecsFrames(t *testing.T, ctx context.Context, c *websocket.Conn, v
 		}
 		seq = n
 		capUs := int64(binary.BigEndian.Uint64(f[8:]))
-		if want := v.t0.Add(time.Duration(i) * time.Second / 30).UnixMicro(); capUs != want {
+		if want := clock.Micros(v.t0.Add(time.Duration(i) * time.Second / 30)); capUs != want {
 			t.Fatalf("capture time %d, want %d", capUs, want)
 		}
 		sent := int64(binary.BigEndian.Uint64(f[16:]))
