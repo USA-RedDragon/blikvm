@@ -120,6 +120,8 @@ Our services:
 - `blikvmd` runs `/usr/sbin/blikvmd` under `supervise-daemon` (restart on crash) as user and group `blikvmd` (a system account with no login and no home), with `no_new_privs` and only `CAP_NET_BIND_SERVICE` (for ports 80 and 443) as its permitted, effective and ambient capability. Its stdout and stderr both go to syslog as `daemon.info`, because blikvmd writes every message to stderr and puts the real level (`level=INFO`, `WARN`, `ERROR`) in the line itself. If the binary is not installed, the service prints "not installed, skipping" and does nothing. Arguments go in `blikvmd_args` in `/etc/conf.d/blikvmd`.
 - `blikvm-wifi` starts `wpa_supplicant` and DHCP on `wlan0` only if `/data/wifi/wpa_supplicant.conf` exists. Wi-Fi is off by default.
 - `blikvm-boot-ok` runs last. See "Updates".
+OpenRC rebuilds its dependency cache at every boot, because the cache is in `/run`. To make that faster, the image removes the Alpine services that no runlevel uses (`binfmt`, `bootmisc`, `cgroups`, `crond`, `hwclock`, `local`, `modules`, `netmount`, `seedrng`, `swap`, `wpa_supplicant` and others, see `rootfs/Dockerfile`).
+
 The serial console runs `getty` on the console given by `console=` on the kernel command line (`ttyS0` at 115200 on the board). `/etc/inittab` starts the default runlevel with `once`, not `wait`, so the console login starts at the same time and is there even if a service hangs.
 
 `/etc/e2fsck.conf` sets `broken_system_clock`, because `e2fsck` runs before NTP and the board has no RTC battery.

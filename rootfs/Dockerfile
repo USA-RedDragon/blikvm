@@ -28,6 +28,11 @@ RUN adduser -S -D -H -h /dev/null -s /sbin/nologin klogd \
     && chmod 0440 /etc/sudoers.d/admin \
     && visudo -c -q \
     && rm -f /etc/init.d/acpid /etc/init.d/hwdrivers /etc/init.d/machine-id /etc/init.d/watchdog /etc/conf.d/acpid /etc/conf.d/watchdog \
+    && for s in binfmt bootmisc cgroups consolefont crond firstboot hwclock loadkmap local loopback modloop modules mtab \
+                netmount net-online numlock osclock procfs rdate runsvdir s6-svscan savecache save-keymaps \
+                save-termencoding seedrng staticroute swap swclock sysfsconf termencoding user wpa_cli wpa_supplicant; do \
+           rm -f /etc/init.d/$s; \
+       done \
     && rm -f /etc/network/if-up.d/dad \
     && rm -rf /etc/ssh/sshd_config.d /etc/motd.d /etc/periodic /etc/crontabs /var/spool/cron \
     && mkdir -p /data /var/lib/misc /etc/ssh/authorized_keys \
