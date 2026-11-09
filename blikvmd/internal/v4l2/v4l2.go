@@ -153,6 +153,7 @@ const (
 	iocRW = 3
 )
 
+//nolint:gochecknoglobals // ioctl request numbers built by ioc from the struct sizes; TestIoctlNumbers pins them
 var (
 	vidiocQuerycap      = ioc(iocR, 0, unsafe.Sizeof(capability{}))
 	vidiocEnumFmt       = ioc(iocRW, 2, unsafe.Sizeof(fmtdesc{}))

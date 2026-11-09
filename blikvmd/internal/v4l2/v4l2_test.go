@@ -42,6 +42,7 @@ func TestIoctlNumbers(t *testing.T) {
 		"QBUF":           {vidiocQbuf, 0xc058560f},
 		"DQBUF":          {vidiocDqbuf, 0xc0585611},
 		"STREAMON":       {vidiocStreamon, 0x40045612},
+		"STREAMOFF":      {vidiocStreamoff, 0x40045613},
 		"S_PARM":         {vidiocSParm, 0xc0cc5616},
 		"ENUM_FMT":       {vidiocEnumFmt, 0xc0405602},
 		"ENUM_FRAMESIZE": {vidiocEnumFramesize, 0xc02c564a},
