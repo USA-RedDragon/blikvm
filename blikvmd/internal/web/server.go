@@ -254,7 +254,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		h.Set("Cache-Control", "no-store")
 	}
-	if err := s.cop.Check(r); err != nil {
+	if err := s.cop.Check(r); err != nil || !wsSameOrigin(r) {
 		writeErr(w, http.StatusForbidden, "cross-origin request refused")
 		return
 	}
@@ -277,6 +277,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mux.ServeHTTP(w, r)
+}
+
+// wsSameOrigin reports whether a WebSocket upgrade comes from this
+// server's own HTTPS origin. CrossOriginProtection lets every GET through,
+// and coder/websocket compares only the Origin host, so a page at
+// http://<host> would pass both.
+func wsSameOrigin(r *http.Request) bool {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		return true
+	}
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+	default:
+		return false
+	}
+	o := r.Header.Get("Origin")
+	return o == "" || strings.EqualFold(o, "https://"+r.Host)
 }
 
 func (s *Server) passwordSet(ctx context.Context) bool {

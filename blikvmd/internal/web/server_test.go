@@ -561,9 +561,21 @@ func TestWebSocket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	opts := &websocket.DialOptions{HTTPClient: e.c}
-	opts.HTTPHeader = http.Header{"Origin": {"https://evil.example"}}
-	if _, resp, err := websocket.Dial(ctx, wsURL, opts); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("foreign origin accepted: %v", err)
+	for _, h := range []http.Header{
+		{"Origin": {"https://evil.example"}},
+		{"Origin": {"http://" + u.Host}},
+		{"Sec-Fetch-Site": {"same-site"}},
+	} {
+		opts.HTTPHeader = h
+		if _, resp, err := websocket.Dial(ctx, wsURL, opts); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%v accepted: %v", h, err)
+		}
+	}
+	opts.HTTPHeader = http.Header{"Origin": {"https://" + u.Host}, "Sec-Fetch-Site": {"same-origin"}}
+	if c, _, err := websocket.Dial(ctx, wsURL, opts); err != nil {
+		t.Fatalf("same origin refused: %v", err)
+	} else {
+		_ = c.CloseNow()
 	}
 	opts.HTTPHeader = nil
 	c, _, err := websocket.Dial(ctx, wsURL, opts)
