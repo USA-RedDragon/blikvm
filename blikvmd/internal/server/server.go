@@ -127,7 +127,7 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 			vinfoMu.Unlock()
 			return v4l2Capturer{d}, nil
 		}
-		broker = stream.NewBroker(open, c.Video.DropSameFrames, c.Video.IdleStop.Duration, logger.With("sub", "video"))
+		broker = stream.NewBroker(open, c.Video.DropSameFrames, c.Video.IdleStop, logger.With("sub", "video"))
 		broker.SetMaxFPS(c.Video.FPS)
 	}
 
@@ -157,7 +157,7 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 			if g.RelMouse != nil {
 				rel = g.RelMouse
 			}
-			ctrl = hid.NewController(g.Keyboard, g.AbsMouse, rel, c.HID.PasteDelay.Duration)
+			ctrl = hid.NewController(g.Keyboard, g.AbsMouse, rel, c.HID.PasteDelay)
 			g.Keyboard.OnOutput(func(b byte) { ctrl.SetLEDs(hid.ParseLEDs(b)) })
 			ctrl.SetWaker(g.Bus)
 			g.Bus.OnResume(func() { _ = ctrl.Resync() })
@@ -182,7 +182,7 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 	if c.ATX.Mode != config.ATXDisabled {
 		lines := atx.OpenGPIO(atx.LineNames{Power: c.ATX.PowerLine, Reset: c.ATX.ResetLine, PowerLED: c.ATX.PowerLED, HDDLED: c.ATX.HDDLED},
 			c.ATX.Mode == config.ATXDryRun, logger.With("sub", "atx"))
-		atxCtl = atx.New(lines, atx.Timings{PowerShort: c.ATX.PowerShort.Duration, PowerLong: c.ATX.PowerLong.Duration, Reset: c.ATX.ResetPress.Duration},
+		atxCtl = atx.New(lines, atx.Timings{PowerShort: c.ATX.PowerShort, PowerLong: c.ATX.PowerLong, Reset: c.ATX.ResetPress},
 			c.ATX.Mode, logger.With("sub", "atx"))
 		defer atxCtl.Close()
 	}
@@ -277,8 +277,8 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 			return nil
 		}
 		scr := screen.New(fb, screen.Source{Status: status, Setup: setup, Address: address}, screen.Options{
-			Rotation: c.Screen.Rotation, Interval: c.Screen.Interval.Duration, RebootMode: c.Screen.Reboot, Reboot: reboot,
-			Timeout: c.Screen.Timeout.Duration, StartOff: !c.Screen.StartOn,
+			Rotation: c.Screen.Rotation, Interval: c.Screen.Interval, RebootMode: c.Screen.Reboot, Reboot: reboot,
+			Timeout: c.Screen.Timeout, StartOff: !c.Screen.StartOn,
 		}, logger.With("sub", "screen"))
 		scrRef.Store(scr)
 		btn := c.Screen.Input
@@ -302,7 +302,7 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 		close(screenDone)
 	}
 
-	sessions := auth.NewSessions(c.Auth.SessionIdle.Duration, c.Auth.SessionMax.Duration)
+	sessions := auth.NewSessions(c.Auth.SessionIdle, c.Auth.SessionMax)
 	if err := sessions.Persist(filepath.Join(c.DataDir, "sessions.json")); err != nil {
 		logger.Warn("could not load saved sessions; starting without them", "err", err)
 	}
@@ -330,12 +330,12 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 		},
 		Log: logger.With("sub", "web"), Helper: system.SettingsHelper(logger), TLS: certs, DataDir: c.DataDir,
 		SettingsFile: config.SettingsFile, Sessions: sessions,
-		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow.Duration, c.Auth.LoginLockout.Duration),
-		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { vinfoMu.Lock(); defer vinfoMu.Unlock(); return vinfo },
+		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow, c.Auth.LoginLockout),
+		SessionMax: c.Auth.SessionMax, Video: broker, VideoInfo: func() web.VideoInfo { vinfoMu.Lock(); defer vinfoMu.Unlock(); return vinfo },
 		HID: ctrl, USBState: usbState, USBBus: usbBus, PasteLayout: c.HID.PasteLayout, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
 		H264: hub, H264Baseline: enc.baseline, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
 		H264Profile: c.Video.H264.Profile, H264StartBitrate: c.Video.H264.StartRate * 1000,
-		H264FrameTransfer: c.Video.H264.FrameTransfer.Duration, RTC: rtcSrv,
+		H264FrameTransfer: c.Video.H264.FrameTransfer, RTC: rtcSrv,
 		Audio: setupAudio(c, logger),
 	})
 	defer srv.Close()
@@ -417,7 +417,7 @@ func setupH264(c config.Config, broker *stream.Broker, logger *slog.Logger) (h26
 	opt := h264enc.Options{
 		Entropy: entropy, FPS: c.Video.FPS, DefaultBitrate: hc.PresetRate(hc.Preset) * 1000,
 		MinBitrate: hc.MinBitrate * 1000, MaxBitrate: hc.MaxBitrate * 1000, QPMin: hc.QPMin, QPMax: hc.QPMax,
-		Buffer: hc.Buffer.Duration, IDRInterval: hc.IDRInterval.Duration, IdleStop: c.Video.IdleStop.Duration,
+		Buffer: hc.Buffer, IDRInterval: hc.IDRInterval, IdleStop: c.Video.IdleStop,
 		MaxViewers: hc.MaxViewers,
 	}
 	baseline := c.Video.WebRTC.Enabled && entropy == h264.CABAC
@@ -434,7 +434,7 @@ func setupH264(c config.Config, broker *stream.Broker, logger *slog.Logger) (h26
 		opt.Entropy = h264.CAVLC
 		s.baseline = h264enc.NewHub(h264enc.BrokerSource(broker), open, opt, logger.With("sub", "h264-baseline"))
 	}
-	srv, err := rtc.New(rtc.Config{UDPPort: c.Video.WebRTC.UDPPort, FrameTransfer: hc.FrameTransfer.Duration,
+	srv, err := rtc.New(rtc.Config{UDPPort: c.Video.WebRTC.UDPPort, FrameTransfer: hc.FrameTransfer,
 		MinBitrate: hc.MinBitrate * 1000, MaxBitrate: hc.MaxBitrate * 1000, Audio: c.Audio.Enabled, Log: logger.With("sub", "webrtc")})
 	if err != nil {
 		return h264Setup{}, err

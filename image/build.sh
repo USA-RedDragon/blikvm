@@ -14,10 +14,6 @@ if [ -f "$REPO/blikvmd/Dockerfile" ]; then
     COMMIT="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo none)"
     docker buildx build --platform linux/arm64 --target rootfs --build-arg VERSION="$BUILD_ID" --build-arg COMMIT="$COMMIT" --output "type=local,dest=$OUT/blikvmd-build" "$REPO/blikvmd"
     install -D -m 0755 "$OUT/blikvmd-build/usr/sbin/blikvmd" "$OUT/blikvmd-root/usr/sbin/blikvmd"
-    if [ -d "$OUT/blikvmd-build/etc/blikvmd" ]; then
-        mkdir -p "$OUT/blikvmd-root/etc"
-        cp -r "$OUT/blikvmd-build/etc/blikvmd" "$OUT/blikvmd-root/etc/"
-    fi
     rm -rf "$OUT/blikvmd-build"
 fi
 

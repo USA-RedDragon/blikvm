@@ -52,11 +52,9 @@ RUN CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC="$TARGET_CC" CGO_LDFLAGS="$TARGET_L
 FROM scratch AS rootfs
 
 COPY --from=build /out/blikvmd /usr/sbin/blikvmd
-COPY config.example.toml /etc/blikvmd/config.toml
 
 FROM alpine
 
 COPY --from=build /out/blikvmd /built/blikvmd
-COPY config.example.toml /built/blikvmd.example.toml
 
-ENTRYPOINT [ "sh", "-c", "exec cp -v /built/blikvmd /built/blikvmd.example.toml /out/" ]
+ENTRYPOINT [ "sh", "-c", "exec cp -v /built/blikvmd /out/" ]

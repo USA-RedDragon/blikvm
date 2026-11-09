@@ -31,8 +31,8 @@ func setupAudio(c config.Config, logger *slog.Logger) *audio.Hub {
 		return nil
 	}
 	log := logger.With("sub", "audio")
-	opt := audio.Options{Rate: 48000, Channels: 2, Frame: ac.Frame.Duration, Bitrate: ac.Bitrate * 1000,
-		LowBitrate: ac.LowBitrate * 1000, Complexity: ac.Complexity, IdleStop: ac.IdleStop.Duration}
+	opt := audio.Options{Rate: 48000, Channels: 2, Frame: ac.Frame, Bitrate: ac.Bitrate * 1000,
+		LowBitrate: ac.LowBitrate * 1000, Complexity: ac.Complexity, IdleStop: ac.IdleStop}
 	open := func() (audio.Source, error) {
 		pcm, ctl := ac.Device, ""
 		if ac.Device == "auto" {

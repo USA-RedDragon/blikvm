@@ -1,0 +1,186 @@
+# Sample configuration
+# Logging level: debug, info, warn or error
+log-level: "info"
+# State directory: passwd file, TLS certificate, sessions and disk images
+data-dir: "/var/lib/blikvmd"
+# HTTPS listener
+server:
+  # HTTPS listen address
+  listen: ":443"
+  # Plain HTTP address that only redirects to HTTPS; empty turns it off
+  http-redirect: ":80"
+# Certificate given by the operator; both empty means self-signed
+tls:
+  # PEM certificate file
+  # cert: ""
+  # PEM private key file
+  # key: ""
+# Login and session settings
+auth:
+  # A session ends after this long without use
+  session-idle: "12h"
+  # A session ends this long after the login
+  session-max: "168h"
+  # Failed logins from one IP within login-window before a lockout
+  login-attempts: 5
+  # Window for login-attempts
+  login-window: "5m"
+  # First lockout; each one in a row doubles, up to 30 minutes
+  login-lockout: "1m"
+# Video capture
+video:
+  # Capture video
+  enabled: true
+  # V4L2 device; empty means the first that can stream MJPEG
+  # device: ""
+  # Capture width
+  width: 1920
+  # Capture height
+  height: 1080
+  # Most frames a second sent to each viewer; 0 sends as many as the connection carries
+  fps: 30
+  # Rate asked of the capture device; 0 means the highest it offers at the size
+  # capture-fps: 0
+  # V4L2 buffers, 2 to 32
+  buffers: 4
+  # Drop up to this many identical frames in a row; 0 sends every frame
+  drop-same-frames: 30
+  # Stop the capture this long after the last viewer leaves
+  idle-stop: "3s"
+  # H.264 encoder
+  h264:
+    # Offer H.264 video (WebCodecs and WebRTC) next to MJPEG
+    enabled: true
+    # ve (the H616 video engine) or soft (a development stand-in)
+    engine: "ve"
+    # Video engine node; empty means /dev/sun50i-ve
+    # device: ""
+    # main (CABAC) or baseline (Constrained Baseline, CAVLC)
+    profile: "main"
+    # Preset of a viewer that does not ask for one
+    preset: "default"
+    # Bit rate presets in kbit/s, added to default (0, which means max-bitrate), low (8000) and high (20000)
+    # presets:
+    #   example: 0
+    # Start of the link estimate of a new viewer, in kbit/s
+    start-bitrate: 20000
+    # Latency guard: most time one frame takes on the measured link; 0 turns it off
+    frame-transfer: "8ms"
+    # Lowest bit rate in kbit/s
+    min-bitrate: 500
+    # Highest bit rate in kbit/s
+    max-bitrate: 50000
+    # Burst allowance of a frame over its share of the bit rate
+    buffer: "500ms"
+    # Lowest QP
+    # qp-min: 0
+    # Highest QP
+    qp-max: 51
+    # Send an IDR frame at least this often; 0 only when a viewer joins or reports loss
+    # idr-interval: "0s"
+    # Most H.264 viewers at the same time; 0 means no limit
+    max-viewers: 4
+  # WebRTC transport
+  webrtc:
+    # Offer WebRTC
+    enabled: true
+    # UDP port for all WebRTC sessions; 0 uses a random port per session
+    # udp-port: 0
+# USB gadget
+hid:
+  # Create the USB gadget
+  enabled: true
+  # USB device controller; empty means the first in /sys/class/udc
+  # udc: ""
+  # configfs gadget name
+  gadget: "blikvmd"
+  # USB vendor ID (7531 is 0x1d6b; YAML also takes 0x1d6b)
+  vendor-id: 7531
+  # USB product ID (260 is 0x0104)
+  product-id: 260
+  # USB manufacturer string
+  manufacturer: "blikvmd"
+  # USB product string
+  product: "BliKVM Composite Device"
+  # USB serial; empty means one derived from the SoC ID
+  # serial: ""
+  # Add a relative mouse (uses the fourth IN endpoint)
+  relative-mouse: false
+  # Unbind another gadget that holds the UDC, and rebind it at exit
+  takeover: true
+  # Delay between pasted keystrokes
+  paste-delay: "20ms"
+  # Keyboard layout set on the host, used to type pasted text
+  paste-layout: "us"
+  # Declare USB remote wakeup and wake a suspended host on input
+  remote-wakeup: true
+# Mass storage
+msd:
+  # Offer virtual media
+  enabled: true
+  # Image directory; empty means <data-dir>/msd
+  # dir: ""
+# Power and reset buttons
+atx:
+  # enabled, dry-run (read the LEDs, log button presses, never drive the lines) or disabled
+  mode: "enabled"
+  # GPIO line of the power button
+  power-line: "atx-power-button"
+  # GPIO line of the reset button
+  reset-line: "atx-reset-button"
+  # GPIO line of the power LED
+  power-led-line: "atx-power-led"
+  # GPIO line of the disk LED
+  hdd-led-line: "atx-hdd-led"
+  # Short power press
+  power-short: "500ms"
+  # Long power press
+  power-long: "5s"
+  # Reset press
+  reset: "500ms"
+# Front panel
+screen:
+  # Use the front screen
+  enabled: true
+  # Framebuffer device
+  fb: "/dev/fb0"
+  # Backlight sysfs directory
+  backlight: "/sys/class/backlight/backlight"
+  # Button input device; empty means the one that sends KEY_DISPLAYTOGGLE
+  # input: ""
+  # Clockwise rotation of the image: 0, 90, 180 or 270
+  rotation: 270
+  # Refresh interval
+  interval: "3s"
+  # Title line
+  title: "BliKVM v4"
+  # Turn the screen off this long after the last button press; 0 never does
+  # timeout: "0s"
+  # Backlight level when on, 5 to 100 percent
+  brightness: 100
+  # Whether the screen is on when blikvmd starts
+  start-on: true
+  # Hold-to-reboot on the info button: enabled, dry-run or disabled
+  reboot: "enabled"
+  # Command that reboots the box
+  reboot-command: ["/sbin/reboot"]
+  # FIFO of the root reboot helper, used instead of reboot-command when it exists
+  reboot-request: "/run/blikvm/reboot"
+# HDMI audio
+audio:
+  # Send HDMI audio from the capture chip to viewers that turn audio on
+  enabled: true
+  # PCM capture node such as /dev/snd/pcmC1D0c, or auto for the sound card with usb-id
+  device: "auto"
+  # USB ID of the sound card that auto picks
+  usb-id: "345f:2131"
+  # Opus bit rate in kbit/s (stereo, 48 kHz)
+  bitrate: 128
+  # Opus bit rate in kbit/s for viewers on the low preset
+  low-bitrate: 48
+  # Duration of one packet: 2.5ms, 5ms, 10ms or 20ms
+  frame: "10ms"
+  # Opus encoder complexity, 0 to 10; lower uses less CPU
+  complexity: 10
+  # Stop the capture this long after the last listener leaves
+  idle-stop: "2s"

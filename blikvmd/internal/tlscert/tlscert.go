@@ -280,7 +280,7 @@ func Validate(certPEM, keyPEM []byte, now time.Time) (tls.Certificate, Info, err
 }
 
 // ErrFromConfig is returned when the configuration file names the certificate.
-var ErrFromConfig = errors.New("the certificate is set in config.toml (tls.cert and tls.key); change it there")
+var ErrFromConfig = errors.New("the certificate is set in the configuration (tls.cert and tls.key); change it there")
 
 // SetCustom validates and installs an uploaded certificate and key. The
 // files are written before the certificate is used, so a restart keeps it.

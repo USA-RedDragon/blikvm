@@ -7,19 +7,15 @@ import (
 )
 
 func TestExampleMatchesDefaults(t *testing.T) {
-	b, err := os.ReadFile("../../config.example.toml")
+	b, err := os.ReadFile("../../override.example.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Config{}
-	if err := Parse(&c, string(b)); err != nil {
+	c, err := parse(t, string(b))
+	if err != nil {
 		t.Fatal(err)
 	}
-	d := Default()
-	if err := d.finish(); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(c, d) {
+	if d := Default(); !reflect.DeepEqual(c, d) {
 		t.Fatalf("example differs from defaults:\n%+v\n%+v", c, d)
 	}
 }

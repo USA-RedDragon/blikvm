@@ -170,11 +170,3 @@ func SettingsHelper(logger *slog.Logger) helper.Caller {
 	}
 	return &helper.Client{Path: helper.SocketPath}
 }
-
-// LoadConfig loads the configuration file with the device settings from
-// the web UI on top.
-func LoadConfig(path string) (config.Config, error) {
-	return config.LoadWithSettings(path, config.SettingsFile, func(err error) {
-		fmt.Fprintln(os.Stderr, "blikvmd: ignoring the device settings:", err)
-	})
-}
