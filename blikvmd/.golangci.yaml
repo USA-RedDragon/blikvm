@@ -52,6 +52,12 @@ linters:
       - builtin$
       - examples$
       - .*_configulator\.go$
+    rules:
+      - path: _test\.go
+        linters:
+          - dogsled
+          - goconst
+          - gosec
 formatters:
   enable:
     - gci
