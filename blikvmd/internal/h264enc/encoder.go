@@ -229,6 +229,10 @@ func (e *encoder) refresh() {
 	e.rc.SetBitrate(e.h.target())
 	e.rc.RequestIDR()
 	d := e.rc.Plan(now, false)
+	if l := e.h.opt.EngineLock; l != nil {
+		l.Lock()
+		defer l.Unlock()
+	}
 	au := e.encode(d)
 	if au == nil {
 		return

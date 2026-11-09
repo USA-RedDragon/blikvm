@@ -630,3 +630,25 @@ func TestOddSizeDoesNotOpenTheEngine(t *testing.T) {
 		t.Fatalf("the engine was opened %d times for a size it cannot code", n)
 	}
 }
+
+func TestRefreshHoldsTheEngineLock(t *testing.T) {
+	var engine sync.Mutex
+	r := newRig(Options{MinIDRGap: 300 * time.Millisecond, EngineLock: &engine})
+	a, _ := r.hub.Join(0)
+	defer a.Close()
+	r.send(t, h264test.JPEG(t, 64, 48, 0), false)
+	if aus := drain(a, 1, 2*time.Second); len(aus) != 1 {
+		t.Fatal("no first frame")
+	}
+	engine.Lock()
+	late, _ := r.hub.Join(0)
+	defer late.Close()
+	if aus := drain(late, 1, time.Second); len(aus) != 0 {
+		engine.Unlock()
+		t.Fatal("an IDR refresh used the engine while another hub held it")
+	}
+	engine.Unlock()
+	if aus := drain(late, 1, 2*time.Second); len(aus) != 1 || !aus[0].Key {
+		t.Fatal("no IDR frame after the engine was free")
+	}
+}
