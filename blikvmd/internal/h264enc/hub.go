@@ -54,6 +54,11 @@ type Options struct {
 	MaxViewers int
 	// OpenRetry is the wait before opening the engine again after a failure.
 	OpenRetry time.Duration
+	// EngineLock, if set, is held while a frame is decoded and encoded.
+	// Hubs whose sessions share one video engine share it, so that the
+	// engine works through one frame at a time instead of interleaving the
+	// jobs of two frames, which would make both late.
+	EngineLock *sync.Mutex
 }
 
 func (o *Options) defaults() {

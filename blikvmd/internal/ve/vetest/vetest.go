@@ -5,6 +5,7 @@ package vetest
 import (
 	"math"
 	"sync"
+	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve"
@@ -17,8 +18,14 @@ import (
 type Model struct {
 	// Complexity is the size in bits of a P frame at QP 0.
 	Complexity float64
-	mu         sync.Mutex
-	pass       uint32
+	// DecodeTime and EncodeTime are how long Decode and Encode take.
+	// While they run they hold Engine, if set: share one Engine between
+	// models to model sessions on one video engine, which runs one job at
+	// a time.
+	DecodeTime, EncodeTime time.Duration
+	Engine                 *sync.Mutex
+	mu                     sync.Mutex
+	pass                   uint32
 }
 
 // Info implements ve.Engine.
@@ -32,10 +39,24 @@ func (m *Model) Configure(c ve.Config) (ve.Layout, error) {
 }
 
 // Decode implements ve.Engine.
-func (m *Model) Decode([]byte, int) (ve.DecodeResult, error) { return ve.DecodeResult{}, nil }
+func (m *Model) Decode([]byte, int) (ve.DecodeResult, error) {
+	m.busy(m.DecodeTime)
+	return ve.DecodeResult{}, nil
+}
+
+func (m *Model) busy(d time.Duration) {
+	if m.Engine != nil {
+		m.Engine.Lock()
+		defer m.Engine.Unlock()
+	}
+	if d > 0 {
+		time.Sleep(d)
+	}
+}
 
 // Encode implements ve.Engine.
 func (m *Model) Encode(r *ve.EncodeRequest) (ve.EncodeResult, error) {
+	m.busy(m.EncodeTime)
 	m.mu.Lock()
 	m.pass++
 	id := m.pass

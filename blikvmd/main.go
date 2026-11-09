@@ -584,11 +584,17 @@ func setupH264(c config.Config, broker *stream.Broker, logger *slog.Logger) (h26
 		Buffer: hc.Buffer.Duration, IDRInterval: hc.IDRInterval.Duration, IdleStop: c.Video.IdleStop.Duration,
 		MaxViewers: hc.MaxViewers,
 	}
+	baseline := c.Video.WebRTC.Enabled && entropy == h264.CABAC
+	if baseline {
+		// Both hubs use the one video engine; one frame at a time keeps
+		// either from waiting for half of the other's frame.
+		opt.EngineLock = &sync.Mutex{}
+	}
 	s := h264Setup{hub: h264enc.NewHub(h264enc.BrokerSource(broker), open, opt, logger.With("sub", "h264"))}
 	if !c.Video.WebRTC.Enabled {
 		return s, nil
 	}
-	if entropy == h264.CABAC {
+	if baseline {
 		opt.Entropy = h264.CAVLC
 		s.baseline = h264enc.NewHub(h264enc.BrokerSource(broker), open, opt, logger.With("sub", "h264-baseline"))
 	}

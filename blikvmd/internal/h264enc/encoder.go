@@ -175,6 +175,10 @@ func (e *encoder) frame(f *stream.Frame) {
 	if d.Type == ratectl.Skip {
 		au = e.skip(d)
 	} else {
+		if l := e.h.opt.EngineLock; l != nil {
+			l.Lock()
+			defer l.Unlock()
+		}
 		if changed && !e.decode(f) {
 			return
 		}

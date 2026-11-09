@@ -16,6 +16,7 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264/h264test"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve/vetest"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -491,5 +492,127 @@ func TestJoinWithoutNewFrames(t *testing.T) {
 	want := picture(t, r.jpgs[aus[0].Capture.UnixNano()], 64, 48)
 	if len(got) != 1 || !bytes.Equal(got[0].Y, want.Y) || !bytes.Equal(got[0].Cb, want.Cb) {
 		t.Fatal("the IDR frame does not show the current picture")
+	}
+}
+
+// pacedJPEG captures a changed picture every period.
+type pacedJPEG struct {
+	imgs   [][]byte
+	period time.Duration
+	next   time.Time
+	i      int
+}
+
+func (p *pacedJPEG) Read(dst []byte, _ int) ([]byte, time.Time, error) {
+	if p.next.IsZero() {
+		p.next = time.Now()
+	}
+	p.next = p.next.Add(p.period)
+	time.Sleep(time.Until(p.next))
+	p.i++
+	return append(dst, p.imgs[p.i%len(p.imgs)]...), time.Now(), nil
+}
+func (p *pacedJPEG) Close() error { return nil }
+
+// TestTwoHubsShareTheEngine models a Main and a Constrained Baseline
+// viewer at once on one video engine that runs one job at a time, with
+// the board's per-frame costs (JPEG decode 11.2 ms, encode 7.7 ms) and a
+// changed picture at 30 fps: 37.8 ms of engine work per 33.3 ms frame.
+// Both hubs must fall to a lower frame rate by skipping frames, not by
+// queueing them: latency stays bounded and does not grow, neither hub
+// starves, and the stats show the reduced rate.
+func TestTwoHubsShareTheEngine(t *testing.T) {
+	if raceEnabled {
+		t.Skip("real-time test; the race detector distorts the timing")
+	}
+	if testing.Short() {
+		t.Skip("5 s real-time test")
+	}
+	var imgs [][]byte
+	for i := 0; i < 6; i++ {
+		imgs = append(imgs, h264test.JPEG(t, 64, 48, i))
+	}
+	broker := stream.NewBroker(func() (stream.Capturer, error) {
+		return &pacedJPEG{imgs: imgs, period: time.Second / 30}, nil
+	}, 0, time.Second, quiet)
+	broker.SetMaxFPS(30)
+	var engine sync.Mutex
+	open := func() (ve.Engine, error) {
+		return &vetest.Model{Complexity: 2e6, DecodeTime: 11200 * time.Microsecond, EncodeTime: 7700 * time.Microsecond, Engine: &engine}, nil
+	}
+	opt := Options{Entropy: h264.CABAC, Queue: 64, EngineLock: &sync.Mutex{}}
+	mainHub := NewHub(BrokerSource(broker), open, opt, quiet)
+	opt.Entropy = h264.CAVLC
+	baseHub := NewHub(BrokerSource(broker), open, opt, quiet)
+	type result struct {
+		n        int
+		lat      []time.Duration
+		first    time.Duration
+		last     time.Duration
+		maxDelay time.Duration
+	}
+	watch := func(h *Hub, out *result, done *sync.WaitGroup) {
+		defer done.Done()
+		v, _ := h.Join(0)
+		defer v.Close()
+		start := time.Now()
+		var early, late []time.Duration
+		for time.Since(start) < 5*time.Second {
+			select {
+			case au := <-v.C():
+				el := time.Since(start)
+				if el < time.Second {
+					continue
+				}
+				d := au.Encoded.Sub(au.Capture)
+				out.n++
+				out.lat = append(out.lat, d)
+				out.maxDelay = max(out.maxDelay, d)
+				if el < 2*time.Second {
+					early = append(early, d)
+				} else if el >= 4*time.Second {
+					late = append(late, d)
+				}
+			case <-time.After(time.Second):
+				return
+			}
+		}
+		mean := func(v []time.Duration) time.Duration {
+			var s time.Duration
+			for _, x := range v {
+				s += x
+			}
+			return s / time.Duration(max(1, len(v)))
+		}
+		out.first, out.last = mean(early), mean(late)
+	}
+	var mr, br result
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go watch(mainHub, &mr, &wg)
+	go watch(baseHub, &br, &wg)
+	time.Sleep(4500 * time.Millisecond)
+	ms, bs := mainHub.Stats(), baseHub.Stats()
+	wg.Wait()
+	for _, x := range []struct {
+		name string
+		r    result
+		st   Stats
+	}{{"main", mr, ms}, {"baseline", br, bs}} {
+		fps := float64(x.r.n) / 4
+		t.Logf("%s: %.1f fps (stats %.1f), capture to encoded mean %v in the 2nd second, %v in the 5th, max %v",
+			x.name, fps, x.st.FPS, x.r.first.Round(time.Millisecond), x.r.last.Round(time.Millisecond), x.r.maxDelay.Round(time.Millisecond))
+		if fps < 12 || fps > 29 {
+			t.Errorf("%s: %.1f fps; want a reduced rate without starving", x.name, fps)
+		}
+		if x.st.FPS > 29 || x.st.FPS < 12 {
+			t.Errorf("%s: stats show %.1f fps", x.name, x.st.FPS)
+		}
+		if x.r.maxDelay > 150*time.Millisecond {
+			t.Errorf("%s: capture to encoded reached %v", x.name, x.r.maxDelay)
+		}
+		if x.r.last > x.r.first+15*time.Millisecond {
+			t.Errorf("%s: latency grows from %v to %v", x.name, x.r.first, x.r.last)
+		}
 	}
 }
