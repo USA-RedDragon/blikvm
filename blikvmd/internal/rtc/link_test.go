@@ -77,7 +77,7 @@ func TestWebRTCLink(t *testing.T) {
 	model := &vetest.Model{Complexity: 4.8e6}
 	hub := h264enc.NewHub(src.open, func() (ve.Engine, error) { return model, nil },
 		h264enc.Options{Entropy: h264.CABAC, Queue: 16, MinBitrate: 500_000, MaxBitrate: 40_000_000}, quiet)
-	srv, err := New(Config{ProfileLevelID: "4d001f", Loopback: true, Log: quiet, MinBitrate: 500_000, MaxBitrate: 40_000_000})
+	srv, err := New(Config{Loopback: true, Log: quiet, MinBitrate: 500_000, MaxBitrate: 40_000_000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestWebRTCLink(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	sess, answer, err := srv.Answer(ctx, c.offer(t), hub, Rates{Ceiling: 40_000_000, Start: 3_000_000, Preset: "max"})
+	sess, answer, err := srv.Answer(ctx, c.offer(t), Hubs{Main: hub}, Rates{Ceiling: 40_000_000, Start: 3_000_000, Preset: "max"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,8 +36,6 @@ import (
 type Config struct {
 	// UDPPort, if not 0, carries all sessions on one UDP port.
 	UDPPort int
-	// ProfileLevelID is the SDP profile-level-id of the stream.
-	ProfileLevelID string
 	// MinBitrate and MaxBitrate bound the bandwidth estimate.
 	MinBitrate, MaxBitrate int
 	// FrameTransfer is the latency guard (see bwe.Config.FrameShare).
@@ -59,9 +57,6 @@ type Server struct {
 func New(cfg Config) (*Server, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
-	}
-	if cfg.ProfileLevelID == "" {
-		cfg.ProfileLevelID = "4d001f"
 	}
 	if cfg.MinBitrate <= 0 {
 		cfg.MinBitrate = 500_000
@@ -92,8 +87,8 @@ func (s *Server) Close() error {
 	return nil
 }
 
-func (s *Server) fmtp() string {
-	return "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=" + s.cfg.ProfileLevelID
+func fmtp(profileLevelID string) string {
+	return "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=" + profileLevelID
 }
 
 // skipInterface leaves out container and virtual bridges.
@@ -113,11 +108,11 @@ func (w slogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (s *Server) api(obs *twccObserver) (*webrtc.API, error) {
+func (s *Server) api(obs *twccObserver, profileLevelID string) (*webrtc.API, error) {
 	me := &webrtc.MediaEngine{}
 	if err := me.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
-			MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: s.fmtp(),
+			MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: fmtp(profileLevelID),
 			RTCPFeedback: []webrtc.RTCPFeedback{{Type: "ccm", Parameter: "fir"}, {Type: webrtc.TypeRTCPFBTransportCC}},
 		},
 		PayloadType: 102,
@@ -147,30 +142,6 @@ func (s *Server) api(obs *twccObserver) (*webrtc.API, error) {
 		se.SetICEUDPMux(s.mux)
 	}
 	return webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(reg), webrtc.WithSettingEngine(se)), nil
-}
-
-// offersProfile reports whether the offer has an H.264 format with the
-// profile_idc and constraint flags of profileLevelID (the level may differ,
-// as RFC 6184 allows) and packetization mode 1. pion also accepts a codec
-// that matches by name only, which would send Main to a Baseline decoder.
-func offersProfile(offer, profileLevelID string) bool {
-	want := "profile-level-id=" + strings.ToLower(profileLevelID[:4])
-	for _, l := range strings.Split(offer, "\n") {
-		l = strings.ToLower(strings.TrimSpace(l))
-		if !strings.HasPrefix(l, "a=fmtp:") {
-			continue
-		}
-		pm, pl := false, false
-		for _, kv := range strings.Split(l[strings.IndexByte(l, ' ')+1:], ";") {
-			kv = strings.TrimSpace(kv)
-			pm = pm || kv == "packetization-mode=1"
-			pl = pl || (strings.HasPrefix(kv, want) && len(kv) == len(want)+2)
-		}
-		if pm && pl {
-			return true
-		}
-	}
-	return false
 }
 
 // Session is one peer connection.
@@ -210,8 +181,14 @@ type Rates struct {
 
 // Answer creates a session for a browser offer that receives video, and
 // returns it with the answer SDP, which already holds all candidates. The
-// encoder starts when the connection is up.
-func (s *Server) Answer(ctx context.Context, offer string, hub *h264enc.Hub, r Rates) (*Session, string, error) {
+// session uses the hub of the best profile the browser offers (see
+// negotiate). The encoder starts when the connection is up.
+func (s *Server) Answer(ctx context.Context, offer string, hubs Hubs, r Rates) (*Session, string, error) {
+	pick, err := negotiate(offer, hubs)
+	if err != nil {
+		return nil, "", err
+	}
+	hub := pick.hub
 	if r.Ceiling <= 0 {
 		r.Ceiling = hub.Options().DefaultBitrate
 	}
@@ -219,7 +196,7 @@ func (s *Server) Answer(ctx context.Context, offer string, hub *h264enc.Hub, r R
 		r.Start = r.Ceiling
 	}
 	obs := &twccObserver{}
-	api, err := s.api(obs)
+	api, err := s.api(obs, pick.profileLevelID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -236,13 +213,10 @@ func (s *Server) Answer(ctx context.Context, offer string, hub *h264enc.Hub, r R
 		sess.Close()
 		return nil, "", err
 	}
-	if !offersProfile(offer, s.cfg.ProfileLevelID) {
-		return fail(fmt.Errorf("the browser does not offer H.264 profile %s with packetization-mode=1", s.cfg.ProfileLevelID[:4]))
-	}
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer}); err != nil {
 		return fail(fmt.Errorf("offer: %w", err))
 	}
-	sess.track, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: s.fmtp()}, "video", "blikvmd")
+	sess.track, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: fmtp(pick.profileLevelID)}, "video", "blikvmd")
 	if err != nil {
 		return fail(err)
 	}
@@ -309,6 +283,9 @@ func (c *Session) SetBitrate(bps int) {
 		v.SetLimit(e)
 	}
 }
+
+// Hub returns the encoder the session uses.
+func (c *Session) Hub() *h264enc.Hub { return c.hub }
 
 // Estimate returns the current link estimate in bit/s.
 func (c *Session) Estimate() int {
