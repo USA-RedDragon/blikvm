@@ -234,3 +234,6 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 #btn-audio svg { display: block; }
 #btn-audio .audio-on, #btn-audio.active .audio-off { display: none; }
 #btn-audio.active .audio-on { display: inline; }
+#btn-audio .audio-label { display: none; }
+.more-menu > #btn-audio { justify-content: flex-start; gap: 8px; }
+.more-menu > #btn-audio .audio-label { display: inline; }

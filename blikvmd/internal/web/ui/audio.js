@@ -412,6 +412,7 @@ const blikvmdAudio = {
     b.classList.toggle("active", this.on);
     b.setAttribute("aria-pressed", this.on ? "true" : "false");
     b.setAttribute("aria-label", label);
+    b.querySelector(".audio-label").textContent = this.on ? "Audio on" : "Audio off";
     b.title = this.error ? `${label} (audio: ${this.error})` : label;
     $("audio-volume").hidden = !this.on;
   },
