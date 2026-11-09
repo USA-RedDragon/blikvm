@@ -1247,7 +1247,7 @@ def last_resort():
 def no_dhcp_boot():
     log("boot with no DHCP server on the network")
     q = Qemu(dhcp=False, pcap=f"{WORK}/net-nodhcp.pcap")
-    start = q.mark()
+    start = 0
     try:
         q.expect(r"blikvm-slot: slot [AB] confirmed")
         t = timeline(q, start, BOOT_EVENTS)
@@ -1276,7 +1276,7 @@ def late_link_boot():
     log(f"boot with the Ethernet link coming up {LINK_DELAY} s after networking starts")
     pcap = f"{WORK}/net-late.pcap"
     q = Qemu(link=False, pcap=pcap)
-    start = q.mark()
+    start = 0
     try:
         q.expect(r"\* Starting networking")
         t_net = q.time_at(q.pos)
