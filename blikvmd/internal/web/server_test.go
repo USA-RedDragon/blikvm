@@ -508,6 +508,17 @@ func TestVideoEndpoints(t *testing.T) {
 	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/jpeg" || len(b) != 7 {
 		t.Fatalf("snapshot %d %d", resp.StatusCode, len(b))
 	}
+	rq, _ := http.NewRequest("GET", e.srv.URL+"/api/snapshot.jpg", nil)
+	rq.Header.Set("Range", "bytes=0-3")
+	resp, err = e.c.Do(rq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent || !bytes.Equal(part, b[:4]) {
+		t.Fatalf("snapshot range %d % x", resp.StatusCode, part)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", e.srv.URL+"/api/stream.mjpeg", nil)

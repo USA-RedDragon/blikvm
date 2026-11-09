@@ -2,6 +2,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"embed"
@@ -499,8 +500,10 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Content-Length", itoa(len(jpg)))
-	_, _ = w.Write(jpg)
+	w.Header().Set("Cache-Control", "no-store")
+	// ServeContent answers Range requests, which the browser uses for a
+	// small link probe.
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(jpg))
 }
 
 func (s *Server) handleATX(w http.ResponseWriter, r *http.Request) {
