@@ -228,3 +228,31 @@ func TestRTPClock(t *testing.T) {
 		t.Fatalf("drift: ts %d marker %v", ts-ts0, m)
 	}
 }
+
+func TestStartAudioAfterClose(t *testing.T) {
+	src := &source{subs: make(chan *sub, 4)}
+	hub := h264enc.NewHub(src.open, func() (ve.Engine, error) { return ve.NewSoft(), nil },
+		h264enc.Options{Entropy: h264.CABAC, Queue: 64}, quiet)
+	ahub := audio.NewHub(func() (audio.Source, error) { return audio.NewFakeSource(), nil }, audio.NewOpus,
+		audio.Options{IdleStop: 50 * time.Millisecond}, quiet)
+	srv, err := New(Config{Loopback: true, Log: quiet, Audio: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	c := newAudioClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sess, _, err := srv.Answer(ctx, c.offer(t), Hubs{Main: hub}, Rates{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.Close()
+	if err := sess.StartAudio(ahub, 0); err != ErrClosed {
+		t.Fatalf("StartAudio on a closed session: %v", err)
+	}
+	sess.Close()
+	if s := ahub.Stats(); s.Listeners != 0 {
+		t.Fatalf("listener leaked: %+v", s)
+	}
+}

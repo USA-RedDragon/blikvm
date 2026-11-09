@@ -90,6 +90,9 @@ func (c *Session) HasAudio() bool { return c.audio.track != nil }
 // track.
 var ErrNoAudioTrack = errors.New("the WebRTC session has no audio track")
 
+// ErrClosed is returned by StartAudio after the session closed.
+var ErrClosed = errors.New("the WebRTC session is closed")
+
 // AudioRTPTimestamp is the RTP timestamp of audio captured at t: the
 // capture time at 48 kHz, modulo 2^32, like RTPTimestamp for video.
 func AudioRTPTimestamp(t time.Time) uint32 { return uint32(t.UnixMicro() * 48 / 1000) }
@@ -99,6 +102,11 @@ func AudioRTPTimestamp(t time.Time) uint32 { return uint32(t.UnixMicro() * 48 / 
 func (c *Session) StartAudio(hub *audio.Hub, bitrate int) error {
 	if c.audio.track == nil {
 		return ErrNoAudioTrack
+	}
+	select {
+	case <-c.done:
+		return ErrClosed
+	default:
 	}
 	c.stopAudio()
 	l, err := hub.Join(audio.Opus, bitrate)
@@ -142,6 +150,7 @@ func (c *Session) stopAudio() {
 
 func (c *Session) sendAudio(l *audio.Listener, stop, done chan struct{}) {
 	defer close(done)
+	defer l.Close()
 	seq := uint16(randutil.NewMathRandomGenerator().Intn(1 << 16))
 	var ts rtpClock
 	for {
