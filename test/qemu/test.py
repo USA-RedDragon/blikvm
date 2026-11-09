@@ -300,6 +300,9 @@ def read_ab(img):
     return mtools(img, "mtype", "::/ab.env").replace("\0", "").strip()
 
 
+BUNDLE_FILES = ("root.sqfs", "Image", "board.dtb", "SHA256SUMS")
+
+
 def make_bundle(name, build_id=None, mutate=None, garbage=False):
     d = f"{WORK}/bundle-{name}"
     shutil.rmtree(d, ignore_errors=True)
@@ -329,7 +332,7 @@ def make_bundle(name, build_id=None, mutate=None, garbage=False):
 
 def push_bundle(d):
     sudo("rm -rf /data/update && mkdir -p /data/update")
-    for name in ("root.sqfs", "Image", "board.dtb", "SHA256SUMS"):
+    for name in BUNDLE_FILES:
         with open(f"{d}/{name}", "rb") as f:
             sudo(f"cat > /data/update/{name}", data=f.read())
 
@@ -338,6 +341,19 @@ def boot_slot(q, slot):
     m = q.expect(r"A/B: order ([AB] [AB]), A has (\d) attempts, B has (\d)")
     q.expect(rf"A/B: booting slot {slot}")
     return m.groups()
+
+
+def check_kernel_load(q, slot, what):
+    """Follow U-Boot from the kernel load to "Starting kernel" and check that
+    the kernel was loaded at a 2 MiB boundary and not moved."""
+    m = q.expect(rf"A/B: loading the slot {slot} kernel at 0x([0-9a-f]+)")
+    m2 = q.expect(r"Starting kernel")
+    with q.lock:
+        between = q.buf[m.end():m2.start()]
+    addr, secs = int(m.group(1), 16), q.time_at(m2.end()) - q.time_at(m.start())
+    check(f"{what}: U-Boot loads {slot}/Image at a 2 MiB boundary and does not move it",
+          addr % 0x200000 == 0 and "Moving Image" not in between,
+          f"at {addr:#x}, {secs:.2f} s to the kernel start, moved {'Moving Image' in between}")
 
 
 def prepare():
@@ -419,6 +435,9 @@ def first_boot(q):
     log("boot 1: fresh card")
     counts = boot_slot(q, "A")
     check("U-Boot read initial A/B state", counts == ("A B", "3", "3"), str(counts))
+    check_kernel_load(q, "A", "first boot")
+    m = q.expect(r"\* Bringing up the eth0 link")
+    link_at = m.start()
     q.expect(r"First boot: creating the data filesystem")
     q.expect(r"Importing SSH keys from the boot partition")
     q.expect(r"blikvm-slot: slot A confirmed")
@@ -430,6 +449,9 @@ def first_boot(q):
     rc, out = sudo("mkdir -p /run/t && mount -t vfat -o ro,iocharset=ascii /dev/vda1 /run/t && ls /run/t; umount /run/t", check_rc=False)
     check("the card key file was renamed after the import", "authorized_keys.imported" in out and "authorized_keys\n" not in out, out.replace("\n", " "))
 
+    with q.lock:
+        net_at = q.buf.find("* Starting networking", link_at)
+    check("the sysinit service brings the eth0 link up before networking starts", 0 <= link_at < net_at, f"{link_at} {net_at}")
     rc, out = ssh("rc-status -r")
     check("OpenRC reached the default runlevel", out.strip() == "default", out.strip())
     rc, out = ssh("for r in sysinit boot default; do rc-status $r; done")
@@ -554,8 +576,8 @@ def check_rootless():
     rc, out = ssh("if [ -e /dev/sun50i-ve ]; then stat -c '%U:%G %a' /dev/sun50i-ve; else echo absent; fi")
     check("the video engine node is root:blikvmd 660 when it exists",
           out.strip() in ("absent", "root:blikvmd 660"), out.strip())
-    rc, out = ssh("cat /proc/sys/kernel/hotplug; rc-service blikvmd-prepare status")
-    check("mdev is the hotplug helper and blikvmd-prepare ran", out.startswith("/sbin/mdev") and "started" in out,
+    rc, out = ssh("cat /proc/sys/kernel/hotplug; rc-service blikvmd-prepare status; rc-service blikvmd-gadget status")
+    check("mdev is the hotplug helper and blikvmd-prepare and blikvmd-gadget ran", out.startswith("/sbin/mdev") and out.count("started") == 2,
           out.strip().replace("\n", "; "))
     rc, out = ssh("stat -c '%F %U:%G %a' /run/blikvm/reboot; rc-service blikvm-reboot status")
     check("the reboot FIFO is root:blikvmd 620 and its helper runs",
@@ -575,6 +597,8 @@ def reboot_via_helper(q):
     sudo("sudo -u blikvmd sh -c 'printf \"reboot\\n\" > /run/blikvm/reboot'", check_rc=False)
     q.expect(r"U-Boot 20\d\d", timeout=300)
     REBOOT_PROBE = Probe()
+    global STARTUP_PROBE
+    STARTUP_PROBE = StartupProbe()
     check("a request from the blikvmd user reboots through the helper", True, "")
 
 
@@ -597,28 +621,31 @@ BOOT_EVENTS = [
     ("U-Boot", r"U-Boot 20\d\d"),
     ("kernel", r"Starting kernel"),
     ("OpenRC", r"OpenRC [\d.]+ is starting up"),
+    ("eth0 link up", r"\* Bringing up the eth0 link \.\.\. \["),
     ("/data checked", r"Checking /dev/vda4 \.\.\. \["),
     ("/data mounted", r"Mounting /dev/vda4 on /data \.\.\. \["),
     ("networking starts", r"\* Starting networking"),
     ("networking done", r"eth0 \.\.\.(?:[^\n]*\n)*?[^\n]*\[ (?:ok|!!) \]"),
     ("default runlevel", r"\* Starting blikvm-reboot"),
-    ("blikvmd-prepare done", r"Setting up the USB gadget for blikvmd \.\.\.(?:[^\n]*\n)*?[^\n]*\[ (?:ok|!!) \]"),
     ("blikvmd started", r"\* Starting blikvmd \.\.\. \[ ok \]"),
+    ("gadget-up done", r"Setting up the USB gadget for blikvmd \.\.\.(?:[^\n]*\n)*?[^\n]*\[ (?:ok|!!) \]"),
     ("sshd started", r"\* Starting sshd \.\.\. \[ ok \]"),
     ("slot confirmed", r"slot [AB] confirmed"),
 ]
 
 
 def timeline(q, start, events):
-    """Find each event in order on the serial log after start; return {name: wall-clock time}."""
+    """Find the first event on the serial log after start, then each other
+    event after the first; return {name: wall-clock time}."""
     with q.lock:
         buf = q.buf
-    out, pos = {}, start
+    out, pos, anchored = {}, start, False
     for name, rx in events:
         m = re.compile(rx).search(buf, pos)
         if m:
             out[name] = q.time_at(m.end())
-            pos = m.end()
+            if not anchored:
+                pos, anchored = m.start(), True
     return out
 
 
@@ -659,6 +686,44 @@ class Probe:
         self.t.join()
 
 
+class StartupProbe:
+    """Log in as soon as HTTPS answers and record the hardware startup
+    states from /api/status: the first answer, and when no part is still
+    starting."""
+
+    def __init__(self, timeout=BOOT_TIMEOUT):
+        self.first = self.first_parts = self.settled = None
+        self.parts = []
+        self.end = time.time() + timeout
+        self.t = threading.Thread(target=self._run, daemon=True)
+        self.t.start()
+
+    def _run(self):
+        w = None
+        while time.time() < self.end and self.settled is None:
+            try:
+                if w is None:
+                    w = Web()
+                    if w.login(PASSWORD)[0] != 200:
+                        w = None
+                if w is not None:
+                    st, j = w.req("GET", "/api/status", timeout=5)
+                    if st == 200:
+                        self.parts = j.get("startup") or []
+                        if self.first is None:
+                            self.first, self.first_parts = time.time(), self.parts
+                        if not any(p.get("state") == "starting" for p in self.parts):
+                            self.settled = time.time()
+                    elif st == 401:
+                        w = None
+            except (OSError, http.client.HTTPException):
+                w = None
+            time.sleep(0.2)
+
+    def wait(self):
+        self.t.join()
+
+
 TIMINGS = []
 
 
@@ -668,6 +733,21 @@ def report(title, t0, times):
         lines.append(f"  {t - t0:7.2f} s  {name}")
     TIMINGS.append("\n".join(lines))
     log("timing " + "\n".join(lines))
+
+
+def pcap_frames(path):
+    """The frames in a capture."""
+    import struct
+    with open(path, "rb") as f:
+        data = f.read()
+    pos, out = 24, []
+    while pos + 16 <= len(data):
+        incl = struct.unpack_from("<I", data, pos + 8)[0]
+        if pos + 16 + incl > len(data):
+            break
+        out.append(data[pos + 16:pos + 16 + incl])
+        pos += 16 + incl
+    return out
 
 
 def first_packet_time(path):
@@ -815,9 +895,22 @@ def second_boot(q, key1):
         boot["SSH answers"] = REBOOT_PROBE.ssh
     if REBOOT_PROBE.https:
         boot["HTTPS answers"] = REBOOT_PROBE.https
+    STARTUP_PROBE.wait()
+    sp = STARTUP_PROBE
+    if sp.first:
+        boot["first /api/status"] = sp.first
+    if sp.settled:
+        boot["hardware settled"] = sp.settled
     if "U-Boot" in boot:
         report("boot 2 (U-Boot at 0)", boot["U-Boot"], boot)
     check("after a reboot SSH and HTTPS both answer", REBOOT_PROBE.ssh and REBOOT_PROBE.https, "")
+    starting = [p["name"] for p in sp.first_parts or [] if p.get("state") == "starting"]
+    check("blikvmd answers HTTPS and /api/status while the hardware is still starting",
+          REBOOT_PROBE.https and sp.first and sp.settled and REBOOT_PROBE.https < sp.settled and "usb" in starting,
+          f"starting at the first status: {starting}; then {sp.parts}")
+    final = {p["name"]: p.get("state") for p in sp.parts}
+    check("without a USB device controller, ATX lines or a screen, those parts end up unavailable, not stuck starting",
+          final.get("usb") == "unavailable" and "starting" not in final.values(), str(sp.parts))
     check_dhcp_after_reboot(*DHCP_MARK)
     rc, out = ssh("cat /data/persist-test")
     check("/data content survives a reboot", out.strip() == "persist-123", out.strip())
@@ -1107,7 +1200,7 @@ def update_to_b(q, key):
     import tarfile
     tar = f"{WORK}/update.tar"
     with tarfile.open(tar, "w", format=tarfile.USTAR_FORMAT) as t:
-        for name in ("root.sqfs", "Image", "board.dtb", "SHA256SUMS"):
+        for name in BUNDLE_FILES:
             t.add(f"{d}/{name}", arcname=name)
     with open(tar, "rb") as f:
         body = f.read()
@@ -1131,6 +1224,7 @@ def update_to_b(q, key):
     check("the update bundle upload is accepted", st == 202, f"{st} {j}")
     counts = boot_slot(q, "B")
     check("U-Boot booted the new slot B", counts == ("B A", "3", "3"), str(counts))
+    check_kernel_load(q, "B", "after the update")
     q.expect(r"blikvm-slot: slot B confirmed")
     wait_ssh()
     rc, out = ssh("cat /etc/blikvm-release; grep ' / ' /proc/mounts")
@@ -1317,6 +1411,42 @@ def late_link_boot():
             q.proc.kill()
 
 
+AUTONEG = 2.0
+
+
+def autoneg_boot():
+    log(f"boot with the link coming up {AUTONEG} s after the early eth0 link-up, as the board's PHY does")
+    pcap = f"{WORK}/net-autoneg.pcap"
+    q = Qemu(link=False, pcap=pcap)
+    try:
+        q.expect(r"\* Bringing up the eth0 link")
+        t_up = q.time_at(q.pos)
+        time.sleep(max(0.0, t_up + AUTONEG - time.time()))
+        t_on = time.time()
+        q.set_link(True)
+        q.expect(r"\* Starting networking")
+        early = len(pcap_frames(pcap))
+        check("eth0 sends frames (IPv6) before networking starts, so the early link-up set it up",
+              early > 0, f"{early} frames before networking")
+        q.expect(r"blikvm-slot: slot [AB] confirmed")
+        wait_ssh()
+        t_first = first_packet_time(pcap)
+        acks = dhcp_server_times(pcap, 5)
+        t = timeline(q, 0, BOOT_EVENTS)
+        t["link up"] = t_on
+        if acks and t_first:
+            t["DHCP ACK"] = t_on + acks[0] - t_first
+        report(f"boot with the link up {AUTONEG} s after the early link-up (U-Boot at 0)", t["U-Boot"], t)
+        lease = t.get("DHCP ACK", 1e9) - t.get("networking starts", 0)
+        check(f"with the early link-up the lease arrives less than {AUTONEG} s after networking starts",
+              lease < AUTONEG, f"{lease:.2f} s")
+        sudo("poweroff", check_rc=False)
+        q.wait_exit()
+    finally:
+        if q.proc.poll() is None:
+            q.proc.kill()
+
+
 def main():
     prepare()
     log(f"initial ab.env: {read_ab(CARD)!r}")
@@ -1340,6 +1470,7 @@ def main():
         check("clean power-off", q.proc.returncode == 0, str(q.proc.returncode))
         no_dhcp_boot()
         late_link_boot()
+        autoneg_boot()
     except Exception as e:
         check("test run completed", False, repr(e))
     finally:
