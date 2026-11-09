@@ -7,6 +7,7 @@ import (
 	"image/jpeg"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -577,14 +578,15 @@ func TestTwoHubsShareTheEngine(t *testing.T) {
 				return
 			}
 		}
-		mean := func(v []time.Duration) time.Duration {
-			var s time.Duration
-			for _, x := range v {
-				s += x
+		median := func(v []time.Duration) time.Duration {
+			if len(v) == 0 {
+				return 0
 			}
-			return s / time.Duration(max(1, len(v)))
+			v = slices.Clone(v)
+			slices.Sort(v)
+			return v[len(v)/2]
 		}
-		out.first, out.last = mean(early), mean(late)
+		out.first, out.last = median(early), median(late)
 	}
 	var mr, br result
 	var wg sync.WaitGroup
@@ -600,7 +602,7 @@ func TestTwoHubsShareTheEngine(t *testing.T) {
 		st   Stats
 	}{{"main", mr, ms}, {"baseline", br, bs}} {
 		fps := float64(x.r.n) / 4
-		t.Logf("%s: %.1f fps (stats %.1f), capture to encoded mean %v in the 2nd second, %v in the 5th, max %v",
+		t.Logf("%s: %.1f fps (stats %.1f), capture to encoded median %v in the 2nd second, %v in the 5th, max %v",
 			x.name, fps, x.st.FPS, x.r.first.Round(time.Millisecond), x.r.last.Round(time.Millisecond), x.r.maxDelay.Round(time.Millisecond))
 		if fps < 12 || fps > 29 {
 			t.Errorf("%s: %.1f fps; want a reduced rate without starving", x.name, fps)
@@ -611,7 +613,10 @@ func TestTwoHubsShareTheEngine(t *testing.T) {
 		if x.r.maxDelay > 150*time.Millisecond {
 			t.Errorf("%s: capture to encoded reached %v", x.name, x.r.maxDelay)
 		}
-		if x.r.last > x.r.first+15*time.Millisecond {
+		// Medians and a 25 ms margin: scheduler jitter moves single frames
+		// by several milliseconds, a growing queue moves the median by a
+		// frame period (33 ms) or more.
+		if x.r.last > x.r.first+25*time.Millisecond {
 			t.Errorf("%s: latency grows from %v to %v", x.name, x.r.first, x.r.last)
 		}
 	}
