@@ -67,7 +67,6 @@ type Broker struct {
 	mu      sync.Mutex
 	subs    map[*Sub]struct{}
 	running bool
-	wake    chan struct{}
 	latest  *Frame
 	stats   Stats
 	window  []sample
@@ -289,12 +288,18 @@ func (b *Broker) run() {
 	}
 }
 
+// pacer is the per-capture state of loop: the last sent frame and the
+// publish slots of the viewers and of SubscribeAll subscribers.
+type pacer struct {
+	prev                                []byte
+	same                                int
+	lastSent, lastCap, nextPub, nextAll time.Time
+	capPeriod                           time.Duration
+	seq                                 uint64
+}
+
 func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
-	var prev []byte
-	same := 0
-	var lastSent, lastCap, nextPub, nextAll time.Time
-	var capPeriod time.Duration
-	var seq uint64
+	var p pacer
 	timeouts := 0
 	for {
 		if b.idleFor(idleSince, b.idleStop) {
@@ -325,90 +330,105 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 			continue
 		}
 		now := time.Now()
-		if !lastCap.IsZero() {
-			capPeriod = (3*capPeriod + now.Sub(lastCap)) / 4
+		send, paced, equal := b.decide(&p, data, now)
+		b.publish(dev, &p, data, at, now, send, paced, equal)
+	}
+}
+
+// decide reports whether the frame captured at now goes to the viewers,
+// whether it waits for the next publish slot (paced), and whether it
+// equals the last sent frame.
+func (b *Broker) decide(p *pacer, data []byte, now time.Time) (send, paced, equal bool) {
+	if !p.lastCap.IsZero() {
+		p.capPeriod = (3*p.capPeriod + now.Sub(p.lastCap)) / 4
+	}
+	p.lastCap = now
+	send = b.interval == 0 || p.nextPub.IsZero() || !now.Before(p.nextPub.Add(-p.capPeriod/2))
+	paced = !send
+	equal = send && p.prev != nil && bytes.Equal(p.prev, data)
+	if equal && b.dropSame > 0 {
+		if p.same < b.dropSame && now.Sub(p.lastSent) < KeepAlive {
+			p.same++
+			send = false
+		} else {
+			p.same = 0
 		}
-		lastCap = now
-		send := b.interval == 0 || nextPub.IsZero() || !now.Before(nextPub.Add(-capPeriod/2))
-		paced := !send
-		equal := send && prev != nil && bytes.Equal(prev, data)
-		if equal && b.dropSame > 0 {
-			if same < b.dropSame && now.Sub(lastSent) < KeepAlive {
-				same++
-				send = false
+	} else if send {
+		p.same = 0
+	}
+	if send {
+		p.prev = data
+		p.lastSent = now
+		if b.interval > 0 {
+			if p.nextPub.IsZero() || now.Sub(p.nextPub) > b.interval {
+				p.nextPub = now.Add(b.interval)
 			} else {
-				same = 0
-			}
-		} else if send {
-			same = 0
-		}
-		if send {
-			prev = data
-			lastSent = now
-			if b.interval > 0 {
-				if nextPub.IsZero() || now.Sub(nextPub) > b.interval {
-					nextPub = now.Add(b.interval)
-				} else {
-					nextPub = nextPub.Add(b.interval)
-				}
+				p.nextPub = p.nextPub.Add(b.interval)
 			}
 		}
-		b.mu.Lock()
-		age := time.Duration(0)
-		if !at.IsZero() && !at.After(now) {
-			age = now.Sub(at)
+	}
+	return send, paced, equal
+}
+
+// advanceAll moves the SubscribeAll publish slot past now.
+func (p *pacer) advanceAll(now time.Time, interval time.Duration) {
+	if interval > 0 {
+		if p.nextAll.IsZero() || now.Sub(p.nextAll) > interval {
+			p.nextAll = now.Add(interval)
+		} else {
+			p.nextAll = p.nextAll.Add(interval)
 		}
-		if sc, ok := dev.(interface{ Stale() uint64 }); ok {
-			b.stats.StaleSkipped = sc.Stale()
-		}
-		b.window = append(b.window, sample{t: now, size: len(data), sent: send, age: age})
-		if len(b.window) > 60 {
-			b.window = b.window[len(b.window)-60:]
-		}
-		if len(data) > b.stats.MaxFrameSize {
-			b.stats.MaxFrameSize = len(data)
-		}
-		if at.IsZero() || at.After(now) {
-			at = now
-		}
-		// A dropped identical frame does not use up the viewers' slot, so
-		// that a change right after it is sent at once. SubscribeAll
-		// subscribers get those frames on their own slots, at most at the
-		// configured rate.
-		allSlot := b.interval == 0 || nextAll.IsZero() || !now.Before(nextAll.Add(-capPeriod/2))
-		advanceAll := func() {
-			if b.interval > 0 {
-				if nextAll.IsZero() || now.Sub(nextAll) > b.interval {
-					nextAll = now.Add(b.interval)
-				} else {
-					nextAll = nextAll.Add(b.interval)
-				}
-			}
-		}
-		if !send {
-			if !paced {
-				b.stats.Dropped++
-				if allSlot {
-					advanceAll()
-					f := &Frame{Data: data, Seq: seq, Time: at, Dequeued: now, Dup: true}
-					for s := range b.subs {
-						if s.all {
-							s.offer(f)
-						}
+	}
+}
+
+// publish records the frame in the stats and hands it to the subscribers
+// that take it.
+func (b *Broker) publish(dev Capturer, p *pacer, data []byte, at, now time.Time, send, paced, equal bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	age := time.Duration(0)
+	if !at.IsZero() && !at.After(now) {
+		age = now.Sub(at)
+	}
+	if sc, ok := dev.(interface{ Stale() uint64 }); ok {
+		b.stats.StaleSkipped = sc.Stale()
+	}
+	b.window = append(b.window, sample{t: now, size: len(data), sent: send, age: age})
+	if len(b.window) > 60 {
+		b.window = b.window[len(b.window)-60:]
+	}
+	if len(data) > b.stats.MaxFrameSize {
+		b.stats.MaxFrameSize = len(data)
+	}
+	if at.IsZero() || at.After(now) {
+		at = now
+	}
+	// A dropped identical frame does not use up the viewers' slot, so
+	// that a change right after it is sent at once. SubscribeAll
+	// subscribers get those frames on their own slots, at most at the
+	// configured rate.
+	allSlot := b.interval == 0 || p.nextAll.IsZero() || !now.Before(p.nextAll.Add(-p.capPeriod/2))
+	if !send {
+		if !paced {
+			b.stats.Dropped++
+			if allSlot {
+				p.advanceAll(now, b.interval)
+				f := &Frame{Data: data, Seq: p.seq, Time: at, Dequeued: now, Dup: true}
+				for s := range b.subs {
+					if s.all {
+						s.offer(f)
 					}
 				}
 			}
-			b.mu.Unlock()
-			continue
 		}
-		advanceAll()
-		seq++
-		f := &Frame{Data: data, Seq: seq, Time: at, Dequeued: now, Dup: equal}
-		b.latest = f
-		for s := range b.subs {
-			s.offer(f)
-		}
-		b.mu.Unlock()
+		return
+	}
+	p.advanceAll(now, b.interval)
+	p.seq++
+	f := &Frame{Data: data, Seq: p.seq, Time: at, Dequeued: now, Dup: equal}
+	b.latest = f
+	for s := range b.subs {
+		s.offer(f)
 	}
 }
 
