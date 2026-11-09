@@ -259,11 +259,20 @@ The video menu in the top bar picks MJPEG (the default, the capture unchanged), 
 
 ### WebRTC
 
-The WebRTC session lives as long as the WebSocket that made it, so only a logged in user with the CSRF token can open one. blikvmd answers a receive-only video offer with one H.264 track (`profile-level-id` 4d001f for `main`, 42e01f for `baseline`, `packetization-mode=1`). Only host candidates are gathered (no STUN or TURN), mDNS is not used, and container and VPN interfaces are left out; a browser that hides its own address behind an mDNS name still connects, because blikvmd learns the peer address from the connectivity checks. Set `udp_port` to use one fixed UDP port for all sessions, for example for a firewall rule.
+The WebRTC session lives as long as the WebSocket that made it, so only a logged in user with the CSRF token can open one. blikvmd answers a receive-only video offer with one H.264 track (`packetization-mode=1`; the profile is chosen per browser, see below). Only host candidates are gathered (no STUN or TURN), mDNS is not used, and container and VPN interfaces are left out; a browser that hides its own address behind an mDNS name still connects, because blikvmd learns the peer address from the connectivity checks. Set `udp_port` to use one fixed UDP port for all sessions, for example for a firewall rule.
 
 PLI and FIR from the browser ask for an IDR frame. NACK retransmission is on. The RTP timestamp of a frame is its capture time in the server clock at 90 kHz (modulo 2^32), so a browser can read the capture time from `requestVideoFrameCallback` metadata (`rtpTimestamp`) for the latency readout. Link adaptation uses transport-wide congestion control feedback (`transport-cc`, which browsers send every 50 to 100 ms): blikvmd records when each packet left and reads when it arrived, which gives the standing queue, the loss and the link rate inside frames, the same signals as the WebSocket path. GCC is not used: on unpaced frame bursts its delay detector raises false alarms, and it does not see a queue that is full and no longer grows.
 
-Firefox's WebRTC decoder may not decode Main profile; use `profile = "baseline"` for it.
+Each WebRTC viewer gets the best H.264 profile its browser offers with packetization mode 1, and the answer uses the browser's own `profile-level-id`:
+
+| Browser | H.264 it offers | Stream it gets |
+| --- | --- | --- |
+| Chrome, Edge | Constrained Baseline, Baseline, Main (and High 4:4:4) | Main |
+| Safari | High, Constrained Baseline | Main (a High decoder decodes Main) |
+| Firefox with OpenH264 | Constrained Baseline | Constrained Baseline |
+| Firefox without OpenH264 | none | refused: enable the OpenH264 plugin, or use WebCodecs or MJPEG |
+
+With `profile = "main"`, a second encoder makes Constrained Baseline (CAVLC) for the viewers whose browser has no Main. It runs only while such a viewer is connected, in its own video engine session, and decodes each JPEG frame itself (a surface cannot be shared between sessions). While Main and Constrained Baseline viewers watch at the same time, the engine does two JPEG decodes and two encodes per frame, about 42 ms on the board's measured 13 + 8 ms per stream, so each stream can fall below 30 fps (estimate; the engine runs one job at a time). Offers with packetization mode 0 only are refused: that mode needs every slice to fit one packet, and the engine codes one slice per picture. With `profile = "baseline"` every viewer gets Constrained Baseline from one encoder.
 
 ## Security model
 
