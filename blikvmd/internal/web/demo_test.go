@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -96,7 +97,8 @@ func (o originToHTTPS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // admin / demo-password. The audio is a quiet tone with a click at every
 // whole second, when the picture flashes white; with ?audiotest in the URL
 // the page records each click's capture-to-heard latency in
-// blikvmdAudio.clicks.
+// blikvmdAudio.clicks. BLIKVMD_UI_DEMO_PPM makes the fake audio clock run
+// that many parts per million fast (or slow, if negative).
 func TestUIDemo(t *testing.T) {
 	addr := os.Getenv("BLIKVMD_UI_DEMO")
 	if addr == "" {
@@ -123,7 +125,11 @@ func TestUIDemo(t *testing.T) {
 		H264Presets: map[string]int{"default": 50_000_000, "low": 8_000_000, "high": 20_000_000}, H264FrameTransfer: 8 * time.Millisecond,
 		HID: hid.NewController(&rec{}, &rec{}, nil, 0), USBState: func() string { return "configured" },
 		USBBus: demoBus, PasteLayout: "de",
-		Audio: audio.NewHub(func() (audio.Source, error) { return audio.NewFakeSource(), nil }, audio.NewOpus, audio.Options{}, quiet),
+		Audio: audio.NewHub(func() (audio.Source, error) {
+			f := audio.NewFakeSource()
+			f.PPM, _ = strconv.ParseFloat(os.Getenv("BLIKVMD_UI_DEMO_PPM"), 64)
+			return f, nil
+		}, audio.NewOpus, audio.Options{}, quiet),
 	})
 	defer s.Close()
 	t.Logf("serving the UI demo on http://%s/ (admin / demo-password)", addr)
