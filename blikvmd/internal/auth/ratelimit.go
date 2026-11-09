@@ -138,12 +138,20 @@ func (l *Limiter) fail(key string, now time.Time) {
 	}
 }
 
-// Success clears the record for key.
+// Success clears the record for key. A key that shares the overflow entry
+// takes back the failure that Attempt counted for it, so successful logins
+// do not lock out the other new keys.
 func (l *Limiter) Success(key string) {
 	key = limitKey(key)
 	l.mu.Lock()
-	delete(l.m, key)
-	l.mu.Unlock()
+	defer l.mu.Unlock()
+	if _, ok := l.m[key]; ok {
+		delete(l.m, key)
+		return
+	}
+	if e := l.m[overflowKey]; e != nil && len(e.fails) > 0 {
+		e.fails = e.fails[:len(e.fails)-1]
+	}
 }
 
 // maybeSweep removes stale entries, at most once per sweepEvery, or once

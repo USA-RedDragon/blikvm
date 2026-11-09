@@ -44,3 +44,17 @@ func TestLimiterIPv6Prefix(t *testing.T) {
 		t.Fatal("IPv4 key locked out")
 	}
 }
+
+func TestOverflowSuccessesDoNotLockOut(t *testing.T) {
+	l := NewLimiter(5, 5*time.Minute, time.Minute)
+	for i := 0; i < maxLimitEntries; i++ {
+		l.Attempt(fmt.Sprintf("192.0.%d.%d", i/256, i%256))
+	}
+	for i := 0; i < 20; i++ {
+		ip := fmt.Sprintf("198.51.100.%d", i)
+		if ok, _ := l.Attempt(ip); !ok {
+			t.Fatalf("login %d from a new address refused while the map is full", i)
+		}
+		l.Success(ip)
+	}
+}
