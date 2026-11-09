@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/bwe"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
@@ -373,10 +374,11 @@ func (c *Session) join() {
 }
 
 // RTPTimestamp returns the RTP timestamp of a frame captured at t: the
-// capture time in the server clock at 90 kHz, modulo 2^32. A browser can
-// take the capture time back from it (requestVideoFrameCallback gives the
-// rtpTimestamp) for the capture-to-display latency.
-func RTPTimestamp(t time.Time) uint32 { return uint32(t.UnixMicro() * 9 / 100) }
+// capture time on the process time base (see package clock) at 90 kHz,
+// modulo 2^32. A browser can take the capture time back from it
+// (requestVideoFrameCallback gives the rtpTimestamp) for the
+// capture-to-display latency.
+func RTPTimestamp(t time.Time) uint32 { return uint32(clock.Micros(t) * 9 / 100) }
 
 // rtpMTU is the largest RTP payload; it leaves room for the header,
 // extensions and SRTP on a 1500 byte path.

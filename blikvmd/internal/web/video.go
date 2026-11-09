@@ -10,6 +10,7 @@ import (
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/bwe"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
 	"github.com/coder/websocket"
@@ -53,8 +54,8 @@ func AppendVideoHeader(b []byte, au *h264enc.AccessUnit, sent time.Time) []byte 
 	}
 	b = append(b, VideoFrameVersion, flags, byte(au.QP), 0)
 	b = binary.BigEndian.AppendUint32(b, uint32(au.Seq))
-	b = binary.BigEndian.AppendUint64(b, uint64(au.Capture.UnixMicro()))
-	b = binary.BigEndian.AppendUint64(b, uint64(sent.UnixMicro()))
+	b = binary.BigEndian.AppendUint64(b, uint64(clock.Micros(au.Capture)))
+	b = binary.BigEndian.AppendUint64(b, uint64(clock.Micros(sent)))
 	b = binary.BigEndian.AppendUint64(b, uint64(unixMicro(au.Dequeued)))
 	return binary.BigEndian.AppendUint64(b, uint64(unixMicro(au.Encoded)))
 }
@@ -63,7 +64,7 @@ func unixMicro(t time.Time) int64 {
 	if t.IsZero() {
 		return 0
 	}
-	return t.UnixMicro()
+	return clock.Micros(t)
 }
 
 type videoIn struct {
@@ -300,7 +301,7 @@ func (v *videoConn) started() bool { return v.viewer != nil || v.rtc != nil }
 func (v *videoConn) handle(m videoIn) bool {
 	switch m.T {
 	case "ping":
-		return v.send(map[string]any{"t": "pong", "id": m.ID, "server_us": time.Now().UnixMicro()}) == nil
+		return v.send(map[string]any{"t": "pong", "id": m.ID, "server_us": clock.NowMicros()}) == nil
 	case "webcodecs":
 		name, b, ok := v.s.presetBitrate(m.Preset)
 		if !ok {

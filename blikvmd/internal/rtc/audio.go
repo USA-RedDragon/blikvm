@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/audio"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 	"github.com/pion/randutil"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
@@ -95,7 +96,7 @@ var ErrClosed = errors.New("the WebRTC session is closed")
 
 // AudioRTPTimestamp is the RTP timestamp of audio captured at t: the
 // capture time at 48 kHz, modulo 2^32, like RTPTimestamp for video.
-func AudioRTPTimestamp(t time.Time) uint32 { return uint32(t.UnixMicro() * 48 / 1000) }
+func AudioRTPTimestamp(t time.Time) uint32 { return uint32(clock.Micros(t) * 48 / 1000) }
 
 // StartAudio sends the hub's Opus packets on the audio track at bitrate
 // bit/s (0 for the default) until StopAudio.
@@ -171,7 +172,7 @@ func (c *Session) sendAudio(l *audio.Listener, stop, done chan struct{}) {
 		}
 		now := time.Now()
 		c.audio.mu.Lock()
-		c.audio.clock = AudioClock{RTP: stamp, CaptureUs: p.Capture.UnixMicro()}
+		c.audio.clock = AudioClock{RTP: stamp, CaptureUs: clock.Micros(p.Capture)}
 		c.audio.window = append(c.audio.window, audioSample{now, len(p.Data) + 60})
 		for len(c.audio.window) > 1 && now.Sub(c.audio.window[0].t) > time.Second {
 			c.audio.window = c.audio.window[1:]

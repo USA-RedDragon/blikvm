@@ -3,6 +3,8 @@ package bwe
 import (
 	"sort"
 	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 )
 
 // Arrival is a receiver report for one frame, in the receiver's clock
@@ -131,7 +133,7 @@ func (l *FrameLog) Report(now time.Time, arr []Arrival) (queue time.Duration, ok
 		if f.at.Before(l.exemptEnd) {
 			continue
 		}
-		minDelay = min(minDelay, a.Header-f.at.UnixMicro())
+		minDelay = min(minDelay, a.Header-clock.Micros(f.at))
 		ok = true
 	}
 	if len(rates) > 0 {

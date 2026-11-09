@@ -288,6 +288,8 @@ A frame is two binary messages: a 40-byte header, then the access unit as an Ann
 | 24 | 8 | Time the frame was read from the capture device (as `X-Dequeue-Time`), or 0 |
 | 32 | 8 | Time the encoder finished the frame, or 0 |
 
+The server clock in these headers, in the MJPEG part headers, in `server_us` of every `pong`, in `audio_clock` and in the RTP timestamps is the wall clock when blikvmd started plus the monotonic time since then. A step of the wall clock (ntpd at boot, a manual `date`) therefore does not move it, so a step does not look like a queue on the link to the rate control. It can be off the wall clock by the size of such a step until blikvmd restarts; the page only compares it with itself and with `server_us`.
+
 WebCodecs needs a secure context, which the HTTPS origin gives. A write that blocks for 100 ms, three frames waiting for the socket, or a queue overflow count as sender backlog.
 
 ### Browser

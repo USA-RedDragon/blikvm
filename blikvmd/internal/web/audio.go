@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/audio"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 	"github.com/coder/websocket"
 )
 
@@ -56,8 +57,8 @@ func AppendAudioHeader(b []byte, p *audio.Packet, gap bool, sent time.Time) []by
 	b = append(b, AudioPacketVersion, flags)
 	b = binary.BigEndian.AppendUint16(b, uint16(p.Samples))
 	b = binary.BigEndian.AppendUint32(b, uint32(p.Seq))
-	b = binary.BigEndian.AppendUint64(b, uint64(p.Capture.UnixMicro()))
-	return binary.BigEndian.AppendUint64(b, uint64(sent.UnixMicro()))
+	b = binary.BigEndian.AppendUint64(b, uint64(clock.Micros(p.Capture)))
+	return binary.BigEndian.AppendUint64(b, uint64(clock.Micros(sent)))
 }
 
 type audioIn struct {
@@ -167,7 +168,7 @@ func (s *Server) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 		}
 		switch m.T {
 		case "ping":
-			if a.send(map[string]any{"t": "pong", "id": m.ID, "server_us": time.Now().UnixMicro()}) != nil {
+			if a.send(map[string]any{"t": "pong", "id": m.ID, "server_us": clock.NowMicros()}) != nil {
 				return
 			}
 		case "start":

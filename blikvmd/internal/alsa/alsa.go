@@ -404,19 +404,21 @@ func (c *Capture) Read(buf []int16) (int, time.Time, error) {
 			return 0, time.Time{}, c.fault("status", err)
 		}
 		left := (st.HwPtr + c.boundary - st.ApplPtr) % c.boundary
-		at := c.wall(st.Tstamp) - time.Duration(float64(left+uint64(n))/float64(c.cfg.Rate)*float64(time.Second))
-		return n, time.Unix(0, int64(at)), nil
+		at := c.wall(st.Tstamp).Add(-time.Duration(float64(left+uint64(n)) / float64(c.cfg.Rate) * float64(time.Second)))
+		return n, at, nil
 	}
 }
 
-// wall converts a CLOCK_MONOTONIC timestamp to Unix nanoseconds.
-func (c *Capture) wall(ts timespec) time.Duration {
+// wall converts a CLOCK_MONOTONIC timestamp to a time.Time. The result
+// keeps the monotonic reading of now, so a later wall clock step does not
+// move it against other capture times.
+func (c *Capture) wall(ts timespec) time.Time {
 	now, mono := c.now()
 	t := time.Duration(ts.Sec)*time.Second + time.Duration(ts.Nsec)
 	if t == 0 {
 		t = mono
 	}
-	return time.Duration(now.UnixNano()) - (mono - t)
+	return now.Add(-(mono - t))
 }
 
 // fault handles a failed ioctl: it restarts the stream after an overrun or

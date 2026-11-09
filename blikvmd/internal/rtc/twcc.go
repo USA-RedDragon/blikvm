@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/bwe"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 	"github.com/pion/interceptor"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -144,7 +145,7 @@ func (o *twccObserver) feedback(fb *rtcp.TransportLayerCC) {
 		o.sent[seq] = twccSent{}
 		r.received++
 		got = append(got, pkt{arrival, s})
-		r.minDelay = min(r.minDelay, time.Duration(arrival-s.at.UnixMicro())*time.Microsecond)
+		r.minDelay = min(r.minDelay, time.Duration(arrival-clock.Micros(s.at))*time.Microsecond)
 	}
 	report := o.report
 	o.mu.Unlock()

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 	"github.com/coder/websocket"
 )
@@ -111,7 +112,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if m.T == "ping" {
-			if send(map[string]any{"t": "pong", "id": m.ID, "server_us": time.Now().UnixMicro()}) != nil {
+			if send(map[string]any{"t": "pong", "id": m.ID, "server_us": clock.NowMicros()}) != nil {
 				return
 			}
 			continue

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 )
 
 // Boundary separates the parts of the multipart MJPEG stream.
@@ -32,13 +34,13 @@ func WritePart(w io.Writer, f *Frame) error {
 	hdr = append(hdr, "\r\n"+HeaderSeq+": "...)
 	hdr = strconv.AppendUint(hdr, f.Seq, 10)
 	hdr = append(hdr, "\r\n"+HeaderCaptureTime+": "...)
-	hdr = strconv.AppendInt(hdr, f.Time.UnixMicro(), 10)
+	hdr = strconv.AppendInt(hdr, clock.Micros(f.Time), 10)
 	if !f.Dequeued.IsZero() {
 		hdr = append(hdr, "\r\n"+HeaderDequeueTime+": "...)
-		hdr = strconv.AppendInt(hdr, f.Dequeued.UnixMicro(), 10)
+		hdr = strconv.AppendInt(hdr, clock.Micros(f.Dequeued), 10)
 	}
 	hdr = append(hdr, "\r\n"+HeaderSendTime+": "...)
-	hdr = strconv.AppendInt(hdr, time.Now().UnixMicro(), 10)
+	hdr = strconv.AppendInt(hdr, clock.NowMicros(), 10)
 	hdr = append(hdr, "\r\n\r\n"...)
 	if _, err := w.Write(hdr); err != nil {
 		return err
