@@ -61,6 +61,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		defer tick.Stop()
 		ping := time.NewTicker(20 * time.Second)
 		defer ping.Stop()
+		check := time.NewTicker(s.recheck)
+		defer check.Stop()
 		if err := send(map[string]any{"t": "status", "status": s.status()}); err != nil {
 			return
 		}
@@ -74,6 +76,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				}
 			case <-tick.C:
 				if send(map[string]any{"t": "status", "status": s.status()}) != nil {
+					return
+				}
+			case <-check.C:
+				if !s.sessionStillValid(r, sess) {
+					c.Close(websocket.StatusPolicyViolation, "session expired")
 					return
 				}
 			case <-ping.C:
@@ -95,7 +102,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		if cur, ok := s.d.Sessions.Get(cookieValue(r)); !ok || cur != sess || !s.credValid(sess) {
+		if !s.sessionStillValid(r, sess) {
 			c.Close(websocket.StatusPolicyViolation, "session expired")
 			return
 		}

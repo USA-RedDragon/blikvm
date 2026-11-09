@@ -128,6 +128,9 @@ type Server struct {
 	// confirmAddr checks the local address of a network confirm; tests
 	// replace it.
 	confirmAddr func(net.IP) bool
+	// recheck is how often a long-lived MJPEG or status connection checks
+	// that its login session is still valid.
+	recheck time.Duration
 }
 
 type ctxKey struct{}
@@ -171,6 +174,7 @@ func New(d Deps) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{d: d, mux: http.NewServeMux(), ctx: ctx, cancel: cancel}
 	s.now = time.Now
+	s.recheck = 5 * time.Second
 	s.setupIP = d.SetupLimiter
 	if s.setupIP == nil {
 		s.setupIP = auth.NewLimiter(5, 5*time.Minute, time.Minute)
@@ -484,7 +488,28 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if ci, ok := connFrom(r); ok {
 		setSendBuffer(ci.c, StreamSendBuffer)
 	}
-	stream.Serve(r.Context(), w, s.d.Video)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go s.endWithSession(ctx, cancel, r, sessionFrom(r))
+	stream.Serve(ctx, w, s.d.Video)
+}
+
+// endWithSession calls end when the login session of r stops being valid,
+// for example after a logout or a password change.
+func (s *Server) endWithSession(ctx context.Context, end context.CancelFunc, r *http.Request, sess *auth.Session) {
+	tick := time.NewTicker(s.recheck)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if !s.sessionStillValid(r, sess) {
+				end()
+				return
+			}
+		}
+	}
 }
 
 func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
