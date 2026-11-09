@@ -212,6 +212,10 @@ type Server struct {
 	AllowUID []int
 }
 
+// maxConns is the most connections served at the same time; more wait in
+// the accept queue.
+const maxConns = 8
+
 // Listen creates the socket at path with owner root and group gid, mode 0660.
 func Listen(path string, gid int) (*net.UnixListener, error) {
 	if err := os.MkdirAll(dirOf(path), 0o755); err != nil {
@@ -251,19 +255,32 @@ func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
 		<-ctx.Done()
 		ln.Close()
 	}()
+	sem := make(chan struct{}, maxConns)
 	for {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil
+		}
 		c, err := ln.AcceptUnix()
 		if err != nil {
+			<-sem
 			if ctx.Err() != nil {
 				return nil
 			}
 			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
+			if errors.As(err, &ne) && ne.Timeout() || errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE) ||
+				errors.Is(err, unix.ENOBUFS) || errors.Is(err, unix.ENOMEM) || errors.Is(err, unix.ECONNABORTED) {
+				s.H.log.Warn("helper accept", "err", err)
+				time.Sleep(100 * time.Millisecond)
 				continue
 			}
 			return err
 		}
-		go s.conn(ctx, c)
+		go func() {
+			defer func() { <-sem }()
+			s.conn(ctx, c)
+		}()
 	}
 }
 
@@ -375,17 +392,21 @@ func parseRights(oob []byte) (*os.File, error) {
 		return nil, err
 	}
 	var fds []int
+	closeAll := func() {
+		for _, fd := range fds {
+			unix.Close(fd)
+		}
+	}
 	for _, m := range msgs {
 		r, err := unix.ParseUnixRights(&m)
 		if err != nil {
+			closeAll()
 			return nil, err
 		}
 		fds = append(fds, r...)
 	}
 	if len(fds) != 1 {
-		for _, fd := range fds {
-			unix.Close(fd)
-		}
+		closeAll()
 		return nil, errors.New("expected one file descriptor")
 	}
 	unix.CloseOnExec(fds[0])
