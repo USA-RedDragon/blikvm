@@ -35,6 +35,24 @@ func TestHashVerify(t *testing.T) {
 	}
 }
 
+func TestDummy(t *testing.T) {
+	d, err := Dummy(DefaultParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := Hash("x", DefaultParams)
+	if d[:strings.LastIndex(d, "$")-22] != h[:strings.LastIndex(h, "$")-22] || len(d) != len(h) {
+		t.Fatalf("dummy %q does not have the parameters and lengths of %q", d, h)
+	}
+	if ok, err := Verify(d, ""); ok || err != nil {
+		t.Fatalf("Verify(dummy) = %v, %v", ok, err)
+	}
+	d2, _ := Dummy(DefaultParams)
+	if d == d2 {
+		t.Fatal("dummy not random")
+	}
+}
+
 func TestDefaultParamsVerify(t *testing.T) {
 	if testing.Short() {
 		t.Skip()

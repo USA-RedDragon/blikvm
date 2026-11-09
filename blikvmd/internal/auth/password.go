@@ -43,6 +43,17 @@ func Hash(password string, p Params) (string, error) {
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, p.Memory, p.Time, p.Threads, b64.EncodeToString(salt), b64.EncodeToString(key)), nil
 }
 
+// Dummy returns a well-formed hash with the cost parameters p that no
+// password matches. Verify against it costs the same as against a real
+// hash, without the cost of computing one.
+func Dummy(p Params) (string, error) {
+	b := make([]byte, p.SaltLen+int(p.KeyLen))
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, p.Memory, p.Time, p.Threads, b64.EncodeToString(b[:p.SaltLen]), b64.EncodeToString(b[p.SaltLen:])), nil
+}
+
 // ErrBadHash is returned for a malformed hash string.
 var ErrBadHash = errors.New("auth: malformed password hash")
 

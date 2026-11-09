@@ -141,8 +141,7 @@ func New(d Deps) *Server {
 	if s.setupIP == nil {
 		s.setupIP = auth.NewLimiter(5, 5*time.Minute, time.Minute)
 	}
-	s.dummy, _ = auth.Hash("blikvmd-timing-equalizer", auth.DefaultParams)
-	freeOSMemory()
+	s.dummy, _ = auth.Dummy(auth.DefaultParams)
 	s.routes()
 	return s
 }
