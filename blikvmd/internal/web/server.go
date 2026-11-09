@@ -279,10 +279,17 @@ func (s *Server) passwordSet(ctx context.Context) bool {
 	return err == nil && st.HasPassword
 }
 
+// writeJSON writes v as the response. If v cannot be encoded, for example
+// a NaN float, the response is a 500 error instead.
 func writeJSON(w http.ResponseWriter, code int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "cannot encode the response: "+err.Error())
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(append(b, '\n'))
 }
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
