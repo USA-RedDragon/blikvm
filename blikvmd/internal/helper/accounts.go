@@ -24,8 +24,8 @@ import (
 // chpasswd cannot be used: it also rewrites /etc/passwd, which is on the
 // read-only root.
 const (
-	UnixChkpwd = "/usr/sbin/unix_chkpwd"
-	Cryptpw    = "/usr/bin/cryptpw"
+	UnixChkpwd = "/usr/sbin/unix_chkpwd" //nolint:gosec // a program path, not a credential
+	Cryptpw    = "/usr/bin/cryptpw"      //nolint:gosec // a program path, not a credential
 )
 
 // MinPassword and MaxPassword bound the admin password length in bytes.
@@ -57,7 +57,7 @@ func validUser(name string) bool {
 	}
 	for i := 0; i < len(name); i++ {
 		c := name[i]
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' {
 			return false
 		}
 	}

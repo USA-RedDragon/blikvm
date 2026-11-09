@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,7 +25,7 @@ import (
 const BlikvmSlot = "/usr/sbin/blikvm-slot"
 
 // bundleFiles are the files of an update bundle and their size limits.
-var bundleFiles = map[string]int64{
+var bundleFiles = map[string]int64{ //nolint:gochecknoglobals // read-only lookup table
 	"root.sqfs":  512 << 20,
 	"Image":      64 << 20,
 	"board.dtb":  1 << 20,
@@ -118,7 +119,13 @@ func (h *Helper) freeBytes() int64 {
 	if err := unix.Statfs(h.paths.P(DataDir), &st); err != nil {
 		return -1
 	}
-	return int64(st.Bavail) * st.Bsize
+	if st.Bsize <= 0 {
+		return -1
+	}
+	if st.Bavail > uint64(math.MaxInt64/st.Bsize) { //nolint:gosec // Bsize > 0, so the quotient is positive
+		return math.MaxInt64
+	}
+	return int64(st.Bavail) * st.Bsize //nolint:gosec // Bavail*Bsize fits in int64, checked above
 }
 
 var sumLine = regexp.MustCompile(`^([0-9a-f]{64})  \*?(root\.sqfs|Image|board\.dtb)$`)
@@ -253,7 +260,7 @@ func checkMagic(heads map[string][]byte) error {
 		return errors.New("root.sqfs is not a squashfs image")
 	}
 	if img := heads["Image"]; len(img) < 60 || string(img[56:60]) != "ARM\x64" {
-		return errors.New("Image is not an arm64 Linux kernel")
+		return errors.New("the kernel Image is not an arm64 Linux kernel")
 	}
 	if dtb := heads["board.dtb"]; len(dtb) < 4 || binary.BigEndian.Uint32(dtb) != 0xd00dfeed {
 		return errors.New("board.dtb is not a device tree blob")
