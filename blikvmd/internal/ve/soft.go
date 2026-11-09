@@ -52,7 +52,7 @@ func (s *Soft) Configure(c Config) (Layout, error) {
 	s.surfaces = nil
 	if c.Width < 16 || c.Height < 16 || c.Width > 4096 || c.Height > 4096 || c.Width%2 != 0 || c.Height%2 != 0 ||
 		c.Surfaces < 1 || c.Surfaces > MaxSurfaces {
-		return Layout{}, &Error{Op: "configure", Status: StatusInvalid}
+		return Layout{}, &Error{Op: opConfigure, Status: ErrInvalid}
 	}
 	entropy := h264.CAVLC
 	if c.CABAC {
@@ -74,27 +74,27 @@ func (s *Soft) Configure(c Config) (Layout, error) {
 func (s *Soft) Decode(data []byte, surface int) (DecodeResult, error) {
 	s.Decodes++
 	if s.surfaces == nil {
-		return DecodeResult{}, &Error{Op: "decode", Status: StatusNotConfigured}
+		return DecodeResult{}, &Error{Op: opDecode, Status: ErrNotConfigured}
 	}
 	if surface < 0 || surface >= len(s.surfaces) || len(data) == 0 {
-		return DecodeResult{}, &Error{Op: "decode", Status: StatusInvalid}
+		return DecodeResult{}, &Error{Op: opDecode, Status: ErrInvalid}
 	}
 	start := time.Now()
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return DecodeResult{}, &Error{Op: "decode", Status: StatusJPEGBad, Err: err}
+		return DecodeResult{}, &Error{Op: opDecode, Status: ErrJPEGBad, Err: err}
 	}
 	res := DecodeResult{Width: cfg.Width, Height: cfg.Height}
 	if cfg.Width != s.cfg.Width || cfg.Height != s.cfg.Height {
-		return res, &Error{Op: "decode", Status: StatusJPEGSize}
+		return res, &Error{Op: opDecode, Status: ErrJPEGSize}
 	}
 	img, err := jpeg.Decode(bytes.NewReader(data))
 	if err != nil {
-		return res, &Error{Op: "decode", Status: StatusJPEGBad, Err: err}
+		return res, &Error{Op: opDecode, Status: ErrJPEGBad, Err: err}
 	}
 	yc, ok := img.(*image.YCbCr)
 	if !ok {
-		return res, &Error{Op: "decode", Status: StatusJPEGUnsupported, Err: errors.New("not YCbCr")}
+		return res, &Error{Op: opDecode, Status: ErrJPEGUnsupported, Err: errors.New("not YCbCr")}
 	}
 	ToPicture(yc, s.surfaces[surface])
 	res.HWTime = time.Since(start)
@@ -141,11 +141,11 @@ func (s *Soft) Encode(r *EncodeRequest) (EncodeResult, error) {
 	s.Encodes++
 	start := time.Now()
 	if s.surfaces == nil {
-		return EncodeResult{}, &Error{Op: "encode", Status: StatusNotConfigured}
+		return EncodeResult{}, &Error{Op: opEncode, Status: ErrNotConfigured}
 	}
 	if r.Surface < 0 || r.Surface >= len(s.surfaces) || r.QP < 0 || r.QP > 51 || r.CABACInitIDC < 0 || r.CABACInitIDC > 2 ||
 		r.DeblockIDC < 0 || r.DeblockIDC > 2 || r.Alpha < -6 || r.Alpha > 6 || r.Beta < -6 || r.Beta > 6 {
-		return EncodeResult{}, &Error{Op: "encode", Status: StatusInvalid}
+		return EncodeResult{}, &Error{Op: opEncode, Status: ErrInvalid}
 	}
 	if err := validUnits(r.Units, r.Key); err != nil {
 		return EncodeResult{}, err
@@ -155,12 +155,12 @@ func (s *Soft) Encode(r *EncodeRequest) (EncodeResult, error) {
 	if commit {
 		p, ok := s.passes[r.ReferencePass]
 		if !ok {
-			return EncodeResult{}, &Error{Op: "encode", Status: StatusNoPass}
+			return EncodeResult{}, &Error{Op: opEncode, Status: ErrNoPass}
 		}
 		ref = p
 	}
 	if !r.Key && ref == nil {
-		return EncodeResult{}, &Error{Op: "encode", Status: StatusNoReference}
+		return EncodeResult{}, &Error{Op: opEncode, Status: ErrNoReference}
 	}
 	pic := s.surfaces[r.Surface]
 	var coded []bool
@@ -179,7 +179,7 @@ func (s *Soft) Encode(r *EncodeRequest) (EncodeResult, error) {
 		w.Append(u.Data[1:], u.Bits-8)
 		if i == len(r.Units)-1 {
 			if err := params.WriteSliceData(&w, r.Key, r.QP, pic, coded); err != nil {
-				return EncodeResult{}, &Error{Op: "encode", Status: StatusInvalid, Err: err}
+				return EncodeResult{}, &Error{Op: opEncode, Status: ErrInvalid, Err: err}
 			}
 		}
 		out = append(out, h264.StartCode...)
@@ -187,7 +187,7 @@ func (s *Soft) Encode(r *EncodeRequest) (EncodeResult, error) {
 		out = h264.AppendEscaped(out, w.Bytes())
 	}
 	if len(out) > cap(r.Stream) || len(r.Stream[:cap(r.Stream)]) < len(out) {
-		return EncodeResult{}, &Error{Op: "encode", Status: StatusStreamFull}
+		return EncodeResult{}, &Error{Op: opEncode, Status: ErrStreamFull}
 	}
 	if commit {
 		s.ref, s.refPass = ref, r.ReferencePass

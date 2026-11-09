@@ -110,8 +110,8 @@ func TestLayoutAgainstHeader(t *testing.T) {
 		"SUN50I_VE_CAP_H264_ENCODE": capH264Encode, "SUN50I_VE_CAP_H264_CABAC": capH264CABAC,
 		"SUN50I_VE_CONFIG_ENCODE": configEncode, "SUN50I_VE_CONFIG_CABAC": configCABAC,
 		"SUN50I_VE_ENC_KEY": encKey, "SUN50I_VE_ENC_WIDE_SEARCH": encWideSearch,
-		"SUN50I_VE_ST_JPEG_SIZE": uint64(StatusJPEGSize), "SUN50I_VE_ST_STREAM_FULL": uint64(StatusStreamFull),
-		"SUN50I_VE_ST_NO_PASS": uint64(StatusNoPass), "SUN50I_VE_ST_UNAVAILABLE": uint64(StatusUnavailable),
+		"SUN50I_VE_ST_JPEG_SIZE": uint64(ErrJPEGSize), "SUN50I_VE_ST_STREAM_FULL": uint64(ErrStreamFull),
+		"SUN50I_VE_ST_NO_PASS": uint64(ErrNoPass), "SUN50I_VE_ST_UNAVAILABLE": uint64(ErrUnavailable),
 	}
 	for name, v := range consts {
 		fmt.Fprintf(&src, "printf(\"%s %%llu\\n\", (unsigned long long)(%s));\n", name, name)

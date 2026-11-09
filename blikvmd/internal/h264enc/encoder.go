@@ -256,12 +256,12 @@ func (e *encoder) decode(f *stream.Frame) bool {
 		e.h.mu.Unlock()
 	}
 	switch {
-	case errors.Is(err, ve.StatusJPEGSize):
+	case errors.Is(err, ve.ErrJPEGSize):
 		e.h.log.Info("capture size changed", "width", res.Width, "height", res.Height)
 		e.close()
 		e.retryAt = time.Time{}
 		return false
-	case errors.Is(err, ve.StatusJPEGBad), errors.Is(err, ve.StatusJPEGUnsupported):
+	case errors.Is(err, ve.ErrJPEGBad), errors.Is(err, ve.ErrJPEGUnsupported):
 		e.h.log.Debug("jpeg not decoded", "err", err)
 		return false
 	case err != nil:
@@ -314,7 +314,7 @@ func (e *encoder) encode(d ratectl.Decision) *AccessUnit {
 		e.encCount++
 		if err != nil {
 			switch {
-			case errors.Is(err, ve.StatusStreamFull):
+			case errors.Is(err, ve.ErrStreamFull):
 				if n, again := e.rc.Overflow(d); again {
 					d = n
 					continue
@@ -323,7 +323,7 @@ func (e *encoder) encode(d ratectl.Decision) *AccessUnit {
 					return e.skip(ratectl.Decision{Type: ratectl.Skip, QP: d.QP})
 				}
 				return nil
-			case errors.Is(err, ve.StatusNoReference), errors.Is(err, ve.StatusNoPass):
+			case errors.Is(err, ve.ErrNoReference), errors.Is(err, ve.ErrNoPass):
 				e.h.log.Warn("h264 reference lost; sending an IDR frame", "err", err)
 				e.rc.Reset()
 				e.pending, e.commit = 0, 0

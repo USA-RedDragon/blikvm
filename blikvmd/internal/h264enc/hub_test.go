@@ -331,7 +331,7 @@ func TestSizeChangeReconfigures(t *testing.T) {
 type faultEngine struct {
 	*ve.Soft
 	calls int
-	fail  map[int]ve.Status
+	fail  map[int]ve.StatusError
 }
 
 func (f *faultEngine) Encode(r *ve.EncodeRequest) (ve.EncodeResult, error) {
@@ -345,7 +345,7 @@ func (f *faultEngine) Encode(r *ve.EncodeRequest) (ve.EncodeResult, error) {
 // TestEngineErrors: a lost pass gives an IDR frame, a full stream buffer
 // a retry at a higher QP, and an engine error drops only that frame.
 func TestEngineErrors(t *testing.T) {
-	fe := &faultEngine{Soft: ve.NewSoft(), fail: map[int]ve.Status{3: ve.StatusNoPass, 5: ve.StatusStreamFull, 7: ve.StatusEngineError}}
+	fe := &faultEngine{Soft: ve.NewSoft(), fail: map[int]ve.StatusError{3: ve.ErrNoPass, 5: ve.ErrStreamFull, 7: ve.ErrEngineError}}
 	src := &fakeSource{}
 	hub := NewHub(src.source, func() (ve.Engine, error) { return fe, nil }, Options{Queue: 64}, quiet)
 	r := &rig{src: src, hub: hub, t0: time.Unix(1_700_000_000, 0), jpgs: map[int64][]byte{}}

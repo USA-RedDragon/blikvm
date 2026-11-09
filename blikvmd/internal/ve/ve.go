@@ -104,43 +104,60 @@ type Engine interface {
 	// reference, no passes.
 	Configure(Config) (Layout, error)
 	// Decode writes a JPEG frame into a surface. On a size mismatch it
-	// returns StatusJPEGSize and the frame size in the result.
+	// returns ErrJPEGSize and the frame size in the result.
 	Decode(jpeg []byte, surface int) (DecodeResult, error)
 	Encode(*EncodeRequest) (EncodeResult, error)
 	Close() error
 }
 
-// Status is the reason a request failed (enum sun50i_ve_status).
-type Status uint32
+// StatusError is the reason a request failed (enum sun50i_ve_status). The
+// zero value is SUN50I_VE_ST_OK and is never returned as an error.
+type StatusError uint32
 
-// Status values.
+// StatusError values.
 const (
-	StatusOK Status = iota
-	StatusInvalid
-	StatusFault
-	StatusNotConfigured
-	StatusJPEGBad
-	StatusJPEGUnsupported
-	StatusJPEGSize
-	StatusNoReference
-	StatusStreamFull
-	StatusNoPass
-	StatusEngineError
-	StatusTimeout
-	StatusUnavailable
+	ErrInvalid StatusError = iota + 1
+	ErrFault
+	ErrNotConfigured
+	ErrJPEGBad
+	ErrJPEGUnsupported
+	ErrJPEGSize
+	ErrNoReference
+	ErrStreamFull
+	ErrNoPass
+	ErrEngineError
+	ErrTimeout
+	ErrUnavailable
 )
 
-var statusText = map[Status]string{
-	StatusOK: "ok", StatusInvalid: "invalid request", StatusFault: "bad pointer",
-	StatusNotConfigured: "not configured", StatusJPEGBad: "bad JPEG", StatusJPEGUnsupported: "unsupported JPEG",
-	StatusJPEGSize: "JPEG size differs from the configured size", StatusNoReference: "no reference picture",
-	StatusStreamFull: "frame does not fit the stream buffer", StatusNoPass: "no such pass",
-	StatusEngineError: "engine error", StatusTimeout: "engine timeout", StatusUnavailable: "engine unavailable",
-}
-
-func (s Status) Error() string {
-	if t, ok := statusText[s]; ok {
-		return t
+func (s StatusError) Error() string {
+	switch s {
+	case 0:
+		return "ok"
+	case ErrInvalid:
+		return "invalid request"
+	case ErrFault:
+		return "bad pointer"
+	case ErrNotConfigured:
+		return "not configured"
+	case ErrJPEGBad:
+		return "bad JPEG"
+	case ErrJPEGUnsupported:
+		return "unsupported JPEG"
+	case ErrJPEGSize:
+		return "JPEG size differs from the configured size"
+	case ErrNoReference:
+		return "no reference picture"
+	case ErrStreamFull:
+		return "frame does not fit the stream buffer"
+	case ErrNoPass:
+		return "no such pass"
+	case ErrEngineError:
+		return "engine error"
+	case ErrTimeout:
+		return "engine timeout"
+	case ErrUnavailable:
+		return "engine unavailable"
 	}
 	return fmt.Sprintf("status %d", uint32(s))
 }
@@ -148,7 +165,7 @@ func (s Status) Error() string {
 // Error is a failed request.
 type Error struct {
 	Op       string
-	Status   Status
+	Status   StatusError
 	Err      error
 	HWStatus uint32
 }
@@ -164,32 +181,39 @@ func (e *Error) Error() string {
 	return msg
 }
 
-// Is lets errors.Is match a Status.
+// Is lets errors.Is match a StatusError.
 func (e *Error) Is(target error) bool {
-	s, ok := target.(Status)
+	s, ok := target.(StatusError)
 	return ok && s == e.Status
 }
 
 func (e *Error) Unwrap() error { return e.Err }
+
+// Operation names for Error.Op.
+const (
+	opConfigure = "configure"
+	opDecode    = "decode"
+	opEncode    = "encode"
+)
 
 // ErrNotSupported means no engine is available on this system.
 var ErrNotSupported = errors.New("ve: video engine not available")
 
 func validUnits(units []Unit, key bool) error {
 	if len(units) == 0 || len(units) > MaxUnits {
-		return &Error{Op: "encode", Status: StatusInvalid, Err: errors.New("1 to 4 units")}
+		return &Error{Op: opEncode, Status: ErrInvalid, Err: errors.New("1 to 4 units")}
 	}
 	for i, u := range units {
 		if u.Bits < 8 || u.Bits > 8*MaxUnitBytes || len(u.Data) < (u.Bits+7)/8 {
-			return &Error{Op: "encode", Status: StatusInvalid, Err: fmt.Errorf("unit %d size", i)}
+			return &Error{Op: opEncode, Status: ErrInvalid, Err: fmt.Errorf("unit %d size", i)}
 		}
 		typ := int(u.Data[0] & 31)
 		last := i == len(units)-1
 		switch {
 		case last && key && typ != 5 && typ != 1, last && !key && typ != 1:
-			return &Error{Op: "encode", Status: StatusInvalid, Err: fmt.Errorf("slice unit type %d", typ)}
+			return &Error{Op: opEncode, Status: ErrInvalid, Err: fmt.Errorf("slice unit type %d", typ)}
 		case !last && (typ < 6 || typ > 9):
-			return &Error{Op: "encode", Status: StatusInvalid, Err: fmt.Errorf("unit %d type %d", i, typ)}
+			return &Error{Op: opEncode, Status: ErrInvalid, Err: fmt.Errorf("unit %d type %d", i, typ)}
 		}
 	}
 	return nil

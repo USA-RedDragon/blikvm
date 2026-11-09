@@ -96,11 +96,11 @@ func statusErr(op string, err error, st, hw uint32) error {
 	if err == nil {
 		return nil
 	}
-	s := Status(st)
-	if s == StatusOK {
-		s = StatusInvalid
+	s := StatusError(st)
+	if s == 0 {
+		s = ErrInvalid
 		if errors.Is(err, unix.EFAULT) {
-			s = StatusFault
+			s = ErrFault
 		}
 	}
 	return &Error{Op: op, Status: s, Err: err, HWStatus: hw}
@@ -117,7 +117,7 @@ func (d *Device) Configure(c Config) (Layout, error) {
 	}
 	err := d.ioctl(iocConfigure, unsafe.Pointer(&in))
 	if err != nil {
-		return Layout{}, statusErr("configure", err, in.Status, 0)
+		return Layout{}, statusErr(opConfigure, err, in.Status, 0)
 	}
 	d.layout = Layout{
 		LumaStride: int(in.LumaStride), LumaRows: int(in.LumaRows), ChromaStride: int(in.ChromaStride),
@@ -129,13 +129,13 @@ func (d *Device) Configure(c Config) (Layout, error) {
 // Decode implements Engine.
 func (d *Device) Decode(jpeg []byte, surface int) (DecodeResult, error) {
 	if len(jpeg) == 0 {
-		return DecodeResult{}, &Error{Op: "decode", Status: StatusInvalid}
+		return DecodeResult{}, &Error{Op: opDecode, Status: ErrInvalid}
 	}
 	in := abiDecode{JPEG: uint64(uintptr(unsafe.Pointer(&jpeg[0]))), JPEGBytes: uint32(len(jpeg)), Surface: uint32(surface)}
 	err := d.ioctl(iocDecode, unsafe.Pointer(&in))
 	runtime.KeepAlive(jpeg)
 	r := DecodeResult{Width: int(in.Width), Height: int(in.Height), HWTime: time.Duration(in.HWTimeNs)}
-	return r, statusErr("decode", err, in.Status, in.HWStatus)
+	return r, statusErr(opDecode, err, in.Status, in.HWStatus)
 }
 
 // Encode implements Engine.
@@ -144,7 +144,7 @@ func (d *Device) Encode(r *EncodeRequest) (EncodeResult, error) {
 		return EncodeResult{}, err
 	}
 	if cap(r.Stream) < d.layout.StreamBytes || cap(r.Stream) == 0 {
-		return EncodeResult{}, &Error{Op: "encode", Status: StatusInvalid, Err: errors.New("stream buffer too small")}
+		return EncodeResult{}, &Error{Op: opEncode, Status: ErrInvalid, Err: errors.New("stream buffer too small")}
 	}
 	in := abiEncode{
 		Surface: uint32(r.Surface), ReferencePass: r.ReferencePass, QP: uint32(r.QP),
@@ -170,10 +170,10 @@ func (d *Device) Encode(r *EncodeRequest) (EncodeResult, error) {
 	runtime.KeepAlive(d.headers)
 	runtime.KeepAlive(stream)
 	if err != nil {
-		return EncodeResult{}, statusErr("encode", err, in.Status, in.HWStatus)
+		return EncodeResult{}, statusErr(opEncode, err, in.Status, in.HWStatus)
 	}
 	if int(in.BytesUsed) > len(stream) {
-		return EncodeResult{}, &Error{Op: "encode", Status: StatusEngineError, Err: errors.New("bytes_used beyond the buffer")}
+		return EncodeResult{}, &Error{Op: opEncode, Status: ErrEngineError, Err: errors.New("bytes_used beyond the buffer")}
 	}
 	return EncodeResult{PassID: in.PassID, Stream: stream[:in.BytesUsed], HWTime: time.Duration(in.HWTimeNs)}, nil
 }

@@ -106,14 +106,14 @@ func TestSoftPassRules(t *testing.T) {
 			Units: units(p, h264.SliceHeader{IDR: key}, key), Stream: buf})
 		return r.PassID, err
 	}
-	if _, err := enc(false, 0); !errors.Is(err, StatusNoReference) {
+	if _, err := enc(false, 0); !errors.Is(err, ErrNoReference) {
 		t.Fatalf("P without reference: %v", err)
 	}
 	a, err := enc(true, 0)
 	if err != nil || a != 1 {
 		t.Fatalf("key: %d %v", a, err)
 	}
-	if _, err := enc(false, 0); !errors.Is(err, StatusNoReference) {
+	if _, err := enc(false, 0); !errors.Is(err, ErrNoReference) {
 		t.Fatalf("unsent key used as reference: %v", err)
 	}
 	b, err := enc(false, a)
@@ -124,26 +124,26 @@ func TestSoftPassRules(t *testing.T) {
 		t.Fatalf("naming the reference again must be a no-op: %v", err)
 	}
 	c, _ := enc(false, 0)
-	if _, err := enc(false, b); !errors.Is(err, StatusNoPass) {
+	if _, err := enc(false, b); !errors.Is(err, ErrNoPass) {
 		t.Fatalf("pass beyond max_passes: %v", err)
 	}
-	if _, err := enc(false, 99); !errors.Is(err, StatusNoPass) {
+	if _, err := enc(false, 99); !errors.Is(err, ErrNoPass) {
 		t.Fatalf("unknown pass: %v", err)
 	}
 	if _, err := enc(false, c); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Decode(h264test.JPEG(t, 48, 32, 0), 0); !errors.Is(err, StatusJPEGSize) {
+	if _, err := s.Decode(h264test.JPEG(t, 48, 32, 0), 0); !errors.Is(err, ErrJPEGSize) {
 		t.Fatalf("size mismatch: %v", err)
 	}
 	r, _ := s.Decode(h264test.JPEG(t, 48, 32, 0), 0)
 	if r.Width != 48 || r.Height != 32 {
 		t.Fatalf("decode reports %dx%d", r.Width, r.Height)
 	}
-	if _, err := s.Encode(&EncodeRequest{Key: false, QP: 26, Units: units(p, h264.SliceHeader{IDR: true}, false), Stream: buf}); !errors.Is(err, StatusInvalid) {
+	if _, err := s.Encode(&EncodeRequest{Key: false, QP: 26, Units: units(p, h264.SliceHeader{IDR: true}, false), Stream: buf}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("IDR slice unit on a P frame: %v", err)
 	}
-	if _, err := s.Encode(&EncodeRequest{Key: true, QP: 26, Units: units(p, h264.SliceHeader{IDR: true}, true), Stream: make([]byte, 10)}); !errors.Is(err, StatusStreamFull) {
+	if _, err := s.Encode(&EncodeRequest{Key: true, QP: 26, Units: units(p, h264.SliceHeader{IDR: true}, true), Stream: make([]byte, 10)}); !errors.Is(err, ErrStreamFull) {
 		t.Fatalf("small stream: %v", err)
 	}
 }
