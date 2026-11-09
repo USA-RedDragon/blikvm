@@ -160,12 +160,13 @@ func (o *twccObserver) feedback(fb *rtcp.TransportLayerCC) {
 		if len(ps) < 3 {
 			continue
 		}
-		first, last, bytes := ps[0].arr, ps[0].arr, 0
+		first, last, bytes, total := ps[0].arr, ps[0].arr, 0, ps[0].sent.size
 		for _, p := range ps[1:] {
 			first, last = min(first, p.arr), max(last, p.arr)
 			bytes += p.sent.size
 		}
-		if gap := last - first; gap >= 1000 {
+		total += bytes
+		if gap := last - first; gap >= 1000 && total >= bwe.MinSampleBytes {
 			rates = append(rates, float64(bytes*8)/(float64(gap)/1e6))
 		}
 	}

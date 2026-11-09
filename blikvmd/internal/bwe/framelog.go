@@ -42,12 +42,22 @@ type FrameLog struct {
 	rates     RateWindow
 }
 
+// MinSampleBytes is the smallest frame whose transfer time is used as a
+// link rate sample. The time from a frame's first to its last byte at the
+// receiver is its transfer time plus the receiver's own delay in handling
+// the second message, which can be several milliseconds in a busy
+// browser; for a small frame that delay is most of the gap, and the sample
+// says almost nothing about the link.
+const MinSampleBytes = 8 << 10
+
 // RateWindow keeps link rate samples of the last 2 s and returns a low
 // percentile of them. A sample can come out far too high when the receiver
 // reads the header and the data of a frame together from its socket buffer
-// (it was busy), and somewhat low when the TCP window spreads a frame; the
-// 25th percentile of at least 5 samples is robust to the first and errs on
-// the safe side of the second.
+// (it was busy), and somewhat low when the receiver is slow to handle the
+// data message; the 25th percentile of at least 5 samples is robust to
+// the first, follows a drop of the link within a second, and errs on the
+// safe side of the second (the controller does not let a low reading hold
+// the estimate below what the link carried).
 type RateWindow struct {
 	s []rateSample
 }
@@ -111,7 +121,7 @@ func (l *FrameLog) Report(now time.Time, arr []Arrival) (queue time.Duration, ok
 			continue
 		}
 		delete(l.sent, a.Seq)
-		if gap := a.Frame - a.Header; gap >= 1000 {
+		if gap := a.Frame - a.Header; gap >= 1000 && f.bytes >= MinSampleBytes {
 			rates = append(rates, float64(f.bytes*8)/(float64(gap)/1e6))
 		}
 		if f.at.Before(l.exemptEnd) {
