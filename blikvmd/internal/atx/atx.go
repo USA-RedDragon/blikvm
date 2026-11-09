@@ -2,7 +2,6 @@
 package atx
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"sync"
@@ -77,14 +76,13 @@ type ATX struct {
 	busy   bool
 	closed bool
 	wg     sync.WaitGroup
-	cancel context.CancelFunc
-	ctx    context.Context
+	// stop is closed by Close to release a held button early.
+	stop chan struct{}
 }
 
 // New returns an ATX controller and drives both outputs low.
 func New(lines Lines, t Timings, mode string, log *slog.Logger) *ATX {
-	ctx, cancel := context.WithCancel(context.Background())
-	a := &ATX{lines: lines, t: t, mode: mode, log: log, ctx: ctx, cancel: cancel}
+	a := &ATX{lines: lines, t: t, mode: mode, log: log, stop: make(chan struct{})}
 	for _, o := range []Output{lines.Power, lines.Reset} {
 		if o != nil {
 			_ = o.Set(false)
@@ -138,7 +136,7 @@ func (a *ATX) Press(act Action) error {
 		t := time.NewTimer(d)
 		select {
 		case <-t.C:
-		case <-a.ctx.Done():
+		case <-a.stop:
 			t.Stop()
 		}
 		if err := out.Set(false); err != nil {
@@ -180,9 +178,11 @@ func (a *ATX) State() State {
 // Close releases any held button, then closes the lines.
 func (a *ATX) Close() error {
 	a.mu.Lock()
-	a.closed = true
+	if !a.closed {
+		a.closed = true
+		close(a.stop)
+	}
 	a.mu.Unlock()
-	a.cancel()
 	a.wg.Wait()
 	var errs []error
 	for _, o := range []Output{a.lines.Power, a.lines.Reset} {

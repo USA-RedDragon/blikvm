@@ -2,7 +2,6 @@ package atx
 
 import (
 	"errors"
-	"io"
 	"log/slog"
 	"sync"
 	"testing"
@@ -39,12 +38,12 @@ type fakeIn struct{ v bool }
 func (f *fakeIn) Get() (bool, error) { return f.v, nil }
 func (f *fakeIn) Close() error       { return nil }
 
-var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+func quiet() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func setup() (*ATX, *fakeOut, *fakeOut) {
 	p, r := &fakeOut{}, &fakeOut{}
 	a := New(Lines{Power: p, Reset: r, PowerLED: &fakeIn{v: true}, HDDLED: &fakeIn{}},
-		Timings{PowerShort: 30 * time.Millisecond, PowerLong: 120 * time.Millisecond, Reset: 30 * time.Millisecond}, "enabled", quiet)
+		Timings{PowerShort: 30 * time.Millisecond, PowerLong: 120 * time.Millisecond, Reset: 30 * time.Millisecond}, "enabled", quiet())
 	return a, p, r
 }
 
@@ -148,7 +147,7 @@ func TestFailedPressReleases(t *testing.T) {
 }
 
 func TestUnknownAndMissing(t *testing.T) {
-	a := New(Lines{}, Timings{}, "disabled", quiet)
+	a := New(Lines{}, Timings{}, "disabled", quiet())
 	if err := a.Press("smash"); !errors.Is(err, ErrUnknownAction) {
 		t.Fatal(err)
 	}
@@ -169,8 +168,8 @@ func TestLEDState(t *testing.T) {
 }
 
 func TestDryRun(t *testing.T) {
-	d := &DryRunOutput{Name: "x", Log: quiet}
-	a := New(Lines{Power: d}, Timings{PowerShort: time.Millisecond}, "dry-run", quiet)
+	d := &DryRunOutput{Name: "x", Log: quiet()}
+	a := New(Lines{Power: d}, Timings{PowerShort: time.Millisecond}, "dry-run", quiet())
 	if err := a.Press(PowerShort); err != nil {
 		t.Fatal(err)
 	}
