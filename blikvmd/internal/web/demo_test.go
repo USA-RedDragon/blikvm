@@ -83,7 +83,7 @@ func TestUIDemo(t *testing.T) {
 	broker := stream.NewBroker(func() (stream.Capturer, error) { return &demoCap{start: time.Now()}, nil }, 30, 3*time.Second, quiet)
 	hub := h264enc.NewHub(h264enc.BrokerSource(broker), func() (ve.Engine, error) { return ve.NewSoft(), nil },
 		h264enc.Options{Entropy: h264.CABAC, MaxBitrate: 50_000_000}, quiet)
-	r, err := rtc.New(rtc.Config{ProfileLevelID: "4d001f", Loopback: true, Log: quiet, MaxBitrate: 50_000_000})
+	r, err := rtc.New(rtc.Config{Loopback: true, Log: quiet, MaxBitrate: 50_000_000})
 	if err != nil {
 		t.Fatal(err)
 	}

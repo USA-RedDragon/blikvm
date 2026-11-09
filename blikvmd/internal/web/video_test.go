@@ -57,7 +57,7 @@ func newVideoEnvWith(t *testing.T, open h264enc.Opener, opt h264enc.Options) *vi
 		v.subs <- s
 		return s
 	}, open, opt, quiet)
-	r, err := rtc.New(rtc.Config{ProfileLevelID: "4d001f", Loopback: true, Log: quiet})
+	r, err := rtc.New(rtc.Config{Loopback: true, Log: quiet})
 	if err != nil {
 		t.Fatal(err)
 	}

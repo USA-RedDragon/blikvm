@@ -302,7 +302,8 @@ func serve(args []string) error {
 		broker.SetMaxFPS(c.Video.FPS)
 	}
 
-	hub, rtcSrv, err := setupH264(c, broker, logger)
+	enc, err := setupH264(c, broker, logger)
+	hub, rtcSrv := enc.hub, enc.rtc
 	if err != nil {
 		return err
 	}
@@ -404,6 +405,9 @@ func serve(args []string) error {
 			if hub != nil {
 				st.Viewers += hub.Viewers()
 			}
+			if enc.baseline != nil {
+				st.Viewers += enc.baseline.Viewers()
+			}
 			if atxCtl != nil {
 				a := atxCtl.State()
 				st.ATX, st.PowerLED = a.HasLEDs, a.PowerLED
@@ -493,7 +497,7 @@ func serve(args []string) error {
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow.Duration, c.Auth.LoginLockout.Duration),
 		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { vinfoMu.Lock(); defer vinfoMu.Unlock(); return vinfo },
 		HID: ctrl, USBState: usbState, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
-		H264: hub, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
+		H264: hub, H264Baseline: enc.baseline, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
 		H264Profile: c.Video.H264.Profile, H264StartBitrate: c.Video.H264.StartRate * 1000,
 		H264FrameTransfer: c.Video.H264.FrameTransfer.Duration, RTC: rtcSrv,
 	})
@@ -549,12 +553,21 @@ func presetRates(h config.H264) map[string]int {
 	return out
 }
 
-// setupH264 builds the H.264 encoder hub and the WebRTC server from the
+// h264Setup is the H.264 side of the daemon.
+type h264Setup struct {
+	// hub is the configured profile's encoder; baseline is a second,
+	// Constrained Baseline encoder for WebRTC browsers that cannot decode
+	// Main (Firefox with OpenH264), set only when hub is Main.
+	hub, baseline *h264enc.Hub
+	rtc           *rtc.Server
+}
+
+// setupH264 builds the H.264 encoder hubs and the WebRTC server from the
 // configuration. Both are nil when disabled.
-func setupH264(c config.Config, broker *stream.Broker, logger *slog.Logger) (*h264enc.Hub, *rtc.Server, error) {
+func setupH264(c config.Config, broker *stream.Broker, logger *slog.Logger) (h264Setup, error) {
 	hc := c.Video.H264
 	if broker == nil || !hc.Enabled {
-		return nil, nil, nil
+		return h264Setup{}, nil
 	}
 	entropy := h264.CABAC
 	if hc.Profile == config.ProfileBaseline {
@@ -565,22 +578,27 @@ func setupH264(c config.Config, broker *stream.Broker, logger *slog.Logger) (*h2
 		logger.Warn("h264 uses the software engine; it is for development only")
 		open = func() (ve.Engine, error) { return ve.NewSoft(), nil }
 	}
-	hub := h264enc.NewHub(h264enc.BrokerSource(broker), open, h264enc.Options{
+	opt := h264enc.Options{
 		Entropy: entropy, FPS: c.Video.FPS, DefaultBitrate: hc.PresetRate(hc.Preset) * 1000,
 		MinBitrate: hc.MinBitrate * 1000, MaxBitrate: hc.MaxBitrate * 1000, QPMin: hc.QPMin, QPMax: hc.QPMax,
 		Buffer: hc.Buffer.Duration, IDRInterval: hc.IDRInterval.Duration, IdleStop: c.Video.IdleStop.Duration,
 		MaxViewers: hc.MaxViewers,
-	}, logger.With("sub", "h264"))
-	if !c.Video.WebRTC.Enabled {
-		return hub, nil, nil
 	}
-	p := h264.Params{Entropy: entropy}
-	srv, err := rtc.New(rtc.Config{UDPPort: c.Video.WebRTC.UDPPort, ProfileLevelID: p.ProfileLevelID(), FrameTransfer: hc.FrameTransfer.Duration,
+	s := h264Setup{hub: h264enc.NewHub(h264enc.BrokerSource(broker), open, opt, logger.With("sub", "h264"))}
+	if !c.Video.WebRTC.Enabled {
+		return s, nil
+	}
+	if entropy == h264.CABAC {
+		opt.Entropy = h264.CAVLC
+		s.baseline = h264enc.NewHub(h264enc.BrokerSource(broker), open, opt, logger.With("sub", "h264-baseline"))
+	}
+	srv, err := rtc.New(rtc.Config{UDPPort: c.Video.WebRTC.UDPPort, FrameTransfer: hc.FrameTransfer.Duration,
 		MinBitrate: hc.MinBitrate * 1000, MaxBitrate: hc.MaxBitrate * 1000, Log: logger.With("sub", "webrtc")})
 	if err != nil {
-		return nil, nil, err
+		return h264Setup{}, err
 	}
-	return hub, srv, nil
+	s.rtc = srv
+	return s, nil
 }
 
 // certAddrWait is how long a new self-signed certificate waits for an IPv4

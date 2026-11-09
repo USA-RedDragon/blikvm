@@ -77,26 +77,32 @@ func TestSetupH264(t *testing.T) {
 	c := config.Default()
 	broker := stream.NewBroker(nil, 0, time.Second, log)
 	c.Video.H264.Enabled = false
-	if h, r, err := setupH264(c, broker, log); h != nil || r != nil || err != nil {
+	if s, err := setupH264(c, broker, log); s.hub != nil || s.rtc != nil || err != nil {
 		t.Fatal("disabled H.264 set up")
 	}
 	c = config.Default()
 	c.Video.H264.Engine = config.EngineSoft
 	c.Video.H264.Profile = config.ProfileBaseline
-	h, r, err := setupH264(c, broker, log)
-	if err != nil || h == nil || r == nil {
-		t.Fatal(err)
+	s, err := setupH264(c, broker, log)
+	if err != nil || s.hub == nil || s.rtc == nil || s.baseline != nil {
+		t.Fatal("baseline setup", err)
 	}
-	defer r.Close()
-	o := h.Options()
+	defer s.rtc.Close()
+	o := s.hub.Options()
 	if o.DefaultBitrate != 50_000_000 || o.MaxBitrate != 50_000_000 || o.Entropy != h264.CAVLC {
 		t.Fatalf("options %+v", o)
 	}
 	if got := presetRates(c.Video.H264); got["high"] != 20_000_000 || got["default"] != 50_000_000 || got["low"] != 8_000_000 {
 		t.Fatal(got)
 	}
+	c.Video.H264.Profile = config.ProfileMain
+	m, err := setupH264(c, broker, log)
+	if err != nil || m.baseline == nil || m.hub.Options().Entropy != h264.CABAC || m.baseline.Options().Entropy != h264.CAVLC {
+		t.Fatal("main setup has no Constrained Baseline hub for WebRTC", err)
+	}
+	m.rtc.Close()
 	c.Video.WebRTC.Enabled = false
-	if _, r, _ := setupH264(c, broker, log); r != nil {
+	if s, _ := setupH264(c, broker, log); s.rtc != nil || s.baseline != nil {
 		t.Fatal("WebRTC set up while disabled")
 	}
 }

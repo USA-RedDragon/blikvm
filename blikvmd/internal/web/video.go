@@ -248,7 +248,13 @@ func (v *videoConn) housekeeping(r *http.Request, sess *auth.Session) {
 			v.c.Close(websocket.StatusPolicyViolation, "session expired")
 			return
 		}
-		if v.send(map[string]any{"t": "stats", "h264": v.s.d.H264.Stats()}) != nil {
+		hub := v.s.d.H264
+		v.mu.Lock()
+		if v.rtc != nil {
+			hub = v.rtc.Hub()
+		}
+		v.mu.Unlock()
+		if v.send(map[string]any{"t": "stats", "h264": hub.Stats()}) != nil {
 			return
 		}
 	}
@@ -358,7 +364,11 @@ func (v *videoConn) offer(m videoIn) bool {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(v.ctx, 10*time.Second)
-	sess, answer, err := v.s.d.RTC.Answer(ctx, m.SDP, v.s.d.H264, rtc.Rates{Ceiling: b, Start: v.s.startRate(v.key, b), Preset: name})
+	hubs := rtc.Hubs{Main: v.s.d.H264, Baseline: v.s.d.H264Baseline}
+	if v.s.d.H264Profile == "baseline" {
+		hubs = rtc.Hubs{Baseline: v.s.d.H264}
+	}
+	sess, answer, err := v.s.d.RTC.Answer(ctx, m.SDP, hubs, rtc.Rates{Ceiling: b, Start: v.s.startRate(v.key, b), Preset: name})
 	cancel()
 	if err != nil {
 		v.mu.Unlock()

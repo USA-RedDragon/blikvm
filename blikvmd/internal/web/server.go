@@ -74,6 +74,9 @@ type Deps struct {
 	SetupLimiter *auth.Limiter
 	// H264 is the H.264 encoder; nil disables /api/video/ws.
 	H264 *h264enc.Hub
+	// H264Baseline is a Constrained Baseline encoder for WebRTC browsers
+	// that cannot decode H264's Main profile; nil when H264 is Baseline.
+	H264Baseline *h264enc.Hub
 	// H264Presets maps preset names to bit rates in bit/s; H264Preset is
 	// the default preset and H264Profile "main" or "baseline".
 	H264Presets map[string]int
@@ -390,6 +393,9 @@ type videoStatus struct {
 	VideoInfo
 	Stats *stream.Stats  `json:"stats,omitempty"`
 	H264  *h264enc.Stats `json:"h264,omitempty"`
+	// H264Baseline is the Constrained Baseline encoder for WebRTC
+	// browsers without Main; it runs only while such a viewer exists.
+	H264Baseline *h264enc.Stats `json:"h264_baseline,omitempty"`
 }
 
 type hidStatus struct {
@@ -418,6 +424,10 @@ func (s *Server) status() Status {
 	if s.d.H264 != nil {
 		hs := s.d.H264.Stats()
 		st.Video.H264 = &hs
+	}
+	if s.d.H264Baseline != nil {
+		bs := s.d.H264Baseline.Stats()
+		st.Video.H264Baseline = &bs
 	}
 	if s.d.HID != nil {
 		st.HID = hidStatus{Enabled: true, LEDs: s.d.HID.LEDs(), Relative: s.d.HID.HasRelative()}
