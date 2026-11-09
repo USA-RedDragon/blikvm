@@ -103,19 +103,20 @@ type abiSurfaceIO struct {
 	Reserved [4]uint32
 }
 
-func ioc(dir, nr, size uintptr) uintptr { return dir<<30 | size<<16 | iocMagic<<8 | nr }
-
+// Request numbers, as _IOR and _IOWR build them: direction, size, magic,
+// number. The sizes are checked against the header in the tests.
 const (
 	iocRead      = 2
 	iocReadWrite = 3
-)
 
-// Request numbers. The sizes are checked against the header in the tests.
-var (
-	iocInfo         = ioc(iocRead, 0, 128)
-	iocConfigure    = ioc(iocReadWrite, 1, 96)
-	iocDecode       = ioc(iocReadWrite, 2, 80)
-	iocEncode       = ioc(iocReadWrite, 3, 152)
-	iocSurfaceWrite = ioc(iocReadWrite, 4, 40)
-	iocSurfaceRead  = ioc(iocReadWrite, 5, 40)
+	iocDirShift  = 30
+	iocSizeShift = 16
+	iocTypeShift = 8
+
+	iocInfo         uintptr = iocRead<<iocDirShift | 128<<iocSizeShift | iocMagic<<iocTypeShift
+	iocConfigure    uintptr = iocReadWrite<<iocDirShift | 96<<iocSizeShift | iocMagic<<iocTypeShift | 1
+	iocDecode       uintptr = iocReadWrite<<iocDirShift | 80<<iocSizeShift | iocMagic<<iocTypeShift | 2
+	iocEncode       uintptr = iocReadWrite<<iocDirShift | 152<<iocSizeShift | iocMagic<<iocTypeShift | 3
+	iocSurfaceWrite uintptr = iocReadWrite<<iocDirShift | 40<<iocSizeShift | iocMagic<<iocTypeShift | 4
+	iocSurfaceRead  uintptr = iocReadWrite<<iocDirShift | 40<<iocSizeShift | iocMagic<<iocTypeShift | 5
 )

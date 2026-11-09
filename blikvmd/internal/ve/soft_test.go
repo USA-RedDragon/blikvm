@@ -26,11 +26,19 @@ func units(p *h264.Params, h h264.SliceHeader, params bool) []Unit {
 	return append(us, Unit{Data: append([]byte{h264.NALHeader(h264.NALRefIdc, h.NALType())}, b...), Bits: 8 + bits})
 }
 
-func expect(img []byte, w, h int) h264test.Frame {
-	m, _ := jpeg.Decode(bytes.NewReader(img))
+func expect(t *testing.T, img []byte, w, h int) h264test.Frame {
+	t.Helper()
+	m, err := jpeg.Decode(bytes.NewReader(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	yc, ok := m.(*image.YCbCr)
+	if !ok {
+		t.Fatalf("decoded %T, want *image.YCbCr", m)
+	}
 	p := &h264.Params{Width: w, Height: h}
 	pic := h264.NewPicture(p.CodedWidth(), p.CodedHeight())
-	ToPicture(m.(*image.YCbCr), pic)
+	ToPicture(yc, pic)
 	var f h264test.Frame
 	for y := 0; y < h; y++ {
 		f.Y = append(f.Y, pic.Y[y*pic.Width:][:w]...)
@@ -57,9 +65,9 @@ func TestSoftStreamDecodes(t *testing.T) {
 		p := &h264.Params{Width: w, Height: h, FPS: 30, Entropy: e, DisableDeblocking: true}
 		buf := make([]byte, lay.StreamBytes)
 		var stream []byte
-		var want []h264test.Frame
 		var pending uint32
 		frames := []int{0, 1, 1, 2, 5, 5}
+		want := make([]h264test.Frame, 0, len(frames))
 		for i, v := range frames {
 			img := h264test.JPEG(t, w, h, v)
 			if _, err := s.Decode(img, i%2); err != nil {
@@ -83,7 +91,7 @@ func TestSoftStreamDecodes(t *testing.T) {
 			}
 			pending = res.PassID
 			stream = append(stream, res.Stream...)
-			want = append(want, expect(img, w, h))
+			want = append(want, expect(t, img, w, h))
 		}
 		got := h264test.Decode(t, stream, w, h)
 		if len(got) != len(want) {

@@ -25,32 +25,11 @@ func layout(v any) (uintptr, []field) {
 	return t.Size(), fs
 }
 
-// cNames maps the Go field names to the C member names of the header.
-var cNames = map[string]map[string]string{
-	"sun50i_ve_info": {"ABIVersion": "abi_version", "Caps": "caps", "HWVersion": "hw_version", "HWID": "hw_id",
-		"ModClockHz": "mod_clock_hz", "MinWidth": "min_width", "MinHeight": "min_height", "MaxWidth": "max_width",
-		"MaxHeight": "max_height", "MaxSurfaces": "max_surfaces", "MaxUnits": "max_units", "MaxUnitBytes": "max_unit_bytes",
-		"MaxJPEGBytes": "max_jpeg_bytes", "MaxSessions": "max_sessions", "MinEncWidth": "min_enc_width",
-		"MinEncHeight": "min_enc_height", "MaxPasses": "max_passes", "Reserved": "reserved"},
-	"sun50i_ve_config": {"Width": "width", "Height": "height", "Flags": "flags", "NumSurfaces": "num_surfaces",
-		"Status": "status", "LumaStride": "luma_stride", "LumaRows": "luma_rows", "ChromaStride": "chroma_stride",
-		"ChromaOffset": "chroma_offset", "SurfaceBytes": "surface_bytes", "StreamBytes": "stream_bytes", "Reserved": "reserved"},
-	"sun50i_ve_decode": {"JPEG": "jpeg", "JPEGBytes": "jpeg_bytes", "Surface": "surface", "Flags": "flags", "Status": "status",
-		"Width": "width", "Height": "height", "Subsampling": "subsampling", "HWStatus": "hw_status", "HWTimeNs": "hw_time_ns",
-		"Reserved": "reserved"},
-	"sun50i_ve_encode": {"Flags": "flags", "Surface": "surface", "ReferencePass": "reference_pass", "QP": "qp",
-		"CABACInitIDC": "cabac_init_idc", "DeblockIDC": "deblocking_filter_idc", "AlphaOffset": "alpha_offset_div2",
-		"BetaOffset": "beta_offset_div2", "NumUnits": "num_units", "UnitBits": "unit_bits", "Reserved0": "reserved0",
-		"Headers": "headers", "Stream": "stream", "StreamCapacity": "stream_capacity", "Status": "status", "PassID": "pass_id",
-		"BytesUsed": "bytes_used", "HWStatus": "hw_status", "Stat": "stat", "Reserved1": "reserved1", "HWTimeNs": "hw_time_ns",
-		"Reserved": "reserved"},
-	"sun50i_ve_surface_io": {"Data": "data", "Bytes": "bytes", "Surface": "surface", "Flags": "flags", "Status": "status",
-		"Reserved": "reserved"},
-}
-
-var goStructs = map[string]any{
-	"sun50i_ve_info": abiInfo{}, "sun50i_ve_config": abiConfig{}, "sun50i_ve_decode": abiDecode{},
-	"sun50i_ve_encode": abiEncode{}, "sun50i_ve_surface_io": abiSurfaceIO{},
+func abiStructs() map[string]any {
+	return map[string]any{
+		"sun50i_ve_info": abiInfo{}, "sun50i_ve_config": abiConfig{}, "sun50i_ve_decode": abiDecode{},
+		"sun50i_ve_encode": abiEncode{}, "sun50i_ve_surface_io": abiSurfaceIO{},
+	}
 }
 
 // TestLayoutSizes checks the sizes and selected offsets that the header
@@ -58,7 +37,7 @@ var goStructs = map[string]any{
 func TestLayoutSizes(t *testing.T) {
 	want := map[string]uintptr{"sun50i_ve_info": 128, "sun50i_ve_config": 96, "sun50i_ve_decode": 80,
 		"sun50i_ve_encode": 152, "sun50i_ve_surface_io": 40}
-	for name, v := range goStructs {
+	for name, v := range abiStructs() {
 		if size, _ := layout(v); size != want[name] {
 			t.Errorf("%s: %d bytes, want %d", name, size, want[name])
 		}
@@ -88,10 +67,32 @@ func TestLayoutAgainstHeader(t *testing.T) {
 	if err != nil {
 		t.Skip("no C compiler")
 	}
+	// cNames maps the Go field names to the C member names of the header.
+	cNames := map[string]map[string]string{
+		"sun50i_ve_info": {"ABIVersion": "abi_version", "Caps": "caps", "HWVersion": "hw_version", "HWID": "hw_id",
+			"ModClockHz": "mod_clock_hz", "MinWidth": "min_width", "MinHeight": "min_height", "MaxWidth": "max_width",
+			"MaxHeight": "max_height", "MaxSurfaces": "max_surfaces", "MaxUnits": "max_units", "MaxUnitBytes": "max_unit_bytes",
+			"MaxJPEGBytes": "max_jpeg_bytes", "MaxSessions": "max_sessions", "MinEncWidth": "min_enc_width",
+			"MinEncHeight": "min_enc_height", "MaxPasses": "max_passes", "Reserved": "reserved"},
+		"sun50i_ve_config": {"Width": "width", "Height": "height", "Flags": "flags", "NumSurfaces": "num_surfaces",
+			"Status": "status", "LumaStride": "luma_stride", "LumaRows": "luma_rows", "ChromaStride": "chroma_stride",
+			"ChromaOffset": "chroma_offset", "SurfaceBytes": "surface_bytes", "StreamBytes": "stream_bytes", "Reserved": "reserved"},
+		"sun50i_ve_decode": {"JPEG": "jpeg", "JPEGBytes": "jpeg_bytes", "Surface": "surface", "Flags": "flags", "Status": "status",
+			"Width": "width", "Height": "height", "Subsampling": "subsampling", "HWStatus": "hw_status", "HWTimeNs": "hw_time_ns",
+			"Reserved": "reserved"},
+		"sun50i_ve_encode": {"Flags": "flags", "Surface": "surface", "ReferencePass": "reference_pass", "QP": "qp",
+			"CABACInitIDC": "cabac_init_idc", "DeblockIDC": "deblocking_filter_idc", "AlphaOffset": "alpha_offset_div2",
+			"BetaOffset": "beta_offset_div2", "NumUnits": "num_units", "UnitBits": "unit_bits", "Reserved0": "reserved0",
+			"Headers": "headers", "Stream": "stream", "StreamCapacity": "stream_capacity", "Status": "status", "PassID": "pass_id",
+			"BytesUsed": "bytes_used", "HWStatus": "hw_status", "Stat": "stat", "Reserved1": "reserved1", "HWTimeNs": "hw_time_ns",
+			"Reserved": "reserved"},
+		"sun50i_ve_surface_io": {"Data": "data", "Bytes": "bytes", "Surface": "surface", "Flags": "flags", "Status": "status",
+			"Reserved": "reserved"},
+	}
 	var src strings.Builder
 	fmt.Fprintf(&src, "#include <stdio.h>\n#include <stddef.h>\n#include %q\nint main(void){\n", hdr)
 	var want []string
-	for name, v := range goStructs {
+	for name, v := range abiStructs() {
 		size, fs := layout(v)
 		fmt.Fprintf(&src, "printf(\"%s %%zu\\n\", sizeof(struct %s));\n", name, name)
 		want = append(want, fmt.Sprintf("%s %d", name, size))
@@ -124,10 +125,10 @@ func TestLayoutAgainstHeader(t *testing.T) {
 	if err := os.WriteFile(c, []byte(src.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command(cc, "-std=c11", "-Wall", "-Werror", "-o", bin, c).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(t.Context(), cc, "-std=c11", "-Wall", "-Werror", "-o", bin, c).CombinedOutput(); err != nil {
 		t.Fatalf("cc: %v\n%s", err, out)
 	}
-	out, err := exec.Command(bin).Output()
+	out, err := exec.CommandContext(t.Context(), bin).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
