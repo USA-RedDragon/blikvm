@@ -36,13 +36,14 @@ The tests run on any Linux PC. Hardware is behind interfaces with fakes in the t
 ## Run
 
 ```sh
-blikvmd passwd                 # set the password of user "admin"
-blikvmd passwd -user ops       # add or change another user
 blikvmd serve                  # run the daemon (the default command)
 blikvmd probe                  # list capture devices and their MJPEG modes
 blikvmd atx-release            # drive the ATX button lines low and exit
 blikvmd gadget-up -owner blikvmd   # as root: create and bind the USB gadget for a non-root daemon
 blikvmd gadget-down            # as root: remove the USB gadget
+blikvmd helper                 # as root: the settings helper on /run/blikvm/helper.sock
+blikvmd system boot            # as root: apply the saved settings at boot
+blikvmd system import-keys F   # as root: add the SSH keys in F to the admin keys
 blikvmd version
 ```
 
@@ -50,11 +51,13 @@ All commands take `-config <path>` (default `/etc/blikvmd/config.toml`). `serve`
 
 ### First-run setup
 
-While no password is set, the web UI shows a setup page instead of the login page, and every other API call returns 503. blikvmd creates a 5-character setup code in memory at start, shows it on the front screen and logs it at WARN level. The code is never sent over HTTP and never written to disk. It is replaced every 3 minutes (the previous code still works for 30 seconds) and after 5 wrong codes. Enter it on the setup page with a user name and a password of at least 8 characters; blikvmd writes the passwd file the same way as `blikvmd passwd`, and the setup endpoint returns 404 from then on.
+The web password is the Linux password of the admin account (user `admin` by default, `/etc/blikvm/admin-user`). blikvmd cannot read `/etc/shadow`; the root settings helper checks the password with `unix_chkpwd` and sets it with `chpasswd` (see the rootfs README). Login accepts only the admin user.
+
+While the admin password is locked, the web UI shows a setup page instead of the login page, and every other API call returns 503. blikvmd creates a 5-character setup code in memory at start, shows it on the front screen and logs it at WARN level. The code is never sent over HTTP and never written to disk. It is replaced every 3 minutes (the previous code still works for 30 seconds) and after 5 wrong codes. Enter it on the setup page with the admin user name and a password of at least 8 characters; the helper sets it only while the account has no password, and the setup endpoint returns 404 from then on.
 
 The code uses 23 symbols without look-alikes (no 0/O, 1/I/L, 2/Z, 5/S, 8/B, U/V), and case, spaces and dashes do not matter. 23^5 is 6,436,343 codes. Wrong codes are limited for all clients together, because an attacker on the LAN can change IP addresses: at most one attempt every 2 seconds, and after 5 wrong codes the code is replaced and attempts pause for 1 minute, doubling up to 30 minutes. So each code gets at most 5 guesses, a chance of about 1 in 1.3 million, and an attacker gets at most about 240 guesses a day. Per client IP the login limits apply as well. Set the password soon after the first boot.
 
-`passwd` reads the password twice from a terminal, or one line from stdin when stdin is not a terminal. The password must have at least 8 characters.
+To change the password outside the web UI, run `sudo passwd admin` on the box.
 
 If blikvmd is killed (SIGKILL, out of memory, a crash) during a button press, the kernel keeps the GPIO line at its last level, so the host would see the button held. blikvmd drives both lines low when it starts, and `blikvmd atx-release` does the same without starting the daemon. Run it from the service manager after the daemon stops, for example `stop_post() { blikvmd atx-release; }` in an OpenRC service, and give the daemon a low OOM score. In the same way, if blikvmd dies after it took over another gadget, it does not rebind that gadget; the next start removes the stale blikvmd gadget.
 
@@ -92,19 +95,23 @@ Important keys:
 | `hid.takeover` | true | Unbind another gadget from the UDC at start and rebind it at exit |
 | `atx.mode` | `enabled` | `enabled`, `dry-run` or `disabled` |
 | `screen.rotation` | 270 | Clockwise rotation of the panel image |
+| `screen.timeout`, `screen.brightness`, `screen.start_on` | `0s`, 100, true | Front screen off after this long without a button press, backlight percent, on at start |
+
+The device settings in the web UI (screen timeout, brightness and start state, relative mouse, USB vendor and product ID, ATX mode) are stored in `/data/system/settings.json` and override these keys for `serve`, `gadget-up` and `atx-release`.
 
 ### State directory
 
 ```
 /var/lib/blikvmd/
-  passwd          user:argon2id-hash lines, mode 0600
   sessions.json   login sessions (token hashes only), mode 0600
   tls/cert.pem    self-signed certificate, created on first start
   tls/key.pem     its private key, mode 0600
+  tls/custom/     certificate and key uploaded in Settings (used instead of the self-signed one)
+  update/         an update bundle while it is uploaded
   msd/            disk images (msd.dir)
 ```
 
-To use your own certificate, set `tls.cert` and `tls.key`. To get a new self-signed certificate, delete `tls/` and restart. The SHA-256 fingerprint of the certificate is logged at start so you can check it in the browser.
+To use your own certificate, upload it in Settings > Security (blikvmd checks that it parses, matches the key, is valid now, is for TLS servers and has a key of at least 2048 bits RSA or ECDSA/Ed25519; new connections use it at once), or set `tls.cert` and `tls.key`, which win over an upload. To get a new self-signed certificate, delete `tls/` and restart. The SHA-256 fingerprint of the certificate is logged at start so you can check it in the browser.
 
 ## Running without root
 
@@ -147,6 +154,20 @@ All endpoints are HTTPS. Everything under `/api/` except `/api/login` needs a se
 | `DELETE /api/msd/images/{name}` | Delete an image that is not attached |
 | `POST /api/msd/attach` | `{"name","mode","read_only"}`, mode is `cdrom` or `disk` |
 | `POST /api/msd/eject` | Eject |
+| `GET /api/settings` | Settings, SSH keys, region list, certificate info, a pending network change |
+| `PUT /api/settings/network` | `{"network":{hostname,mode,address,prefix,gateway,dns,ntp},"timeout"}`; applied at once, reverted unless confirmed |
+| `POST /api/settings/network/confirm`, `.../revert` | Keep (only on a connection opened after the change) or undo a pending change |
+| `PUT /api/settings/wifi` | `{"wifi":{enabled,ssid,security,hidden},"passphrase"}`; leave out `passphrase` to keep it |
+| `PUT /api/settings/region` | `{"region"}` |
+| `PUT /api/settings/device` | `{"device":{screen_timeout,screen_brightness,screen_on,relative_mouse,vendor_id,product_id,atx}}`; restarts blikvmd |
+| `PUT /api/settings/ssh` | `{"ssh":{disabled,password_login},"current_password"}` |
+| `POST /api/settings/ssh/keys`, `.../keys/remove` | `{"key"}` or `{"fingerprint"}`, with `current_password` |
+| `POST /api/settings/password` | `{"current_password","new_password","confirm"}`; returns a new CSRF token, other sessions end |
+| `PUT /api/settings/tls`, `POST /api/settings/tls/reset` | `{"cert","key","current_password"}` (PEM), or back to self-signed |
+| `PUT /api/system/update` | Body: the update tar; `X-Current-Password` (base64); installs into the spare slot and reboots |
+| `GET /api/system/update` | Install state |
+| `POST /api/system/{reboot,poweroff}` | `{"confirm":true}` |
+| `POST /api/system/factory-reset` | `{"confirm":"RESET","current_password"}` |
 
 WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, `c` = `KeyboardEvent.code`, `d` = down), `m` (absolute move, `x`, `y` in 0..32767), `b` (absolute buttons bitmask), `w` (wheel, `dy` positive is up, `dx`), `r` (relative move `dx`, `dy` with buttons `b`), `release`. When the WebSocket closes, all keys and buttons are released.
 
@@ -249,14 +270,15 @@ Firefox's WebRTC decoder may not decode Main profile; use `profile = "baseline"`
 - HTTPS only, TLS 1.2 or later. A plain HTTP listener on port 80 (`server.http_redirect`) answers every request with a 308 redirect to the same path on HTTPS and serves nothing else. If the Host header is missing or not a plain host name or IP address, the redirect goes to the box's own IPv4 address.
 - No HSTS header: browsers would then refuse to open the box at all when its certificate is self-signed or replaced by one they do not trust, with no way to click through.
 - There is no default password. Until a password is set (on the setup page with the code from the front screen, or with `blikvmd passwd`), only the setup page works.
-- Passwords are stored as argon2id hashes (64 MiB, 3 passes, 4 lanes, RFC 9106). Only one hash runs at a time, so login attempts cannot exhaust the 1 GiB of RAM. Unknown users take the same time as known users.
+- The password is the admin account's Linux password. blikvmd never sees the hash: the root helper checks it with `unix_chkpwd`, at most one check at a time, with a global backoff after wrong passwords. Sessions are bound to a SHA-256 of the hash that the helper reports, so a password change ends other sessions within 2 seconds.
 - Failed logins are limited per client IP: after `auth.login_attempts` failures within `auth.login_window`, the IP is locked out for `auth.login_lockout`, doubling for each lockout in a row, up to 30 minutes.
+- Settings that can lock the owner out or give root (password, SSH keys and mode, TLS certificate, updates, factory reset) need the current password again, and a wrong one counts as a failed login.
 - Sessions are random 256-bit tokens. They are kept in `<data_dir>/sessions.json` (mode 0600) so a restart or update does not log users out; the file holds only SHA-256 hashes of the tokens, never the tokens. The cookie `__Host-blikvmd` is Secure, HttpOnly, SameSite=Strict and Path=/. Sessions expire after `auth.session_idle` without use and after `auth.session_max` in total. Removing a user from the passwd file ends that user's sessions at their next request.
 - CSRF: every state-changing request must carry the per-session token in `X-CSRF-Token` (the WebSocket carries it in the URL), and requests with a cross-site `Origin` or `Sec-Fetch-Site` are refused. Login also refuses cross-origin requests.
 - Headers: a strict Content-Security-Policy (no inline script or style, no framing), `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on the API.
 - Image names are restricted to `[A-Za-z0-9][A-Za-z0-9._+-]*` (up to 200 characters), so uploads cannot leave the image directory. Uploads go to a temporary file and are renamed when complete.
 - Every logged in user has full control. There are no roles.
-- The daemon runs as root because of configfs, GPIO, the framebuffer and port 443.
+- On the BliKVM image the daemon runs as the `blikvmd` user with only `CAP_NET_BIND_SERVICE`; system changes go through the root helper. Run as root, blikvmd runs the helper in its own process.
 - WebRTC media goes only to the peer that signaled over an authenticated WebSocket; the media is encrypted with DTLS-SRTP.
 
 ## What v1 does not do
@@ -266,4 +288,3 @@ Firefox's WebRTC decoder may not decode Main profile; use `profile = "baseline"`
 - Keyboard layouts other than US for paste. Live typing does not depend on the layout.
 - Waking the host from USB suspend (remote wakeup).
 - Roles or two-factor login.
-- Wi-Fi or network configuration.
