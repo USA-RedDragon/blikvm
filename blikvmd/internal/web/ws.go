@@ -52,9 +52,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		s.wsPush(ctx, c, send, r, sess)
 	}()
 
-	if s.d.HID != nil {
-		defer func() { _ = s.d.HID.ReleaseAll() }()
-	}
+	defer func() {
+		if h := s.parts().HID; h != nil {
+			_ = h.ReleaseAll()
+		}
+	}()
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
@@ -74,8 +76,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		if s.d.HID != nil {
-			wsHID(s.d.HID, m)
+		if h := s.parts().HID; h != nil {
+			wsHID(h, m)
 		}
 	}
 }
@@ -83,12 +85,17 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 // wsPush sends the status every second and LED changes, pings the
 // browser, and ends the connection when the login session ends.
 func (s *Server) wsPush(ctx context.Context, c *websocket.Conn, send func(context.Context, any) error, r *http.Request, sess *session.Session) {
+	// The USB gadget can start after the connection, so the LED
+	// subscription starts when the HID controller is there.
 	var leds <-chan hid.LEDs
-	if s.d.HID != nil {
-		ch, unsub := s.d.HID.SubscribeLEDs()
-		defer unsub()
-		leds = ch
+	unsub := func() {}
+	defer func() { unsub() }()
+	subscribe := func() {
+		if h := s.parts().HID; leds == nil && h != nil {
+			leds, unsub = h.SubscribeLEDs()
+		}
 	}
+	subscribe()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	ping := time.NewTicker(20 * time.Second)
@@ -107,6 +114,7 @@ func (s *Server) wsPush(ctx context.Context, c *websocket.Conn, send func(contex
 				return
 			}
 		case <-tick.C:
+			subscribe()
 			if send(ctx, map[string]any{"t": keyStatus, keyStatus: s.status()}) != nil {
 				return
 			}

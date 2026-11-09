@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/atx"
@@ -116,11 +117,49 @@ type Deps struct {
 	PasteLayout string
 	// Audio is the audio capture; nil disables /api/audio/ws.
 	Audio *audio.Hub
+	// Startup reports the parts that are still starting or failed to
+	// start; nil reports none.
+	Startup func() []Subsystem
 }
+
+// Hardware is the set of parts that blikvmd opens after it starts
+// serving. It starts as the HID, USBBus, MSD and ATX of the Deps and
+// changes with SetHardware. A nil part is disabled, unavailable or still
+// starting.
+type Hardware struct {
+	HID    *hid.Controller
+	USBBus func() hid.BusStatus
+	MSD    *msd.Store
+	ATX    *atx.ATX
+}
+
+// Subsystem is the startup state of one part of the daemon.
+type Subsystem struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	Error string `json:"error,omitempty"`
+}
+
+// The states of a Subsystem.
+const (
+	SubStarting    = "starting"
+	SubReady       = "ready"
+	SubUnavailable = "unavailable"
+)
+
+// The names of the parts that start after the listener.
+const (
+	PartUSB     = "usb"
+	PartMSD     = "msd"
+	PartATX     = "atx"
+	PartScreen  = "screen"
+	PartButtons = "buttons"
+)
 
 // Server is the HTTP handler.
 type Server struct {
 	d        Deps
+	hw       atomic.Pointer[Hardware]
 	mux      *http.ServeMux
 	authMu   sync.Mutex
 	authAt   time.Time
@@ -204,8 +243,38 @@ func New(d Deps) *Server {
 	if s.setupIP == nil {
 		s.setupIP = auth.NewLimiter(5, 5*time.Minute)
 	}
+	s.hw.Store(&Hardware{HID: d.HID, USBBus: d.USBBus, MSD: d.MSD, ATX: d.ATX})
 	s.routes()
 	return s
+}
+
+// SetHardware sets the parts that started after the listener. A part must
+// not go back to nil once it is set: handlers check it and then use it.
+func (s *Server) SetHardware(h Hardware) { s.hw.Store(&h) }
+
+func (s *Server) parts() *Hardware { return s.hw.Load() }
+
+// starting reports whether the named part is still starting.
+func (s *Server) starting(name string) bool {
+	if s.d.Startup == nil {
+		return false
+	}
+	for _, p := range s.d.Startup() {
+		if p.Name == name {
+			return p.State == SubStarting
+		}
+	}
+	return false
+}
+
+// missing answers a request for a part that is nil: 503 while the part is
+// starting, else 404 with msg.
+func (s *Server) missing(w http.ResponseWriter, name, msg string) {
+	if s.starting(name) {
+		writeErr(w, http.StatusServiceUnavailable, name+" is still starting")
+		return
+	}
+	writeErr(w, http.StatusNotFound, msg)
 }
 
 // Close stops background work such as a running paste.
@@ -426,6 +495,9 @@ type Status struct {
 	ATX     *atx.State   `json:"atx"`
 	Screen  string       `json:"screen,omitempty"`
 	Audio   *audio.Stats `json:"audio,omitempty"`
+	// Startup lists the parts that start after the listener and their
+	// state.
+	Startup []Subsystem `json:"startup,omitempty"`
 }
 
 type videoStatus struct {
@@ -471,13 +543,13 @@ func (s *Server) status() Status {
 		bs := s.d.H264Baseline.Stats()
 		st.Video.H264Baseline = &bs
 	}
-	if s.d.HID != nil {
-		st.HID = hidStatus{Enabled: true, LEDs: s.d.HID.LEDs(), Relative: s.d.HID.HasRelative()}
+	if s.parts().HID != nil {
+		st.HID = hidStatus{Enabled: true, LEDs: s.parts().HID.LEDs(), Relative: s.parts().HID.HasRelative()}
 		if s.d.USBState != nil {
 			st.HID.USB = s.d.USBState()
 		}
-		if s.d.USBBus != nil {
-			b := s.d.USBBus()
+		if s.parts().USBBus != nil {
+			b := s.parts().USBBus()
 			st.HID.Bus = &b
 		}
 		s.pasteMu.Lock()
@@ -485,12 +557,12 @@ func (s *Server) status() Status {
 		st.HID.PasteError = s.pasteErr
 		s.pasteMu.Unlock()
 	}
-	if s.d.MSD != nil {
-		m := s.d.MSD.State()
+	if s.parts().MSD != nil {
+		m := s.parts().MSD.State()
 		st.MSD = &msdStatus{Available: m.Available, Attached: m.Attached}
 	}
-	if s.d.ATX != nil {
-		a := s.d.ATX.State()
+	if s.parts().ATX != nil {
+		a := s.parts().ATX.State()
 		st.ATX = &a
 	}
 	if s.d.ScreenStatus != nil {
@@ -499,6 +571,9 @@ func (s *Server) status() Status {
 	if s.d.Audio != nil {
 		a := s.d.Audio.Stats()
 		st.Audio = &a
+	}
+	if s.d.Startup != nil {
+		st.Startup = s.d.Startup()
 	}
 	return st
 }
@@ -559,8 +634,8 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleATX(w http.ResponseWriter, r *http.Request) {
-	if s.d.ATX == nil {
-		writeErr(w, http.StatusNotFound, "ATX is disabled")
+	if s.parts().ATX == nil {
+		s.missing(w, PartATX, "ATX is disabled")
 		return
 	}
 	var req struct {
@@ -572,9 +647,9 @@ func (s *Server) handleATX(w http.ResponseWriter, r *http.Request) {
 	}
 	act := atx.Action(r.PathValue("action"))
 	s.d.Log.Info("atx request", "action", act, "user", sessionFrom(r).User, "ip", clientIP(r))
-	switch err := s.d.ATX.Press(act); {
+	switch err := s.parts().ATX.Press(act); {
 	case err == nil:
-		writeJSON(w, http.StatusOK, s.d.ATX.State())
+		writeJSON(w, http.StatusOK, s.parts().ATX.State())
 	case errors.Is(err, atx.ErrBusy):
 		writeErr(w, http.StatusConflict, err.Error())
 	case errors.Is(err, atx.ErrUnknownAction):
@@ -606,8 +681,8 @@ func msdErr(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) msdOr404(w http.ResponseWriter) bool {
-	if s.d.MSD == nil {
-		writeErr(w, http.StatusNotFound, "mass storage is disabled")
+	if s.parts().MSD == nil {
+		s.missing(w, PartMSD, "mass storage is disabled")
 		return false
 	}
 	return true
@@ -615,7 +690,7 @@ func (s *Server) msdOr404(w http.ResponseWriter) bool {
 
 func (s *Server) handleMSDList(w http.ResponseWriter, r *http.Request) {
 	if s.msdOr404(w) {
-		writeJSON(w, http.StatusOK, s.d.MSD.State())
+		writeJSON(w, http.StatusOK, s.parts().MSD.State())
 	}
 }
 
@@ -624,7 +699,7 @@ func (s *Server) handleMSDUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	n, err := s.d.MSD.Upload(name, s.idleBody(w, r), r.ContentLength)
+	n, err := s.parts().MSD.Upload(name, s.idleBody(w, r), r.ContentLength)
 	if err != nil {
 		s.d.Log.Warn("upload failed", "name", name, "bytes", n, "err", err)
 		msdErr(w, err)
@@ -656,11 +731,11 @@ func (s *Server) handleMSDDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.msdOr404(w) {
 		return
 	}
-	if err := s.d.MSD.Delete(r.PathValue("name")); err != nil {
+	if err := s.parts().MSD.Delete(r.PathValue("name")); err != nil {
 		msdErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.d.MSD.State())
+	writeJSON(w, http.StatusOK, s.parts().MSD.State())
 }
 
 func (s *Server) handleMSDAttach(w http.ResponseWriter, r *http.Request) {
@@ -676,29 +751,29 @@ func (s *Server) handleMSDAttach(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if err := s.d.MSD.Attach(req.Name, req.Mode, req.ReadOnly); err != nil {
+	if err := s.parts().MSD.Attach(req.Name, req.Mode, req.ReadOnly); err != nil {
 		msdErr(w, err)
 		return
 	}
 	s.d.Log.Info("image attached", "name", req.Name, "mode", req.Mode, "read_only", req.ReadOnly || req.Mode == msd.CDROM)
-	writeJSON(w, http.StatusOK, s.d.MSD.State())
+	writeJSON(w, http.StatusOK, s.parts().MSD.State())
 }
 
 func (s *Server) handleMSDEject(w http.ResponseWriter, r *http.Request) {
 	if !s.msdOr404(w) {
 		return
 	}
-	if err := s.d.MSD.Eject(); err != nil {
+	if err := s.parts().MSD.Eject(); err != nil {
 		msdErr(w, err)
 		return
 	}
 	s.d.Log.Info("image ejected")
-	writeJSON(w, http.StatusOK, s.d.MSD.State())
+	writeJSON(w, http.StatusOK, s.parts().MSD.State())
 }
 
 func (s *Server) hidOr404(w http.ResponseWriter) bool {
-	if s.d.HID == nil {
-		writeErr(w, http.StatusNotFound, "HID is disabled")
+	if s.parts().HID == nil {
+		s.missing(w, PartUSB, "HID is disabled")
 		return false
 	}
 	return true
@@ -762,7 +837,7 @@ func (s *Server) handlePaste(w http.ResponseWriter, r *http.Request) { //nolint:
 	s.pasteErr = ""
 	s.pasteMu.Unlock()
 	go func() {
-		skipped, err := s.d.HID.Paste(ctx, req.Text, layout)
+		skipped, err := s.parts().HID.Paste(ctx, req.Text, layout)
 		failed := err != nil && !errors.Is(err, context.Canceled)
 		if failed {
 			s.d.Log.Warn("paste failed", "err", err)
@@ -795,7 +870,7 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request) {
 	if !s.hidOr404(w) {
 		return
 	}
-	_ = s.d.HID.ReleaseAll()
+	_ = s.parts().HID.ReleaseAll()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

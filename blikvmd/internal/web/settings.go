@@ -355,8 +355,8 @@ func (s *Server) handleUpdateUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInsufficientStorage, "not enough free space on /data to receive and unpack the bundle")
 		return
 	}
-	if s.d.MSD != nil {
-		release, err := s.d.MSD.Reserve(uint64(need))
+	if m := s.parts().MSD; m != nil {
+		release, err := m.Reserve(uint64(need))
 		if err != nil {
 			writeErr(w, http.StatusInsufficientStorage, "not enough free space on /data to receive and unpack the bundle while images upload")
 			return

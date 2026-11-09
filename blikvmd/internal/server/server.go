@@ -1,6 +1,10 @@
 // Package server runs the blikvmd daemon: it builds the video, H.264,
 // WebRTC, audio, USB, ATX, front screen and web parts from the
-// configuration and serves the web UI until the context ends.
+// configuration and serves the web UI until the context ends. The web UI
+// listens first; the parts that open hardware at start (the USB gadget,
+// mass storage, ATX, the front screen and its buttons) start behind it and
+// report their state in /api/status. Video, H.264 and audio open their
+// devices only when a viewer arrives.
 package server
 
 import (
@@ -84,14 +88,48 @@ type daemon struct {
 	vinfoMu sync.Mutex
 	vinfo   web.VideoInfo
 	enc     h264Setup
-	gadget  *gadget.Gadget
 	hid     *hid.Controller
 	msd     *msd.Store
-	atx     *atx.ATX
+	startup startup
 
+	gadget atomic.Pointer[gadget.Gadget]
+	atx    atomic.Pointer[atx.ATX]
 	screen atomic.Pointer[screen.Screen]
 	web    atomic.Pointer[web.Server]
 }
+
+// startup holds the state of the parts that start after the listener.
+type startup struct {
+	mu    sync.Mutex
+	parts []web.Subsystem
+}
+
+func (s *startup) set(name, state string, err error) {
+	p := web.Subsystem{Name: name, State: state}
+	if err != nil {
+		p.Error = err.Error()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.parts {
+		if s.parts[i].Name == name {
+			s.parts[i] = p
+			return
+		}
+	}
+	s.parts = append(s.parts, p)
+}
+
+func (s *startup) list() []web.Subsystem {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]web.Subsystem(nil), s.parts...)
+}
+
+// gadgetWait is how long a daemon without root waits for blikvmd-gadget
+// (blikvmd gadget-up), which OpenRC starts after blikvmd, to bind the
+// gadget and hand it over.
+const gadgetWait = 20 * time.Second
 
 // Run serves the web UI with c until ctx ends or the HTTPS listener
 // fails. version is shown in the UI and the log.
@@ -114,25 +152,17 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 	if d.enc.rtc != nil {
 		defer d.enc.rtc.Close()
 	}
-	d.setupHID()
-	if d.gadget != nil {
-		defer d.gadget.Close()
-	}
-	d.setupMSD()
-	d.setupATX()
-	if d.atx != nil {
-		defer d.atx.Close()
-	}
-
-	screenDone := make(chan struct{})
-	if c.Screen.Enabled {
-		go func() {
-			defer close(screenDone)
-			d.runScreen(ctx)
-		}()
-	} else {
-		close(screenDone)
-	}
+	d.markStarting()
+	// Registered before srv.Close, so it runs after it: a running paste
+	// stops before the gadget closes.
+	defer func() {
+		if g := d.gadget.Load(); g != nil {
+			g.Close()
+		}
+		if a := d.atx.Load(); a != nil {
+			a.Close()
+		}
+	}()
 
 	sessions := d.openSessions(ctx)
 	defer sessions.Flush()
@@ -140,14 +170,60 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 	defer srv.Close()
 	d.web.Store(srv)
 	srv.SetupCode(ctx)
+
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.Server.Listen)
+	if err != nil {
+		return err
+	}
+	var parts sync.WaitGroup
+	parts.Go(func() { d.startHardware(ctx, srv) })
+	if c.Screen.Enabled {
+		parts.Go(func() { d.runScreen(ctx) })
+	}
+
+	err = d.serveHTTP(ctx, srv, certs, ln)
+	stop()
+	parts.Wait()
+	return err
+}
+
+// markStarting marks the enabled parts that start after the listener.
+func (d *daemon) markStarting() {
+	c := d.c
+	for _, p := range []struct {
+		name string
+		on   bool
+	}{
+		{web.PartUSB, c.HID.Enabled}, {web.PartMSD, c.MSD.Enabled}, {web.PartATX, c.ATX.Mode != config.ATXDisabled},
+		{web.PartScreen, c.Screen.Enabled}, {web.PartButtons, c.Screen.Enabled},
+	} {
+		if p.on {
+			d.startup.set(p.name, web.SubStarting, nil)
+		}
+	}
+}
+
+// startHardware opens ATX, the USB gadget and mass storage while the web
+// UI already serves, and hands them to srv.
+func (d *daemon) startHardware(ctx context.Context, srv *web.Server) {
+	start := time.Now()
+	d.setupATX()
+	srv.SetHardware(d.hardware())
+	d.setupHID(ctx)
+	d.setupMSD()
+	srv.SetHardware(d.hardware())
 	if scr := d.screen.Load(); scr != nil {
 		scr.Poke()
 	}
+	d.log.Info("hardware started", "took", time.Since(start).Round(time.Millisecond), "parts", d.startup.list())
+}
 
-	err = d.serveHTTP(ctx, srv, certs)
-	stop()
-	<-screenDone
-	return err
+func (d *daemon) hardware() web.Hardware {
+	h := web.Hardware{HID: d.hid, MSD: d.msd, ATX: d.atx.Load()}
+	if g := d.gadget.Load(); g != nil {
+		h.USBBus = g.Bus.Status
+	}
+	return h
 }
 
 func (d *daemon) openCerts(ctx context.Context) (*tlscert.Store, error) {
@@ -210,7 +286,7 @@ func (d *daemon) videoInfo() web.VideoInfo {
 	return d.vinfo
 }
 
-func (d *daemon) setupHID() {
+func (d *daemon) setupHID(ctx context.Context) {
 	if !d.c.HID.Enabled {
 		return
 	}
@@ -219,9 +295,10 @@ func (d *daemon) setupHID() {
 	if os.Geteuid() == 0 {
 		g, err = gadget.Setup(system.GadgetOptions(d.c), d.log.With("sub", "gadget"))
 	} else {
-		g, err = gadget.Attach(system.GadgetOptions(d.c), d.log.With("sub", "gadget"))
+		g, err = attachGadget(ctx, system.GadgetOptions(d.c), d.log.With("sub", "gadget"))
 	}
 	if err != nil {
+		d.startup.set(web.PartUSB, web.SubUnavailable, err)
 		d.log.Error("usb gadget setup failed; HID and mass storage are disabled", "err", err)
 		return
 	}
@@ -234,7 +311,29 @@ func (d *daemon) setupHID() {
 	ctrl.SetWaker(g.Bus)
 	g.Bus.OnResume(func() { _ = ctrl.Resync() })
 	g.Bus.OnWakeFailed(func() { _ = ctrl.ReleaseAll() })
-	d.gadget, d.hid = g, ctrl
+	d.hid = ctrl
+	d.gadget.Store(g)
+	d.startup.set(web.PartUSB, web.SubReady, nil)
+}
+
+// attachGadget attaches to the gadget that blikvmd-gadget prepares,
+// trying again until it is bound and handed over, gadgetWait passes or
+// ctx ends.
+func attachGadget(ctx context.Context, o gadget.Options, log *slog.Logger) (*gadget.Gadget, error) {
+	deadline := time.Now().Add(gadgetWait)
+	t := time.NewTicker(250 * time.Millisecond)
+	defer t.Stop()
+	for {
+		g, err := gadget.Attach(o, log)
+		if err == nil || time.Now().After(deadline) {
+			return g, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-t.C:
+		}
+	}
 }
 
 func (d *daemon) setupMSD() {
@@ -242,15 +341,17 @@ func (d *daemon) setupMSD() {
 		return
 	}
 	var lun msd.Lun
-	if d.gadget != nil && d.gadget.Lun != nil {
-		lun = d.gadget.Lun
+	if g := d.gadget.Load(); g != nil && g.Lun != nil {
+		lun = g.Lun
 	}
 	store, err := msd.New(d.c.MSD.Dir, lun)
 	if err != nil {
+		d.startup.set(web.PartMSD, web.SubUnavailable, err)
 		d.log.Error("mass storage unavailable", "err", err)
 		return
 	}
 	d.msd = store
+	d.startup.set(web.PartMSD, web.SubReady, nil)
 }
 
 func (d *daemon) setupATX() {
@@ -260,14 +361,24 @@ func (d *daemon) setupATX() {
 	}
 	lines := atx.OpenGPIO(atx.LineNames{Power: a.PowerLine, Reset: a.ResetLine, PowerLED: a.PowerLED, HDDLED: a.HDDLED},
 		a.Mode == config.ATXDryRun, d.log.With("sub", "atx"))
-	d.atx = atx.New(lines, atx.Timings{PowerShort: a.PowerShort, PowerLong: a.PowerLong, Reset: a.ResetPress}, a.Mode, d.log.With("sub", "atx"))
+	x := atx.New(lines, atx.Timings{PowerShort: a.PowerShort, PowerLong: a.PowerLong, Reset: a.ResetPress}, a.Mode, d.log.With("sub", "atx"))
+	d.atx.Store(x)
+	switch st := x.State(); {
+	case lines.Power == nil && lines.Reset == nil:
+		d.startup.set(web.PartATX, web.SubUnavailable, errors.New("no ATX button line could be opened"))
+	case st.Error != "":
+		d.startup.set(web.PartATX, web.SubUnavailable, errors.New(st.Error))
+	default:
+		d.startup.set(web.PartATX, web.SubReady, nil)
+	}
 }
 
 func (d *daemon) usbState() string {
-	if d.gadget == nil {
-		return "unavailable"
+	g := d.gadget.Load()
+	if g == nil {
+		return web.SubUnavailable
 	}
-	return d.gadget.State()
+	return g.State()
 }
 
 // address returns the first IPv4 address and the URL of the web UI on it.
@@ -302,8 +413,8 @@ func (d *daemon) screenStatus() screen.Status {
 	if d.enc.baseline != nil {
 		st.Viewers += d.enc.baseline.Viewers()
 	}
-	if d.atx != nil {
-		a := d.atx.State()
+	if x := d.atx.Load(); x != nil {
+		a := x.State()
 		st.ATX, st.PowerLED = a.HasLEDs, a.PowerLED
 	}
 	return st
@@ -347,6 +458,8 @@ func (d *daemon) runScreen(ctx context.Context) {
 	sc := d.c.Screen
 	fb, err := screen.OpenFB(sc.FB, sc.Backlight)
 	if err != nil {
+		d.startup.set(web.PartScreen, web.SubUnavailable, err)
+		d.startup.set(web.PartButtons, web.SubUnavailable, errors.New("no front screen"))
 		d.log.Warn("front screen unavailable", "err", err)
 		return
 	}
@@ -357,13 +470,16 @@ func (d *daemon) runScreen(ctx context.Context) {
 		Timeout: sc.Timeout, StartOff: !sc.StartOn,
 	}, d.log.With("sub", "screen"))
 	d.screen.Store(scr)
+	d.startup.set(web.PartScreen, web.SubReady, nil)
 	btn := sc.Input
 	if btn == "" {
 		btn, err = screen.FindButton()
 	}
 	if err != nil {
+		d.startup.set(web.PartButtons, web.SubUnavailable, err)
 		d.log.Warn("front buttons unavailable", "err", err)
 	} else {
+		d.startup.set(web.PartButtons, web.SubReady, nil)
 		go func() {
 			if err := screen.WatchButtons(ctx, btn, scr.Key); err != nil {
 				d.log.Warn("front buttons stopped", "err", err)
@@ -411,21 +527,18 @@ func (d *daemon) webDeps(ctx context.Context, certs *tlscert.Store, sessions *se
 		SettingsFile: config.SettingsFile, Sessions: sessions,
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow),
 		SessionMax: c.Auth.SessionMax, Video: d.broker, VideoInfo: d.videoInfo,
-		HID: d.hid, USBState: d.usbState, PasteLayout: c.HID.PasteLayout, MSD: d.msd, ATX: d.atx, Sys: d.sys, Version: d.version,
+		USBState: d.usbState, PasteLayout: c.HID.PasteLayout, Sys: d.sys, Version: d.version, Startup: d.startup.list,
 		H264: d.enc.hub, H264Baseline: d.enc.baseline, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
 		H264Profile: c.Video.H264.Profile, H264StartBitrate: c.Video.H264.StartRate * 1000,
 		H264FrameTransfer: c.Video.H264.FrameTransfer, RTC: d.enc.rtc,
 		Audio: setupAudio(c, d.log),
-	}
-	if d.gadget != nil {
-		deps.USBBus = d.gadget.Bus.Status
 	}
 	return deps
 }
 
 // serveHTTP serves srv on the HTTPS listener, and the redirect listener
 // if it is set, until ctx ends or the HTTPS listener fails.
-func (d *daemon) serveHTTP(ctx context.Context, srv *web.Server, certs *tlscert.Store) error {
+func (d *daemon) serveHTTP(ctx context.Context, srv *web.Server, certs *tlscert.Store, ln net.Listener) error {
 	c := d.c.Server
 	hs := newHTTPServer(c.Listen, srv, certs.GetCertificate, d.log)
 	var rs *http.Server
@@ -441,7 +554,7 @@ func (d *daemon) serveHTTP(ctx context.Context, srv *web.Server, certs *tlscert.
 	errc := make(chan error, 1)
 	go func() {
 		d.log.Info("listening", "addr", c.Listen, "version", d.version)
-		errc <- hs.ListenAndServeTLS("", "")
+		errc <- hs.ServeTLS(ln, "", "")
 	}()
 	var err error
 	select {

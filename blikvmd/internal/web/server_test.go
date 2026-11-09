@@ -682,3 +682,43 @@ func waitReports(t *testing.T, e *env, n int) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+func TestHardwareStartsAfterListener(t *testing.T) {
+	e := newEnv(t, true)
+	e.login(t)
+	full := *e.s.parts()
+	var mu sync.Mutex
+	parts := []Subsystem{{Name: PartUSB, State: SubStarting}, {Name: PartMSD, State: SubStarting}, {Name: PartATX, State: SubStarting}}
+	e.s.d.Startup = func() []Subsystem {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]Subsystem(nil), parts...)
+	}
+	e.s.SetHardware(Hardware{})
+	resp, m := e.do(t, "GET", "/api/status", nil, nil)
+	if st, ok := m["startup"].([]any); resp.StatusCode != http.StatusOK || !ok || len(st) != 3 {
+		t.Fatalf("status while starting: %d %v", resp.StatusCode, m["startup"])
+	}
+	if hid, _ := m["hid"].(map[string]any); hid["enabled"] != false {
+		t.Fatalf("hid while starting: %v", hid)
+	}
+	for _, r := range []struct{ method, path string }{{"POST", "/api/atx/power"}, {"GET", "/api/msd"}, {"POST", "/api/hid/release"}} {
+		if resp, _ := e.do(t, r.method, r.path, map[string]bool{"confirm": true}, nil); resp.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("%s %s while starting: %d", r.method, r.path, resp.StatusCode)
+		}
+	}
+	mu.Lock()
+	parts = []Subsystem{{Name: PartUSB, State: SubReady}, {Name: PartMSD, State: SubUnavailable, Error: "no disk"}, {Name: PartATX, State: SubReady}}
+	mu.Unlock()
+	if resp, _ := e.do(t, "GET", "/api/msd", nil, nil); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("msd after it failed: %d", resp.StatusCode)
+	}
+	e.s.SetHardware(full)
+	if resp, m := e.do(t, "POST", "/api/atx/power", map[string]bool{"confirm": true}, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("press after start: %d %v", resp.StatusCode, m)
+	}
+	_, m = e.do(t, "GET", "/api/status", nil, nil)
+	if hid, ok := m["hid"].(map[string]any); !ok || hid["enabled"] != true {
+		t.Fatalf("hid after start: %v", m["hid"])
+	}
+}

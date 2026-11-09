@@ -1273,9 +1273,23 @@ function fmtBytes(n) {
   return (i ? n.toFixed(1) : n) + " " + u[i];
 }
 
+const PART_NAMES = { usb: "USB", msd: "mass storage", atx: "ATX", screen: "screen", buttons: "buttons" };
+
+function partName(p) { return PART_NAMES[p.name] || p.name; }
+
+// applyStartup shows which hardware parts are still starting. The web UI
+// answers before the USB gadget, ATX and the front screen are up.
+function applyStartup(parts) {
+  const starting = parts.filter((p) => p.state === "starting").map(partName);
+  $("chip-start").hidden = !starting.length;
+  $("chip-start").textContent = "starting: " + starting.join(", ");
+}
+
 function applyStatus(s) {
   status = s;
-  const usb = s.hid.enabled ? (s.hid.usb || "?") : "off";
+  applyStartup(s.startup || []);
+  const starting = (name) => (s.startup || []).some((p) => p.name === name && p.state === "starting");
+  const usb = s.hid.enabled ? (s.hid.usb || "?") : starting("usb") ? "starting" : "off";
   const bus = s.hid.bus;
   let usbText = "USB " + usb, usbOK = usb === "configured", usbBad = usb !== "configured";
   let usbTitle = "USB device state";
@@ -1309,7 +1323,7 @@ function applyStatus(s) {
     $("atx-hdd").textContent = s.atx.hdd_led ? "on" : "off";
     $("atx-mode").textContent = "Mode: " + s.atx.mode + (s.atx.busy ? " (pressing...)" : "") + (s.atx.error ? " - " + s.atx.error : "");
   } else {
-    $("atx-mode").textContent = "ATX control is disabled.";
+    $("atx-mode").textContent = starting("atx") ? "ATX control is starting..." : "ATX control is disabled.";
   }
   $("chip-power").hidden = $("chip-hdd").hidden = !s.atx;
   const v = s.video || {};
@@ -1357,6 +1371,7 @@ function renderInfo(s) {
       ...(v.h264.links || []).map((l, i) => [`H.264 link ${i + 1}`, `${l.transport}: estimate ${fmtRate(l.estimate)}, up to ${fmtRate(l.ceiling)}`]),
     ] : []),
     ["USB", s.hid.enabled ? s.hid.usb : "disabled"],
+    ...(s.startup || []).map((p) => ["Start: " + partName(p), p.state + (p.error ? " (" + p.error + ")" : "")]),
     ["Version", s.version],
   ];
   const dl = $("info-list");

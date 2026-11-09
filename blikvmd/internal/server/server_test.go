@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -10,10 +12,12 @@ import (
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/config"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/gadget"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/tlscert"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/v4l2"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/web"
 )
 
 func TestPickFPS(t *testing.T) {
@@ -114,5 +118,33 @@ func TestSetupH264(t *testing.T) {
 	c.Video.WebRTC.Enabled = false
 	if s, _ := setupH264(c, broker, log); s.rtc != nil || s.baseline != nil {
 		t.Fatal("WebRTC set up while disabled")
+	}
+}
+
+func TestStartup(t *testing.T) {
+	d := &daemon{c: config.Config{HID: config.HID{Enabled: true}, ATX: config.ATX{Mode: config.ATXEnabled}}}
+	d.markStarting()
+	d.startup.set(web.PartATX, web.SubUnavailable, errors.New("no gpiochip"))
+	got := d.startup.list()
+	want := []web.Subsystem{{Name: web.PartUSB, State: web.SubStarting}, {Name: web.PartATX, State: web.SubUnavailable, Error: "no gpiochip"}}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("startup %+v, want %+v", got, want)
+	}
+	got[0].State = "changed"
+	if d.startup.list()[0].State != web.SubStarting {
+		t.Fatal("list returned the tracker's own slice")
+	}
+}
+
+func TestAttachGadgetEndsWithContext(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	g, err := attachGadget(ctx, gadget.Options{Root: t.TempDir(), Name: "g1"}, slog.New(slog.DiscardHandler))
+	if g != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v %v", g, err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("took %v", d)
 	}
 }
