@@ -1,8 +1,12 @@
 """Boot the BliKVM card image under QEMU (U-Boot, A/B boot.scr, squashfs root) and check it."""
 
+import bisect
+import json
 import os
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -23,6 +27,7 @@ QEMU_DIR = "/qemu"
 CARD = f"{WORK}/card.img"
 CARD_SIZE = 2 * 1024 * 1024 * 1024
 SSH_PORT = 2222
+HTTPS_PORT = 2443
 KEY = "/root/.ssh/id_blikvm"
 BOOT_TIMEOUT = 900
 
@@ -48,34 +53,88 @@ def sh(*args, **kw):
 
 
 class Qemu:
-    def __init__(self):
+    """QEMU with the card. dhcp=False puts the NIC on an empty hub (no DHCP server, no SSH);
+    link=False starts with the NIC link down (see set_link)."""
+
+    def __init__(self, dhcp=True, link=True, pcap=f"{WORK}/net.pcap"):
         self.buf = ""
         self.pos = 0
+        self.offsets, self.times = [], []
         self.lock = threading.Lock()
         self.logf = open(f"{WORK}/serial.log", "a", buffering=1)
+        self.tsf = open(f"{WORK}/serial-times.log", "a", buffering=1)
+        self.qmp_path = f"{WORK}/qmp.sock"
+        if os.path.exists(self.qmp_path):
+            os.remove(self.qmp_path)
+        if dhcp:
+            netdev = f"user,id=n0,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22,hostfwd=tcp:127.0.0.1:{HTTPS_PORT}-:443"
+        else:
+            netdev = "hubport,id=n0,hubid=0"
         cmd = QEMU_BASE + [
             "-M", "virt", "-bios", f"{QEMU_DIR}/u-boot.bin",
             "-drive", f"if=none,file={CARD},format=raw,id=hd0",
             "-device", "virtio-blk-pci,drive=hd0",
-            "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22",
-            "-device", "virtio-net-pci,netdev=n0",
-            "-object", f"filter-dump,id=f0,netdev=n0,file={WORK}/net.pcap",
+            "-netdev", netdev,
+            "-device", "virtio-net-pci,netdev=n0,id=nic0",
+            "-object", f"filter-dump,id=f0,netdev=n0,file={pcap}",
             "-device", "virtio-rng-pci",
+            "-qmp", f"unix:{self.qmp_path},server=on,wait=off",
             "-serial", "stdio",
         ]
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT)
         threading.Thread(target=self._reader, daemon=True).start()
+        self.qmp_f = None
+        if not link:
+            self.set_link(False)
 
     def _reader(self):
         while True:
             data = self.proc.stdout.read1(4096)
             if not data:
                 break
+            now = time.time()
             text = data.decode("utf-8", "replace").replace("\r", "")
             self.logf.write(text)
+            self.tsf.write("".join(f"{now:.3f} {l}\n" for l in text.split("\n") if l))
             with self.lock:
+                self.offsets.append(len(self.buf))
+                self.times.append(now)
                 self.buf += text
+
+    def time_at(self, pos):
+        """Wall-clock time at which the serial byte before pos arrived."""
+        with self.lock:
+            i = bisect.bisect_right(self.offsets, max(pos - 1, 0)) - 1
+            return self.times[max(i, 0)]
+
+    def qmp(self, cmd, **args):
+        if self.qmp_f is None:
+            end = time.time() + 30
+            while True:
+                try:
+                    s = socket.socket(socket.AF_UNIX)
+                    s.connect(self.qmp_path)
+                    break
+                except OSError:
+                    s.close()
+                    if time.time() > end:
+                        raise
+                    time.sleep(0.05)
+            self.qmp_f = s.makefile("rw")
+            self.qmp_f.readline()
+            self.qmp("qmp_capabilities")
+        self.qmp_f.write(json.dumps({"execute": cmd, **({"arguments": args} if args else {})}) + "\n")
+        self.qmp_f.flush()
+        while True:
+            r = json.loads(self.qmp_f.readline())
+            if "return" in r or "error" in r:
+                return r
+
+    def set_link(self, up):
+        r = self.qmp("set_link", name="nic0", up=up)
+        if "error" in r:
+            raise RuntimeError(f"set_link: {r}")
 
     def expect(self, pattern, timeout=BOOT_TIMEOUT):
         rx = re.compile(pattern)
@@ -203,7 +262,7 @@ def prepare():
     os.makedirs("/root/.ssh", mode=0o700, exist_ok=True)
     shutil.copy("/keys/id_blikvm", KEY)
     os.chmod(KEY, 0o600)
-    for f in ("card.img", "serial.log"):
+    for f in ("card.img", "serial.log", "serial-times.log"):
         if os.path.exists(f"{WORK}/{f}"):
             os.remove(f"{WORK}/{f}")
     subprocess.run(QEMU_BASE + ["-M", f"virt,dumpdtb={WORK}/virt.dtb"], check=True,
@@ -253,6 +312,7 @@ def first_boot(q):
           all(int(l.split()[3].rsplit(':', 1)[1]) > 1023 or ":68 " in l for l in udp), str(udp))
     rc, out = ssh("rc-service blikvmd status", check_rc=False)
     check("blikvmd service is started", "started" in out, out.strip())
+    check_cert_names_address()
     check_rootless()
     rc, out = ssh("sudo logread | grep blikvmd", check_rc=False)
     check("blikvmd waits for setup before serving the UI", "no password is set" in out and "code=" in out, out.strip()[-300:])
@@ -308,6 +368,24 @@ def first_boot(q):
     return host_key()
 
 
+def check_cert_names_address():
+    pem = None
+    end = time.time() + 120
+    while pem is None and time.time() < end:
+        try:
+            pem = ssl.get_server_certificate(("127.0.0.1", HTTPS_PORT), timeout=10)
+        except OSError:
+            time.sleep(1)
+    names = []
+    if pem:
+        path = f"{WORK}/cert.pem"
+        with open(path, "w") as f:
+            f.write(pem)
+        names = [v for _, v in ssl._ssl._test_decode_cert(path).get("subjectAltName", ())]
+    check("the self-signed certificate created on first boot names the DHCP address",
+          "10.0.2.15" in names, str(names))
+
+
 def check_rootless():
     rc, out = ssh("pid=$(cat /run/blikvmd.pid); child=$(pgrep -P $pid | head -n 1); "
                   "sudo grep -E '^(Uid|Gid|CapInh|CapPrm|CapEff|CapAmb|NoNewPrivs):' /proc/$child/status; id -u blikvmd")
@@ -344,13 +422,172 @@ def check_rootless():
 
 def reboot_via_helper(q):
     log("reboot through the blikvmd reboot helper")
+    global REBOOT_T0, REBOOT_MARK, REBOOT_PROBE
+    REBOOT_MARK, REBOOT_T0 = q.mark(), time.time()
     ssh("sudo -u blikvmd sh -c 'printf \"reboot\\n\" > /run/blikvm/reboot'", check_rc=False)
     q.expect(r"U-Boot 20\d\d", timeout=300)
+    REBOOT_PROBE = Probe()
     check("a request from the blikvmd user reboots through the helper", True, "")
 
 
 def reboot(q):
     ssh("sudo reboot", check_rc=False)
+
+
+SHUTDOWN_EVENTS = [
+    ("first service stops", r"\* Stopping "),
+    ("blikvmd stopped", r"\* Stopping blikvmd \.\.\.[^\n]*\n(?:[^\n]*\n)*?[^\n]*(?:\[ (?:ok|!!) \]|ERROR: blikvmd)"),
+    ("/data unmounted", r"Unmounting /data \.\.\. \["),
+    ("killprocs done", r"Killing remaining processes \.\.\. \["),
+    ("root read-only", r"Remounting / read only \.\.\. \["),
+    ("init kills the rest", r"The system is going down NOW"),
+    ("reboot syscall", r"Requesting system \w+"),
+    ("U-Boot", r"U-Boot 20\d\d"),
+]
+
+BOOT_EVENTS = [
+    ("U-Boot", r"U-Boot 20\d\d"),
+    ("kernel", r"Starting kernel"),
+    ("OpenRC", r"OpenRC [\d.]+ is starting up"),
+    ("/data checked", r"Checking /dev/vda4 \.\.\. \["),
+    ("/data mounted", r"Mounting /dev/vda4 on /data \.\.\. \["),
+    ("networking starts", r"\* Starting networking"),
+    ("networking done", r"eth0 \.\.\.(?:[^\n]*\n)*?[^\n]*\[ (?:ok|!!) \]"),
+    ("default runlevel", r"\* Starting blikvm-reboot"),
+    ("blikvmd-prepare done", r"Setting up the USB gadget for blikvmd \.\.\.(?:[^\n]*\n)*?[^\n]*\[ (?:ok|!!) \]"),
+    ("blikvmd started", r"\* Starting blikvmd \.\.\. \[ ok \]"),
+    ("sshd started", r"\* Starting sshd \.\.\. \[ ok \]"),
+    ("slot confirmed", r"slot [AB] confirmed"),
+]
+
+
+def timeline(q, start, events):
+    """Find each event in order on the serial log after start; return {name: wall-clock time}."""
+    with q.lock:
+        buf = q.buf
+    out, pos = {}, start
+    for name, rx in events:
+        m = re.compile(rx).search(buf, pos)
+        if m:
+            out[name] = q.time_at(m.end())
+            pos = m.end()
+    return out
+
+
+def port_ready(port, tls=False):
+    """True when the guest really accepts on the forwarded port (slirp accepts on the host side)."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+            s.settimeout(2)
+            if tls:
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                with ctx.wrap_socket(s):
+                    return True
+            return s.recv(8).startswith(b"SSH-")
+    except OSError:
+        return False
+
+
+class Probe:
+    """Record when SSH and HTTPS first answer, polling every 0.1 s from now on."""
+
+    def __init__(self, timeout=BOOT_TIMEOUT):
+        self.ssh = self.https = None
+        self.end = time.time() + timeout
+        self.t = threading.Thread(target=self._run, daemon=True)
+        self.t.start()
+
+    def _run(self):
+        while time.time() < self.end and (self.ssh is None or self.https is None):
+            if self.ssh is None and port_ready(SSH_PORT):
+                self.ssh = time.time()
+            if self.https is None and port_ready(HTTPS_PORT, tls=True):
+                self.https = time.time()
+            time.sleep(0.1)
+
+    def wait(self):
+        self.t.join()
+
+
+TIMINGS = []
+
+
+def report(title, t0, times):
+    lines = [f"{title}:"]
+    for name, t in sorted(times.items(), key=lambda kv: kv[1]):
+        lines.append(f"  {t - t0:7.2f} s  {name}")
+    TIMINGS.append("\n".join(lines))
+    log("timing " + "\n".join(lines))
+
+
+def first_packet_time(path):
+    """pcap time of the first frame in the capture."""
+    import struct
+    with open(path, "rb") as f:
+        data = f.read(40)
+    if len(data) < 40:
+        return None
+    sec, usec = struct.unpack_from("<II", data, 24)
+    return sec + usec / 1e6
+
+
+def dhcp_server_times(path, msgtype, after=0.0):
+    """pcap times of DHCP packets of msgtype sent by the server (port 67 to 68).
+    QEMU's filter-dump time is guest virtual time plus a whole-second start time,
+    so compare it only with other times from the same capture."""
+    import struct
+    with open(path, "rb") as f:
+        data = f.read()
+    pos, out = 24, []
+    while pos + 16 <= len(data):
+        sec, usec, incl = struct.unpack_from("<III", data, pos)
+        frame = data[pos + 16:pos + 16 + incl]
+        pos += 16 + incl
+        t = sec + usec / 1e6
+        if t < after or len(frame) < 42 or frame[12:14] != b"\x08\x00" or frame[23] != 17:
+            continue
+        udp = 14 + (frame[14] & 0x0F) * 4
+        if struct.unpack_from(">HH", frame, udp) != (67, 68):
+            continue
+        bootp = frame[udp + 8:]
+        i = 240
+        while i + 1 < len(bootp) and bootp[i] != 255:
+            if bootp[i] == 0:
+                i += 1
+                continue
+            if bootp[i] == 53 and bootp[i + 2] == msgtype:
+                out.append(t)
+            i += 2 + bootp[i + 1]
+    return out
+
+
+def udp_times(path, dport):
+    """pcap times of UDP packets sent to dport."""
+    import struct
+    with open(path, "rb") as f:
+        data = f.read()
+    pos, out = 24, []
+    while pos + 16 <= len(data):
+        sec, usec, incl = struct.unpack_from("<III", data, pos)
+        frame = data[pos + 16:pos + 16 + incl]
+        pos += 16 + incl
+        if len(frame) < 42 or frame[12:14] != b"\x08\x00" or frame[23] != 17:
+            continue
+        udp = 14 + (frame[14] & 0x0F) * 4
+        if struct.unpack_from(">H", frame, udp + 2)[0] == dport:
+            out.append(sec + usec / 1e6)
+    return out
+
+
+def serial_cmd(q, cmd, timeout=120):
+    """Run cmd on the serial console (logged in as admin) and return its output."""
+    q.send("\r")
+    q.expect(r"blikvm:~\$ ", timeout=timeout)
+    q.send(f"echo __B''EGIN; {cmd}; echo __E''ND\r")
+    m = q.expect(r"__BEGIN\n([\s\S]*?)__END", timeout=timeout)
+    return m.group(1)
 
 
 def dhcp_packets(path=f"{WORK}/net.pcap"):
@@ -415,6 +652,19 @@ def second_boot(q, key1):
     check("U-Boot saw the confirmed state after boot 1", counts == ("A B", "3", "3"), str(counts))
     q.expect(r"blikvm-slot: slot A confirmed")
     wait_ssh()
+    REBOOT_PROBE.wait()
+    shut = timeline(q, REBOOT_MARK, SHUTDOWN_EVENTS)
+    report("shutdown (reboot request at 0)", REBOOT_T0, shut)
+    gap = shut.get("U-Boot", 1e9) - shut.get("root read-only", 0)
+    check("the reboot follows the read-only remount without busybox init's pauses", gap < 1.0, f"{gap:.2f} s")
+    boot = timeline(q, REBOOT_MARK, BOOT_EVENTS)
+    if REBOOT_PROBE.ssh:
+        boot["SSH answers"] = REBOOT_PROBE.ssh
+    if REBOOT_PROBE.https:
+        boot["HTTPS answers"] = REBOOT_PROBE.https
+    if "U-Boot" in boot:
+        report("boot 2 (U-Boot at 0)", boot["U-Boot"], boot)
+    check("after a reboot SSH and HTTPS both answer", REBOOT_PROBE.ssh and REBOOT_PROBE.https, "")
     check_dhcp_after_reboot(*DHCP_MARK)
     rc, out = ssh("cat /data/persist-test")
     check("/data content survives a reboot", out.strip() == "persist-123", out.strip())
@@ -505,6 +755,77 @@ def last_resort():
     return q
 
 
+def no_dhcp_boot():
+    log("boot with no DHCP server on the network")
+    q = Qemu(dhcp=False, pcap=f"{WORK}/net-nodhcp.pcap")
+    start = q.mark()
+    try:
+        q.expect(r"blikvm-slot: slot [AB] confirmed")
+        t = timeline(q, start, BOOT_EVENTS)
+        report("boot without DHCP (U-Boot at 0)", t["U-Boot"], t)
+        wait = t.get("networking done", 1e9) - t.get("networking starts", 0)
+        check("with no DHCP server, networking does not hold up the boot", wait < 3, f"{wait:.1f} s")
+        out = serial_cmd(q, "rc-status -r; ps -o args | grep -q '^/sbin/udhcpc .*-i eth0' && echo udhcpc-running; "
+                            "rc-service sshd status; rc-service blikvmd status; netstat -tln; logread | grep udhcpc | tail -n 4")
+        check("with no DHCP server, sshd and blikvmd listen and udhcpc keeps trying in the background",
+              "default" in out and "udhcpc-running" in out and out.count("status: started") >= 2
+              and ":22 " in out and ":443 " in out, out.strip().replace("\n", "; ")[-400:])
+        q.send("sudo poweroff\r")
+        q.wait_exit()
+        check("clean power-off without DHCP", q.proc.returncode == 0, str(q.proc.returncode))
+    finally:
+        if q.proc.poll() is None:
+            q.proc.kill()
+
+
+LINK_DELAY = 7
+
+
+def late_link_boot():
+    log(f"boot with the Ethernet link coming up {LINK_DELAY} s after networking starts")
+    pcap = f"{WORK}/net-late.pcap"
+    q = Qemu(link=False, pcap=pcap)
+    start = q.mark()
+    try:
+        q.expect(r"\* Starting networking")
+        t_net = q.time_at(q.pos)
+        time.sleep(max(0.0, t_net + LINK_DELAY - time.time()))
+        t_on = time.time()
+        q.set_link(True)
+        q.expect(r"blikvm-slot: slot [AB] confirmed")
+        wait_ssh()
+        # No frame passes while the link is down, so the first frame in the
+        # capture marks the link coming up, on the capture's own clock.
+        t_first = first_packet_time(pcap)
+        acks = dhcp_server_times(pcap, 5)
+        t = timeline(q, start, BOOT_EVENTS)
+        t["link up"] = t_on
+        if acks and t_first:
+            t["DHCP ACK"] = t_on + acks[0] - t_first
+        report("boot with late link (U-Boot at 0)", t["U-Boot"], t)
+        check("networking does not wait for the link",
+              t.get("networking done", 1e9) - t_net < 3, f"{t.get('networking done', 1e9) - t_net:.1f} s")
+        lat = acks[0] - t_first if acks and t_first else None
+        check("the lease arrives within 1 s after the link comes up",
+              lat is not None and lat < 1, f"{lat:.2f} s" if lat is not None else "no ACK")
+        ntp = [x for x in udp_times(pcap, 123) if acks and x > acks[0]]
+        end = time.time() + 30
+        while not ntp and time.time() < end:
+            time.sleep(1)
+            ntp = [x for x in udp_times(pcap, 123) if acks and x > acks[0]]
+        check("ntpd sends its first query within 5 s after a late lease",
+              ntp and ntp[0] - acks[0] < 5, f"{ntp[0] - acks[0]:.2f} s" if ntp else "no NTP query")
+        rc, out = ssh("cat /data/dhcp/eth0.ip; ip -4 addr show eth0")
+        check("after a late link the address is configured and saved", out.startswith("10.0.2.15") and "inet 10.0.2.15/" in out,
+              out.strip().replace("\n", "; "))
+        ssh("sudo poweroff", check_rc=False)
+        q.wait_exit()
+        check("clean power-off after a late link", q.proc.returncode == 0, str(q.proc.returncode))
+    finally:
+        if q.proc.poll() is None:
+            q.proc.kill()
+
+
 def main():
     prepare()
     log(f"initial ab.env: {read_ab(CARD)!r}")
@@ -523,12 +844,16 @@ def main():
         ssh("sudo poweroff", check_rc=False)
         q.wait_exit()
         check("clean power-off", q.proc.returncode == 0, str(q.proc.returncode))
+        no_dhcp_boot()
+        late_link_boot()
     except Exception as e:
         check("test run completed", False, repr(e))
     finally:
         if q.proc.poll() is None:
             q.proc.kill()
     failed = [r for r in results if not r[1]]
+    for t in TIMINGS:
+        print(t)
     log(f"{len(results) - len(failed)} passed, {len(failed)} failed")
     for name, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'}  {name}  {detail}")
