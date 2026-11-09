@@ -659,13 +659,11 @@ const player = {
     });
   },
   // swap starts a stream of kind next to the active one; the active one
-  // stops when the new one shows its first frame. Two WebRTC streams
-  // cannot share the video element, so that change restarts.
+  // stops when the new one shows its first frame.
   swap(kind) {
     if (!this.running || !this.active) { this.start(); return; }
     if (this.active.kind === kind) { this.close(this.pending); this.pending = null; return; }
     if (this.pending && this.pending.kind === kind) return;
-    if (kind === "webrtc" && this.active.kind === "webrtc") { this.start(); return; }
     this.close(this.pending);
     const st = this.open(kind, (s, err) => {
       if (s === this.pending) this.dropPending(err);
