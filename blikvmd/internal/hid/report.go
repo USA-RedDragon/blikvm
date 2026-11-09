@@ -13,29 +13,32 @@ func mustHex(s string) []byte {
 	return b
 }
 
-// KeyboardDescriptor is a boot keyboard with 8 modifiers, 6 keys and 5 LEDs.
-var KeyboardDescriptor = mustHex("05010906a101" +
-	"050719e029e715002501750195088102" +
-	"950175088103" +
-	"95057501050819012905910295017503" + "9103" +
-	"95067508150026ff00050719002aff008100" +
-	"c0")
+//nolint:gochecknoglobals // report descriptors decoded once at init
+var (
+	// KeyboardDescriptor is a boot keyboard with 8 modifiers, 6 keys and 5 LEDs.
+	KeyboardDescriptor = mustHex("05010906a101" +
+		"050719e029e715002501750195088102" +
+		"950175088103" +
+		"95057501050819012905910295017503" + "9103" +
+		"95067508150026ff00050719002aff008100" +
+		"c0")
 
-// AbsMouseDescriptor is an absolute pointer with 8 buttons, 16-bit X/Y in
-// 0..32767, a vertical wheel and horizontal pan.
-var AbsMouseDescriptor = mustHex("05010902a1010901a100" +
-	"05091901290815002501950875018102" +
-	"05010930093116000026ff7f751095028102" +
-	"09381581257f750895018106" +
-	"050c0a38021581257f750895018106" +
-	"c0c0")
+	// AbsMouseDescriptor is an absolute pointer with 8 buttons, 16-bit X/Y in
+	// 0..32767, a vertical wheel and horizontal pan.
+	AbsMouseDescriptor = mustHex("05010902a1010901a100" +
+		"05091901290815002501950875018102" +
+		"05010930093116000026ff7f751095028102" +
+		"09381581257f750895018106" +
+		"050c0a38021581257f750895018106" +
+		"c0c0")
 
-// RelMouseDescriptor is a relative mouse with 8 buttons, int8 X/Y, wheel and pan.
-var RelMouseDescriptor = mustHex("05010902a1010901a100" +
-	"05091901290815002501950875018102" +
-	"0501093009310938" + "1581257f750895038106" +
-	"050c0a38021581257f750895018106" +
-	"c0c0")
+	// RelMouseDescriptor is a relative mouse with 8 buttons, int8 X/Y, wheel and pan.
+	RelMouseDescriptor = mustHex("05010902a1010901a100" +
+		"05091901290815002501950875018102" +
+		"0501093009310938" + "1581257f750895038106" +
+		"050c0a38021581257f750895018106" +
+		"c0c0")
+)
 
 // Report lengths in bytes.
 const (
@@ -46,6 +49,8 @@ const (
 
 // Byte offsets of the signed relative fields (motion, wheel and pan) of
 // the mouse reports. These fields carry changes, not state.
+//
+//nolint:gochecknoglobals // fixed offsets of the report layouts above
 var (
 	AbsMouseDeltas = []int{5, 6}
 	RelMouseDeltas = []int{1, 2, 3, 4}

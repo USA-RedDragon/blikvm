@@ -23,7 +23,7 @@ func modifierBit(usage byte) byte {
 }
 
 // keyCodes maps KeyboardEvent.code values to HID keyboard usages (page 0x07).
-var keyCodes = map[string]byte{
+var keyCodes = map[string]byte{ //nolint:gochecknoglobals // lookup table
 	"KeyA": 0x04, "KeyB": 0x05, "KeyC": 0x06, "KeyD": 0x07, "KeyE": 0x08,
 	"KeyF": 0x09, "KeyG": 0x0a, "KeyH": 0x0b, "KeyI": 0x0c, "KeyJ": 0x0d,
 	"KeyK": 0x0e, "KeyL": 0x0f, "KeyM": 0x10, "KeyN": 0x11, "KeyO": 0x12,

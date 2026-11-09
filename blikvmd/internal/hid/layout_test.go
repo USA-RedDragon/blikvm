@@ -13,7 +13,7 @@ import (
 // follows the order of the generator (plain or shifted, dead key, AltGr,
 // own key over one inherited from "latin", fewer modifiers, lower key
 // code). An empty string means the layout cannot type the character.
-var layoutCases = map[string]map[rune]string{
+var layoutCases = map[string]map[rune]string{ //nolint:gochecknoglobals // test table
 	"us": {
 		'@': "Shift+Digit2", '|': "Shift+Backslash", '~': "Shift+Backquote", '"': "Shift+Quote",
 		'\\': "Backslash", '`': "Backquote", 'é': "", '€': "",
