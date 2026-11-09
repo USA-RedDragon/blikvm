@@ -1408,10 +1408,18 @@ screenEl.addEventListener("keydown", (e) => {
   send({ t: "k", c: e.code, d: true });
 });
 
+// macOS sends no keyup for keys released while Command is held, so when
+// Command goes up the page releases every key that is still down.
+const macOS = /Mac|iPhone|iPad/.test(navigator.platform || "");
+
 screenEl.addEventListener("keyup", (e) => {
   e.preventDefault();
   pressed.delete(e.code);
   send({ t: "k", c: e.code, d: false });
+  if (macOS && (e.code === "MetaLeft" || e.code === "MetaRight") && !pressed.has("MetaLeft") && !pressed.has("MetaRight")) {
+    for (const c of pressed) send({ t: "k", c, d: false });
+    pressed.clear();
+  }
 });
 
 function releaseAll() {
@@ -1512,6 +1520,15 @@ screenEl.addEventListener("mousedown", (e) => {
   sendButtons(e);
 });
 screenEl.addEventListener("mouseup", (e) => { e.preventDefault(); sendButtons(e); });
+// A drag that ends outside the screen sends its mouseup to another element,
+// or to the window when it ends outside the page, so the window listens
+// too; otherwise the button stays held on the host.
+window.addEventListener("mouseup", (e) => {
+  if (screenEl.contains(e.target) || !(buttons & ~e.buttons & 0x1f)) return;
+  buttons = e.buttons & 0x1f;
+  flush();
+  send(relMode ? { t: "r", dx: 0, dy: 0, b: buttons } : { t: "b", b: buttons });
+});
 screenEl.addEventListener("contextmenu", (e) => e.preventDefault());
 
 screenEl.addEventListener("wheel", (e) => {

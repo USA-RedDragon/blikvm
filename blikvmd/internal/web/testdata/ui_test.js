@@ -89,3 +89,26 @@ test("a probe works when the resource timing buffer is full", async () => {
   await vc.probe({ minRate: 1e6 });
   assert.strictEqual(vc.probeRate, 16e6);
 });
+
+test("a drag released outside the screen releases the button", () => {
+  const ev = load();
+  hidSocket(ev);
+  const screen = ev("screenEl");
+  screen.contains = (x) => x === screen;
+  screen.dispatch("mousedown", { buttons: 1, clientX: 10, clientY: 10, preventDefault() {} });
+  ev("dispatchWindow")("mouseup", { target: el("toolbar"), buttons: 0 });
+  const sent = ev("__sent");
+  assert.strictEqual(JSON.stringify(sent[sent.length - 1]), JSON.stringify({ t: "b", b: 0 }));
+});
+
+test("macOS: releasing Command releases the keys pressed with it", () => {
+  const ev = load({ navigator: { userAgent: "node", platform: "MacIntel" } });
+  hidSocket(ev);
+  const screen = ev("screenEl");
+  const key = (type, code) => screen.dispatch(type, { code, repeat: false, preventDefault() {} });
+  key("keydown", "MetaLeft");
+  key("keydown", "KeyC");
+  key("keyup", "MetaLeft");
+  const ups = ev("__sent").filter((m) => m.t === "k" && !m.d).map((m) => m.c);
+  assert.strictEqual(ups.join(" "), "MetaLeft KeyC");
+});
