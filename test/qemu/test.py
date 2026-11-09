@@ -178,10 +178,18 @@ def ssh_cmd(user="admin", extra=(), key=KEY):
 
 
 def ssh(cmd, user="admin", extra=(), data=None, check_rc=True, timeout=600, key=KEY, env=None):
-    p = subprocess.run(ssh_cmd(user, extra, key) + [cmd], capture_output=True,
-                       input=data if data is not None else b"", timeout=timeout, env=env)
-    out = p.stdout.decode("utf-8", "replace")
-    err = p.stderr.decode("utf-8", "replace")
+    # Exit 255 with no answer is sshd's PerSourcePenalties refusing this
+    # source after the deliberate failed logins; retry until it lifts.
+    end = time.time() + 90
+    while True:
+        p = subprocess.run(ssh_cmd(user, extra, key) + [cmd], capture_output=True,
+                           input=data if data is not None else b"", timeout=timeout, env=env)
+        out = p.stdout.decode("utf-8", "replace")
+        err = p.stderr.decode("utf-8", "replace")
+        if p.returncode != 255 or (out + err).strip() or time.time() > end:
+            break
+        log(f"ssh refused with no answer, retrying: {cmd!r}")
+        time.sleep(3)
     if check_rc and p.returncode != 0:
         raise RuntimeError(f"ssh {cmd!r} failed ({p.returncode}): {out}{err}")
     return p.returncode, out + err
