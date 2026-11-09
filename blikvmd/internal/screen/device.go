@@ -165,7 +165,7 @@ func WatchButtons(ctx context.Context, path string, fn func(code int, down bool)
 		n, err := f.Read(buf)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil
+				return nil //nolint:nilerr // the read failed because ctx ended and closed the file, which is a normal stop
 			}
 			return err
 		}
