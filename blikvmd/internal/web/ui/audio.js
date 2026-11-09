@@ -45,6 +45,7 @@ const blikvmdAudio = {
   clicks: [],
   rtcLatency: null,
   error: "",
+  ctxReady: null,
   retryMs: 1000,
   retryTimer: 0,
 
@@ -53,18 +54,22 @@ const blikvmdAudio = {
     return Number.isFinite(v) && load("audio-volume") !== null ? Math.min(1, Math.max(0, v)) : 0.8;
   },
 
+  // ensureContext creates the AudioContext once; a second call while the
+  // first one loads the worklet waits for it instead of making another.
   async ensureContext() {
-    if (this.ctx) {
-      if (this.ctx.state === "suspended") await this.ctx.resume();
-      return;
+    if (!this.ctxReady) {
+      this.ctxReady = (async () => {
+        const ctx = new AudioContext({ latencyHint: "interactive", sampleRate: 48000 });
+        await ctx.audioWorklet.addModule("audio-worklet.js");
+        this.gain = ctx.createGain();
+        this.gain.gain.value = this.volume();
+        this.gain.connect(ctx.destination);
+        this.ctx = ctx;
+      })();
+      this.ctxReady.catch(() => { this.ctxReady = null; });
     }
-    const ctx = new AudioContext({ latencyHint: "interactive", sampleRate: 48000 });
-    await ctx.audioWorklet.addModule("audio-worklet.js");
-    this.gain = ctx.createGain();
-    this.gain.gain.value = this.volume();
-    this.gain.connect(ctx.destination);
-    this.ctx = ctx;
-    if (ctx.state === "suspended") await ctx.resume();
+    await this.ctxReady;
+    if (this.ctx.state === "suspended") await this.ctx.resume();
   },
 
   async toggle() {
@@ -162,6 +167,8 @@ const blikvmdAudio = {
         if (s.supported) format = "opus";
       } catch (_) { /* no Opus decoder */ }
     }
+    // The socket may have closed, or been replaced, while the check ran.
+    if (this.ws !== sock) return;
     if (format === "opus") {
       this.dec = new AudioDecoder({
         output: (ad) => this.decoded(ad),

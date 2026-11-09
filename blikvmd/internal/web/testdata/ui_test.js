@@ -48,6 +48,27 @@ test("the audio socket backs off when it keeps closing", () => {
   assert.deepStrictEqual(delays, [1000, 2000, 4000]);
 });
 
+test("an audio hello for a replaced socket does nothing", async () => {
+  const ev = load({ AudioDecoder: Object.assign(function () { return el("dec"); }, { isConfigSupported: async () => ({ supported: true }) }) });
+  const sock = { sent: [], send(m) { this.sent.push(m); } };
+  ev("blikvmdAudio.ws = {}");
+  const ctx = ev("blikvmdAudio");
+  await ctx.hello({ formats: ["opus", "pcm"], rate: 48000, channels: 2 }, sock);
+  assert.deepStrictEqual(sock.sent, []);
+});
+
+test("two audio starts make one AudioContext", async () => {
+  let made = 0;
+  function AudioContext() {
+    made++;
+    return { state: "running", destination: {}, audioWorklet: { addModule: () => tick() }, createGain: () => ({ gain: {}, connect() {} }) };
+  }
+  const ev = load({ AudioContext });
+  const a = ev("blikvmdAudio");
+  await Promise.all([a.ensureContext(), a.ensureContext()]);
+  assert.strictEqual(made, 1);
+});
+
 test("a stream that never reached the board does not mark its transport failed", async () => {
   const ev = load();
   ev(`videoChoice.kind = () => "webcodecs";
