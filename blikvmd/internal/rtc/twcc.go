@@ -23,15 +23,20 @@ import (
 // frames, the same signals the WebSocket path gets from the browser.
 type twccObserver struct {
 	interceptor.NoOp
-	mu     sync.Mutex
-	sent   [1 << 16]twccSent
+	mu sync.Mutex
+	// sent is allocated when the video stream starts, so an offer that
+	// never connects costs no table.
+	sent   *[1 << 16]twccSent
 	report func(twccReport)
 	rates  bwe.RateWindow
 }
 
+// twccSent is one sent packet; at is on the clock package time base, in
+// microseconds, and 0 for an unused entry. It holds no pointers, so the
+// table costs the garbage collector nothing.
 type twccSent struct {
-	at   time.Time
-	size int
+	at   int64
+	size int32
 	ts   uint32
 }
 
@@ -65,11 +70,16 @@ func (o *twccObserver) BindLocalStream(info *interceptor.StreamInfo, writer inte
 	if id == 0 {
 		return writer
 	}
+	o.mu.Lock()
+	if o.sent == nil {
+		o.sent = new([1 << 16]twccSent)
+	}
+	o.mu.Unlock()
 	return interceptor.RTPWriterFunc(func(h *rtp.Header, payload []byte, a interceptor.Attributes) (int, error) {
 		if ext := h.GetExtension(id); len(ext) >= 2 {
 			seq := binary.BigEndian.Uint16(ext)
 			o.mu.Lock()
-			o.sent[seq] = twccSent{at: time.Now(), size: h.MarshalSize() + len(payload), ts: h.Timestamp}
+			o.sent[seq] = twccSent{at: clock.NowMicros(), size: int32(h.MarshalSize() + len(payload)), ts: h.Timestamp}
 			o.mu.Unlock()
 		}
 		return writer.Write(h, payload, a)
@@ -125,11 +135,15 @@ func (o *twccObserver) feedback(fb *rtcp.TransportLayerCC) {
 	var got []pkt
 	r := twccReport{now: now, minDelay: 1 << 62}
 	o.mu.Lock()
+	if o.sent == nil {
+		o.mu.Unlock()
+		return
+	}
 	for i, st := range statuses(fb) {
 		seq := fb.BaseSequenceNumber + uint16(i)
 		s := o.sent[seq]
 		if st == rtcp.TypeTCCPacketNotReceived {
-			if !s.at.IsZero() {
+			if s.at != 0 {
 				r.lost++
 			}
 			continue
@@ -139,13 +153,13 @@ func (o *twccObserver) feedback(fb *rtcp.TransportLayerCC) {
 		}
 		arrival += deltas[0].Delta
 		deltas = deltas[1:]
-		if s.at.IsZero() {
+		if s.at == 0 {
 			continue
 		}
 		o.sent[seq] = twccSent{}
 		r.received++
 		got = append(got, pkt{arrival, s})
-		r.minDelay = min(r.minDelay, time.Duration(arrival-clock.Micros(s.at))*time.Microsecond)
+		r.minDelay = min(r.minDelay, time.Duration(arrival-s.at)*time.Microsecond)
 	}
 	report := o.report
 	o.mu.Unlock()
@@ -161,10 +175,10 @@ func (o *twccObserver) feedback(fb *rtcp.TransportLayerCC) {
 		if len(ps) < 3 {
 			continue
 		}
-		first, last, bytes, total := ps[0].arr, ps[0].arr, 0, ps[0].sent.size
+		first, last, bytes, total := ps[0].arr, ps[0].arr, 0, int(ps[0].sent.size)
 		for _, p := range ps[1:] {
 			first, last = min(first, p.arr), max(last, p.arr)
-			bytes += p.sent.size
+			bytes += int(p.sent.size)
 		}
 		total += bytes
 		if gap := last - first; gap >= 1000 && total >= bwe.MinSampleBytes {
