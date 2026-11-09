@@ -136,10 +136,10 @@ func (s *Store) List() ([]Image, error) {
 // Free returns the free bytes in the image directory.
 func (s *Store) Free() uint64 {
 	var st unix.Statfs_t
-	if unix.Statfs(s.dir, &st) != nil {
+	if unix.Statfs(s.dir, &st) != nil || st.Bsize <= 0 {
 		return 0
 	}
-	return st.Bavail * uint64(st.Bsize) //nolint:gosec // the block size of a real file system is positive
+	return st.Bavail * uint64(st.Bsize)
 }
 
 // State returns the full state.
