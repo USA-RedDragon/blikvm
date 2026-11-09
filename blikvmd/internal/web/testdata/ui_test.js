@@ -134,6 +134,19 @@ test("macOS: releasing Command releases the keys pressed with it", () => {
   assert.strictEqual(ups.join(" "), "MetaLeft KeyC");
 });
 
+test("the video menu does not rewrite unchanged labels", () => {
+  const ev = load();
+  let writes = 0;
+  const opt = () => {
+    let t = "";
+    return { get textContent() { return t; }, set textContent(v) { writes++; t = v; } };
+  };
+  const sel = ev("$('video-mode')");
+  sel.options = [opt(), opt(), opt()];
+  ev("videoChoice.menu(); videoChoice.menu(); videoChoice.menu();");
+  assert.strictEqual(writes, 2);
+});
+
 test("an incremental JPEG decoder is closed after the frame", async () => {
   let closed = 0;
   function ImageDecoder() {

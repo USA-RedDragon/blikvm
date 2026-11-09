@@ -921,9 +921,9 @@ const videoChoice = {
     const c = this.choice();
     sel.value = c;
     const saving = this.st.mode === "saver" && this.playable();
-    sel.options[0].textContent = saving ? "Auto (saving bandwidth)" : "Auto (sharpest)";
+    setText(sel.options[0], saving ? "Auto (saving bandwidth)" : "Auto (sharpest)");
     const no = status && !this.playable();
-    sel.options[2].textContent = no ? "Save bandwidth (not available here)" : CHOICES.saver;
+    setText(sel.options[2], no ? "Save bandwidth (not available here)" : CHOICES.saver);
     $("video-transport").value = this.forced();
   },
   debugRows() {
@@ -945,6 +945,10 @@ const videoChoice = {
     return rows;
   },
 };
+
+// setText changes the text of el only when it differs: every write is a
+// mutation that makes the toolbar lay itself out again.
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
 
 if (videoChoice.codec && typeof VideoDecoder !== "undefined") webcodecsPlays(videoChoice.codec);
 
