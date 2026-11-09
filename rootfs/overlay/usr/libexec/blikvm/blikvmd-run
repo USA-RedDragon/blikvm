@@ -9,15 +9,15 @@ cfg=
 prev=
 for a in "$@"; do
 	case "$prev" in
-	-config | --config) cfg=$a ;;
+	--config | -c) cfg=$a ;;
 	esac
 	case "$a" in
-	-config=* | --config=*) cfg=${a#*=} ;;
+	--config=* | -c=*) cfg=${a#*=} ;;
 	esac
 	prev=$a
 done
 if [ -n "$cfg" ]; then
-	"$bin" atx-release -config "$cfg"
+	"$bin" atx-release --config "$cfg"
 else
 	"$bin" atx-release
 fi

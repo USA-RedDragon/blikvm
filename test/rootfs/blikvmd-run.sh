@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks that blikvmd-run drives the ATX lines low before it runs blikvmd,
-# with the same -config, and that blikvmd replaces the wrapper process.
+# with the same --config, and that blikvmd replaces the wrapper process.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 run=$here/../../rootfs/overlay/usr/libexec/blikvm/blikvmd-run
@@ -21,13 +21,17 @@ check() {
 }
 export LOG="$dir/log"
 : > "$LOG"
-"$run" "$dir/blikvmd" -debug -config /etc/x.toml
-check "-config VALUE" "atx-release -config /etc/x.toml
--debug -config /etc/x.toml"
+"$run" "$dir/blikvmd" --log-level debug --config /data/x.yaml
+check "--config VALUE" "atx-release --config /data/x.yaml
+--log-level debug --config /data/x.yaml"
 : > "$LOG"
-"$run" "$dir/blikvmd" --config=/y.toml
-check "--config=VALUE" "atx-release -config /y.toml
---config=/y.toml"
+"$run" "$dir/blikvmd" --config=/y.yaml
+check "--config=VALUE" "atx-release --config /y.yaml
+--config=/y.yaml"
+: > "$LOG"
+"$run" "$dir/blikvmd" -c /z.yaml serve
+check "-c VALUE" "atx-release --config /z.yaml
+-c /z.yaml serve"
 : > "$LOG"
 "$run" "$dir/blikvmd"
 check "no flags" "atx-release"
