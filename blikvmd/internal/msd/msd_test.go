@@ -117,3 +117,29 @@ func TestNoLun(t *testing.T) {
 		t.Fatal("available without lun")
 	}
 }
+
+func TestReserveSharesFreeSpace(t *testing.T) {
+	s, err := New(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	free := s.Free()
+	if free < 2*Headroom {
+		t.Skip("not enough free space for the test")
+	}
+	release, err := s.Reserve(free - Headroom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Upload("a.img", strings.NewReader("x"), 1<<20); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("upload while the space is reserved: %v, want ErrNoSpace", err)
+	}
+	if _, err := s.Reserve(2 * Headroom); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("second reservation: %v, want ErrNoSpace", err)
+	}
+	release()
+	release()
+	if _, err := s.Reserve(Headroom); err != nil {
+		t.Fatalf("after release: %v", err)
+	}
+}

@@ -338,10 +338,19 @@ func (s *Server) handleUpdateUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	need := 2*r.ContentLength + (32 << 20)
 	var st unix.Statfs_t
-	if unix.Statfs(dir, &st) == nil && int64(st.Bavail)*st.Bsize < 2*r.ContentLength+(32<<20) {
+	if unix.Statfs(dir, &st) == nil && int64(st.Bavail)*st.Bsize < need {
 		writeErr(w, http.StatusInsufficientStorage, "not enough free space on /data to receive and unpack the bundle")
 		return
+	}
+	if s.d.MSD != nil {
+		release, err := s.d.MSD.Reserve(uint64(need))
+		if err != nil {
+			writeErr(w, http.StatusInsufficientStorage, "not enough free space on /data to receive and unpack the bundle while images upload")
+			return
+		}
+		defer release()
 	}
 	path := filepath.Join(dir, "upload.tar")
 	_ = os.Remove(path)

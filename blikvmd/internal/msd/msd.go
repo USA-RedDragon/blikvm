@@ -159,6 +159,27 @@ func (s *Store) State() State {
 	return st
 }
 
+// Reserve sets aside n bytes of free space for another writer on the same
+// filesystem, such as an update upload, so that it and image uploads
+// cannot together fill the disk. Call release when the space is used or
+// no longer needed.
+func (s *Store) Reserve(n uint64) (release func(), err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if free := s.Free(); free < s.reserved || n > free-s.reserved {
+		return nil, ErrNoSpace
+	}
+	s.reserved += n
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			s.reserved -= n
+			s.mu.Unlock()
+		})
+	}, nil
+}
+
 // Upload writes exactly size bytes from r to a new image.
 func (s *Store) Upload(name string, r io.Reader, size int64) (int64, error) {
 	if !ValidName(name) {
