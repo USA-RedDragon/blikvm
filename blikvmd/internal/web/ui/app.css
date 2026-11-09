@@ -122,6 +122,7 @@ textarea { width: 100%; font-family: ui-monospace, monospace; resize: vertical; 
   cursor: crosshair;
 }
 .screen.nocursor { cursor: none; }
+.screen video.pending { opacity: 0; }
 .screen canvas, .screen video {
   position: absolute;
   inset: 0;

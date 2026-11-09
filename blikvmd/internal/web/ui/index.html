@@ -6,6 +6,7 @@
 <title>blikvmd</title>
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="settings.css">
+<script src="videoauto.js" defer></script>
 <script src="app.js" defer></script>
 <script src="settings.js" defer></script>
 <script src="audio.js" defer></script>
@@ -50,12 +51,11 @@
     <span id="chip-latency" class="chip" title="Capture-to-display latency">-- ms</span>
     </span>
     <span class="actions">
-    <select id="video-mode" title="Video mode. MJPEG sends the capture unchanged; H.264 needs far less bandwidth and adapts to the link.">
-      <option value="mjpeg">MJPEG (full quality)</option>
-      <option value="webcodecs">H.264 (WebCodecs)</option>
-      <option value="webrtc">H.264 (WebRTC)</option>
+    <select id="video-mode" title="Picture. Auto shows the sharpest picture while the connection can carry it and saves bandwidth when it cannot.">
+      <option value="auto">Auto (sharpest)</option>
+      <option value="sharp">Sharpest picture</option>
+      <option value="saver">Save bandwidth</option>
     </select>
-    <select id="video-preset" title="Highest H.264 bit rate; the rate follows the link up to it" hidden></select>
     <button id="btn-audio" title="Hear the host's HDMI audio">Audio off</button>
     <input id="audio-volume" type="range" min="0" max="100" title="Volume" hidden>
     <button id="btn-cad" title="Send Ctrl+Alt+Delete">Ctrl+Alt+Del</button>
@@ -133,6 +133,14 @@
       <h2>Status</h2>
       <dl id="info-list" class="info"></dl>
       <div class="row"><button id="btn-debug" title="Latency stages, link and encoder details over the video">Show debug overlay</button></div>
+      <div id="debug-video" class="col" hidden>
+        <label>H.264 transport <select id="video-transport">
+          <option value="">automatic</option>
+          <option value="webcodecs">WebCodecs</option>
+          <option value="webrtc">WebRTC</option>
+        </select></label>
+        <label>H.264 preset (highest bit rate) <select id="video-preset"></select></label>
+      </div>
     </aside>
   </main>
 </section>

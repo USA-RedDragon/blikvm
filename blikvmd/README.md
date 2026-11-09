@@ -271,7 +271,7 @@ From the server:
 | binary, binary | One frame: the header message, then the data message, see below |
 | `{"t":"answer","sdp":"...","preset":...}` | The WebRTC answer, with all server candidates |
 | `{"t":"closed"}` | The WebRTC session ended |
-| `{"t":"stats","h264":{...}}` | Encoder statistics, every second |
+| `{"t":"stats","h264":{...},"link":{...}}` | Encoder statistics, every second; `link` is this connection's own entry of `links` |
 | `{"t":"error","error":"..."}` | A request failed |
 
 A frame is two binary messages: a 40-byte header, then the access unit as an Annex B byte stream (an IDR frame starts with SPS and PPS). They are separate so the browser can tell when the first and the last bytes of the frame arrived; take the time in `onmessage` of each and report it in `fb`. Use the `codec` string without a `description` in `VideoDecoder.configure()`, or convert to length-prefixed NAL units and use `avcc`. Header fields, big endian:
@@ -292,7 +292,21 @@ WebCodecs needs a secure context, which the HTTPS origin gives. A write that blo
 
 ### Browser
 
-The video menu in the top bar picks MJPEG (the default, the capture unchanged), H.264 with WebCodecs, or H.264 with WebRTC; the second menu picks the preset. Both are kept in the browser's local storage. The debug overlay (the button in the Info panel, kept in local storage, or `?debug` in the URL) shows the latency stages, the capture rates, the H.264 encoder (QP, JPEG decode, encode, waiting time) and each viewer's link estimate with the reason for its last change; the latency chip's tooltip shows the same. MJPEG and WebCodecs have the same stage breakdown, with the encode time for H.264; WebRTC shows capture to received, jitter buffer and decode, and display. The WebRTC client asks for a jitter buffer target of 0. To try the UI without a board, run `BLIKVMD_UI_DEMO=127.0.0.1:8443 go test -run TestUIDemo -timeout 0 ./internal/web/` and open http://127.0.0.1:8443/ (user admin, password demo-password); it uses a moving test picture and the software engine.
+The picture menu in the top bar has three entries, kept in the browser's local storage:
+
+- Auto (the default): MJPEG while the link carries it, H.264 when it cannot. The menu reads "Auto (sharpest)" or "Auto (saving bandwidth)".
+- Sharpest picture: always MJPEG, the capture unchanged.
+- Save bandwidth: always H.264.
+
+Auto decides once a second (`ui/videoauto.js`, simulated in `testdata/videoauto_test.js`, which `TestVideoAutoJS` runs with node). On MJPEG a second counts as behind when fewer than 75% of the frames the board sends arrive (while it sends at least 6 a second), or when the time from sent to last byte is 250 ms above its lowest value of the last 30 s. Auto changes to H.264 when 5 of the last 8 seconds were behind.
+
+On H.264 the link must carry 1.1 times what MJPEG needs: the 90th percentile over 60 s of `sent_bitrate` in `/api/status` `video.stats`, the rate of the frames the board sends to MJPEG viewers, which the board also reports while only the encoder reads the capture. Two measurements count. One is the stream's own measured link rate (the `link` field of the `stats` message) for 10 s in a row. The other is probes, because small H.264 frames (a still or simple screen) measure a link far below its rate: the browser downloads `/api/snapshot.jpg` and times it from the first to the last byte. A probe shares the path with the H.264 frames, so probes are small and rare. A round starts with the first 64 KB of the frame (a range request), which must reach half the needed rate and is aborted below a quarter of it. Then whole frames follow every 2 s, each after a 64 KB warm-up on the same connection so that it does not start in TCP slow start; three in a row must reach the needed rate, and each is aborted below half of it. A failed probe doubles the time to the next round (10 s, then 20 s, up to 240 s). No probe runs while the H.264 stream measures a link below 20% of the need and sends at least half of that rate. Over a link with a long round trip a probe can read low (TCP ramps up within each download); there Auto may return to MJPEG only on the H.264 measurement.
+
+No change back comes earlier than 20 s after the last change. A return to MJPEG that fails within 90 s doubles that wait and the probe interval, up to 16 times, until a return holds for 10 minutes. A change starts the new stream next to the old one and stops the old one when the new one has shown its first frame, so the picture does not go blank.
+
+H.264 plays with WebCodecs when `VideoDecoder.isConfigSupported()` accepts the stream's `codec` string, else with WebRTC. A transport that shows no picture is not used for 5 minutes. If neither plays, Auto stays on MJPEG and the debug overlay says why. With the debug overlay on, the Info panel also has menus to force the H.264 transport and to pick the preset.
+
+The debug overlay (the button in the Info panel, kept in local storage, or `?debug` in the URL) shows the latency stages, the capture rates, the H.264 encoder (QP, JPEG decode, encode, waiting time) and each viewer's link estimate with the reason for its last change; the latency chip's tooltip shows the same. MJPEG and WebCodecs have the same stage breakdown, with the encode time for H.264; WebRTC shows capture to received, jitter buffer and decode, and display. The WebRTC client asks for a jitter buffer target of 0. To try the UI without a board, run `BLIKVMD_UI_DEMO=127.0.0.1:8443 go test -run TestUIDemo -timeout 0 ./internal/web/` and open http://127.0.0.1:8443/ (user admin, password demo-password); it uses a moving test picture and the software engine. The debug overlay also shows the video choice: what plays, why Auto chose it, the MJPEG frames that arrive, the delay above normal, the link rates and the MJPEG need.
 
 ### WebRTC
 
