@@ -5,6 +5,7 @@
 package audio
 
 import (
+	"encoding/binary"
 	"errors"
 	"log/slog"
 	"sync"
@@ -455,7 +456,7 @@ func (h *Hub) capture(src Source) error {
 			if wantPCM {
 				pcmPkt = make([]byte, len(frame)*2)
 				for i, s := range frame {
-					pcmPkt[2*i], pcmPkt[2*i+1] = byte(s), byte(uint16(s)>>8)
+					binary.LittleEndian.PutUint16(pcmPkt[2*i:], uint16(s)) //nolint:gosec // S16_LE bytes are the two's complement bits of the sample
 				}
 			}
 			now := h.now()

@@ -69,7 +69,7 @@ func (f *FakeSource) Read(buf []int16) (int, time.Time, error) {
 	}
 	f.n += int64(k)
 	if f.Jitter > 0 {
-		at = at.Add(time.Duration(rand.Int64N(int64(2*f.Jitter))) - f.Jitter)
+		at = at.Add(time.Duration(rand.Int64N(int64(2*f.Jitter))) - f.Jitter) //nolint:gosec // simulated timestamp jitter, not a secret
 	}
 	return k, at, nil
 }
