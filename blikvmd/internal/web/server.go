@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/atx"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/audio"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/helper"
@@ -93,6 +94,8 @@ type Deps struct {
 	USBBus func() hid.BusStatus
 	// PasteLayout is the default target keyboard layout of a paste.
 	PasteLayout string
+	// Audio is the audio capture; nil disables /api/audio/ws.
+	Audio *audio.Hub
 }
 
 // Server is the HTTP handler.
@@ -191,6 +194,7 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/snapshot.jpg", s.authed(http.HandlerFunc(s.handleSnapshot)))
 	s.mux.Handle("GET /api/ws", s.authed(http.HandlerFunc(s.handleWS)))
 	s.mux.Handle("GET /api/video/ws", s.authed(http.HandlerFunc(s.handleVideoWS)))
+	s.mux.Handle("GET /api/audio/ws", s.authed(http.HandlerFunc(s.handleAudioWS)))
 	s.mux.Handle("POST /api/atx/{action}", s.authed(s.csrf(http.HandlerFunc(s.handleATX))))
 	s.mux.Handle("GET /api/msd", s.authed(http.HandlerFunc(s.handleMSDList)))
 	s.mux.Handle("PUT /api/msd/images/{name}", s.authed(s.csrf(http.HandlerFunc(s.handleMSDUpload))))
@@ -392,6 +396,7 @@ type Status struct {
 	MSD     *msdStatus   `json:"msd"`
 	ATX     *atx.State   `json:"atx"`
 	Screen  string       `json:"screen,omitempty"`
+	Audio   *audio.Stats `json:"audio,omitempty"`
 }
 
 type videoStatus struct {
@@ -458,6 +463,10 @@ func (s *Server) status() Status {
 	}
 	if s.d.ScreenStatus != nil {
 		st.Screen = s.d.ScreenStatus()
+	}
+	if s.d.Audio != nil {
+		a := s.d.Audio.Stats()
+		st.Audio = &a
 	}
 	return st
 }

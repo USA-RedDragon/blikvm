@@ -1,0 +1,264 @@
+package web
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/audio"
+	"github.com/coder/websocket"
+)
+
+// Audio WebSocket protocol, GET /api/audio/ws?csrf=<token>.
+//
+// Text messages are JSON objects with a type "t". Each audio packet from
+// the server is one binary message: an AudioHeaderLen-byte header, then
+// the payload (one Opus packet, or interleaved signed 16-bit little endian
+// PCM). Header fields, big endian; times are Unix microseconds in the
+// server clock:
+//
+//	0  uint8  version, AudioPacketVersion
+//	1  uint8  flags: AudioFlagGap (packets were lost before this one)
+//	2  uint16 samples per channel
+//	4  uint32 sequence number (low 32 bits; lost packets count)
+//	8  int64  capture time of the first sample
+//	16 int64  send time
+const (
+	AudioPacketVersion = 1
+	AudioHeaderLen     = 24
+	AudioFlagGap       = 1 << 0
+)
+
+// audioMaxAge is how old a packet may be when its turn to be written
+// comes; older packets are dropped, so a slow link loses audio instead of
+// building up delay.
+const audioMaxAge = 200 * time.Millisecond
+
+// audioSendBuffer is the socket send buffer of an audio WebSocket. At
+// 140 kbit/s it holds about half a second; a larger buffer would only add
+// delay on a slow link.
+const audioSendBuffer = 8 << 10
+
+// AppendAudioHeader appends the binary packet header for p.
+func AppendAudioHeader(b []byte, p *audio.Packet, gap bool, sent time.Time) []byte {
+	var flags byte
+	if gap {
+		flags |= AudioFlagGap
+	}
+	b = append(b, AudioPacketVersion, flags)
+	b = binary.BigEndian.AppendUint16(b, uint16(p.Samples))
+	b = binary.BigEndian.AppendUint32(b, uint32(p.Seq))
+	b = binary.BigEndian.AppendUint64(b, uint64(p.Capture.UnixMicro()))
+	return binary.BigEndian.AppendUint64(b, uint64(sent.UnixMicro()))
+}
+
+type audioIn struct {
+	T       string `json:"t"`
+	Format  string `json:"format"`
+	Bitrate int    `json:"bitrate"`
+	ID      uint32 `json:"id"`
+}
+
+type audioConn struct {
+	s      *Server
+	c      *websocket.Conn
+	ctx    context.Context
+	wmu    sync.Mutex
+	mu     sync.Mutex
+	l      *audio.Listener
+	stopL  context.CancelFunc
+	late   uint64
+	sentMs float64
+}
+
+func (a *audioConn) write(typ websocket.MessageType, b []byte) error {
+	a.wmu.Lock()
+	defer a.wmu.Unlock()
+	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+	defer cancel()
+	return a.c.Write(ctx, typ, b)
+}
+
+func (a *audioConn) send(v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return a.write(websocket.MessageText, b)
+}
+
+func (s *Server) handleAudioWS(w http.ResponseWriter, r *http.Request) {
+	if s.d.Audio == nil {
+		writeErr(w, http.StatusNotFound, "audio is disabled")
+		return
+	}
+	sess := sessionFrom(r)
+	if !sameOrigin(r) || !sess.CheckCSRF(r.URL.Query().Get("csrf")) {
+		writeErr(w, http.StatusForbidden, "CSRF check failed")
+		return
+	}
+	setSendBuffer(r.Context().Value(connKey{}), audioSendBuffer)
+	c, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	c.SetReadLimit(4096)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	a := &audioConn{s: s, c: c, ctx: ctx}
+	defer a.stop()
+	s.d.Log.Info("audio websocket connected", "ip", clientIP(r), "user", sess.User)
+	defer s.d.Log.Info("audio websocket closed", "ip", clientIP(r))
+	o := s.d.Audio.Options()
+	formats := []string{"pcm"}
+	if s.d.Audio.HasOpus() {
+		formats = []string{"opus", "pcm"}
+	}
+	if a.send(map[string]any{"t": "hello", "formats": formats, "rate": o.Rate, "channels": o.Channels,
+		"frame_ms": float64(o.Frame.Microseconds()) / 1000, "bitrate": o.Bitrate, "header_len": AudioHeaderLen}) != nil {
+		return
+	}
+	go func() {
+		defer cancel()
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for n := 1; ; n++ {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			if n%5 == 0 && !s.sessionStillValid(r, sess) {
+				c.Close(websocket.StatusPolicyViolation, "session expired")
+				return
+			}
+			a.mu.Lock()
+			on := a.l != nil
+			var drops uint64
+			if on {
+				drops = a.l.Drops()
+			}
+			late, sendMs := a.late, a.sentMs
+			a.mu.Unlock()
+			if on && a.send(map[string]any{"t": "stats", "audio": s.d.Audio.Stats(), "drops": drops, "late": late, "send_ms": sendMs}) != nil {
+				return
+			}
+		}
+	}()
+	for {
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			return
+		}
+		var m audioIn
+		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		switch m.T {
+		case "ping":
+			if a.send(map[string]any{"t": "pong", "id": m.ID, "server_us": time.Now().UnixMicro()}) != nil {
+				return
+			}
+		case "start":
+			f := audio.Opus
+			if m.Format == "pcm" {
+				f = audio.PCM
+			} else if m.Format != "" && m.Format != "opus" {
+				_ = a.send(map[string]string{"t": "error", "error": "unknown format " + m.Format})
+				continue
+			}
+			if err := a.start(f, m.Bitrate); err != nil {
+				_ = a.send(map[string]string{"t": "error", "error": err.Error()})
+				continue
+			}
+			name := "opus"
+			if f == audio.PCM {
+				name = "pcm"
+			}
+			if a.send(map[string]any{"t": "started", "format": name, "rate": o.Rate, "channels": o.Channels,
+				"frame_samples": o.FrameSamples()}) != nil {
+				return
+			}
+		case "bitrate":
+			a.mu.Lock()
+			if a.l != nil {
+				a.l.SetBitrate(m.Bitrate)
+			}
+			a.mu.Unlock()
+		case "stop":
+			a.stop()
+			if a.send(map[string]string{"t": "stopped"}) != nil {
+				return
+			}
+		}
+	}
+}
+
+func (a *audioConn) start(f audio.Format, bitrate int) error {
+	a.stop()
+	l, err := a.s.d.Audio.Join(f, bitrate)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	a.mu.Lock()
+	a.l, a.stopL = l, cancel
+	a.mu.Unlock()
+	go a.pump(ctx, l)
+	return nil
+}
+
+func (a *audioConn) stop() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.l != nil {
+		a.l.Close()
+		a.stopL()
+		a.l, a.stopL = nil, nil
+	}
+}
+
+// pump writes the listener's packets, dropping those that waited too long.
+func (a *audioConn) pump(ctx context.Context, l *audio.Listener) {
+	buf := make([]byte, 0, AudioHeaderLen+4096)
+	gap := false
+	for {
+		var p *audio.Packet
+		select {
+		case <-ctx.Done():
+			return
+		case p = <-l.C():
+		}
+		now := time.Now()
+		if now.Sub(p.Encoded) > audioMaxAge {
+			a.mu.Lock()
+			a.late++
+			a.mu.Unlock()
+			gap = true
+			continue
+		}
+		buf = AppendAudioHeader(buf[:0], p, gap || p.Gap, now)
+		buf = append(buf, p.Data...)
+		if a.write(websocket.MessageBinary, buf) != nil {
+			return
+		}
+		gap = false
+		a.mu.Lock()
+		avgMs(&a.sentMs, time.Since(now))
+		a.mu.Unlock()
+	}
+}
+
+// avgMs moves a moving average in milliseconds a tenth of the way to d.
+func avgMs(a *float64, d time.Duration) {
+	ms := float64(d.Microseconds()) / 1000
+	if *a == 0 {
+		*a = ms
+	} else {
+		*a += 0.1 * (ms - *a)
+	}
+}
