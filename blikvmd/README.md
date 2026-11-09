@@ -5,6 +5,7 @@ blikvmd is a KVM-over-IP daemon for the BliKVM v4 (MangoPi MCore, Allwinner H616
 ## What it does
 
 - Video: captures MJPEG from the HDMI capture chip (MacroSilicon MS2131, UVC) with native V4L2 mmap capture and sends the frames to browsers without re-encoding, as a multipart MJPEG stream and as single snapshots. The capture runs only while at least one viewer or snapshot request is active, and stops `video.idle_stop` after the last viewer leaves. Identical consecutive frames can be dropped to save bandwidth.
+- Audio: captures the HDMI audio from the capture chip's USB audio interface (48 kHz stereo) with native ALSA ioctls, encodes it to Opus, and sends it to browsers that turn audio on. See [Audio](#audio).
 - H.264 video: in addition to MJPEG (the "full quality" mode), blikvmd can encode the captured frames to H.264 with the H616 video engine and send them over a WebSocket for WebCodecs or over WebRTC. See [H.264 video](#h264-video).
 - Keyboard and mouse: creates a USB gadget through configfs with a boot keyboard, an absolute mouse, an optional relative mouse, and a mass storage function. The browser sends input over a WebSocket. Keys are mapped from `KeyboardEvent.code` to HID usages, so the result does not depend on the browser's keyboard layout. The host's Num, Caps and Scroll Lock LEDs are shown in the UI. Text can be typed into the host as keystrokes for the keyboard layout that the host uses (see [Paste](#paste)). A key press, click or paste wakes a host that suspended USB (see [Remote wakeup](#remote-wakeup)).
 - Virtual media: stores images in a data directory. Upload, list, delete, and attach an image as a read-only CD-ROM or as a disk (read-only or read-write). Eject.
@@ -23,6 +24,8 @@ docker build -t blikvmd blikvmd
 docker run --rm -v "$PWD/out:/out" blikvmd
 ```
 
+The Docker build links libopus 1.6.1 (built from the release tarball, checked by SHA-256, with its NEON code for the Cortex-A53) statically through cgo. It cross-compiles with clang and lld against an arm64 Alpine musl sysroot that the build machine's apk installs, so nothing runs under emulation. The result is still one static binary.
+
 Or with a local Go toolchain:
 
 ```sh
@@ -30,6 +33,8 @@ cd blikvmd
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o blikvmd .
 go test ./...
 ```
+
+A `CGO_ENABLED=0` build uses gopus, a pure Go Opus encoder, instead of libopus. It gives the same quality but takes about 1.8 times the CPU time on the H616 (10.6% of a core instead of 6.0% at the default settings), so use it for development only; the log line `audio enabled` names the encoder. With cgo on a PC, the tests use the system libopus (`pkg-config opus`).
 
 The tests run on any Linux PC. Hardware is behind interfaces with fakes in the tests.
 
@@ -91,6 +96,11 @@ Important keys:
 | `video.h264.idr_interval` | `0s` | Periodic IDR frames; 0 sends them only on join and loss |
 | `video.webrtc.enabled` | true | Offer WebRTC |
 | `video.webrtc.udp_port` | 0 | One UDP port for all WebRTC sessions; 0 uses random ports |
+| `audio.enabled` | true | Offer HDMI audio |
+| `audio.device` | `auto` | The sound card with USB ID `audio.usb_id` (`345f:2131`), or a PCM node such as `/dev/snd/pcmC1D0c` |
+| `audio.bitrate`, `low_bitrate` | 128, 48 | Opus bit rate in kbit/s; `low_bitrate` for viewers on the `low` preset |
+| `audio.frame` | `10ms` | Duration of one packet (2.5ms, 5ms, 10ms or 20ms) |
+| `audio.complexity` | 10 | Opus encoder complexity, 0 to 10 |
 | `hid.relative_mouse` | false | Add a relative mouse (uses the fourth IN endpoint) |
 | `hid.takeover` | true | Unbind another gadget from the UDC at start and rebind it at exit |
 | `hid.paste_layout` | `us` | Keyboard layout of the host, used to type pasted text. The paste dialog can choose another one |
@@ -117,7 +127,7 @@ To use your own certificate, upload it in Settings > Security (blikvmd checks th
 
 ## Running without root
 
-Run as root, `serve` creates the USB gadget at start and removes it at exit. Run as any other user, it attaches to a gadget that `blikvmd gadget-up -owner <user>` created as root, and leaves it in place at exit. `gadget-up` binds the gadget and gives the user the `/dev/hidg*` nodes, the mass storage `file`, `cdrom`, `ro` and `forced_eject` attributes, and (with `hid.remote_wakeup`) the UDC attribute `/sys/class/udc/<udc>/srp` that signals remote wakeup. The other devices (`/dev/video*`, `/dev/fb0`, the gpio-keys input device, `/dev/gpiochip*` and the backlight attributes) and the state directory must also be accessible to that user; the BliKVM root filesystem does this in its `blikvmd-prepare` service. The only capability `serve` needs is `CAP_NET_BIND_SERVICE` for ports 80 and 443. When root runs `passwd`, the passwd file gets the owner of the state directory.
+Run as root, `serve` creates the USB gadget at start and removes it at exit. Run as any other user, it attaches to a gadget that `blikvmd gadget-up -owner <user>` created as root, and leaves it in place at exit. `gadget-up` binds the gadget and gives the user the `/dev/hidg*` nodes, the mass storage `file`, `cdrom`, `ro` and `forced_eject` attributes, and (with `hid.remote_wakeup`) the UDC attribute `/sys/class/udc/<udc>/srp` that signals remote wakeup. The other devices (`/dev/video*`, `/dev/snd/pcmC*D*c` and `/dev/snd/controlC*`, `/dev/fb0`, the gpio-keys input device, `/dev/gpiochip*` and the backlight attributes) and the state directory must also be accessible to that user; the BliKVM root filesystem does this in its `blikvmd-prepare` service. The only capability `serve` needs is `CAP_NET_BIND_SERVICE` for ports 80 and 443. When root runs `passwd`, the passwd file gets the owner of the state directory.
 
 ## USB gadget
 
@@ -159,6 +169,7 @@ All endpoints are HTTPS. Everything under `/api/` except `/api/login` needs a se
 | `GET /api/snapshot.jpg` | One JPEG frame |
 | `GET /api/ws?csrf=<token>` | WebSocket for keyboard and mouse input. Sends status every second and LED changes at once |
 | `GET /api/video/ws?csrf=<token>` | WebSocket for H.264 video (WebCodecs) and WebRTC signaling. See [H.264 video](#h264-video) |
+| `GET /api/audio/ws?csrf=<token>` | WebSocket for audio. See [Audio](#audio) |
 | `GET /api/hid/layouts` | `{"default","layouts":[{"id","name"}]}`, the target layouts for paste |
 | `POST /api/hid/paste` | `{"text","layout","skip_unsupported"}`. Types the text in the background. See [Paste](#paste) |
 | `POST /api/hid/paste/cancel` | Stops a running paste |
@@ -248,12 +259,13 @@ From the browser:
 | `{"t":"keyframe"}` | Ask for an IDR frame, for example after a decoder error |
 | `{"t":"fb","f":[[seq,header_us,data_us],...]}` | Arrival feedback, every 100 to 200 ms: for each frame since the last report, its sequence number and the receiver's clock in microseconds (any offset, for example `performance.timeOrigin + performance.now()` times 1000) when the header message and when the data message arrived |
 | `{"t":"ping","id":N}` | Answered with `{"t":"pong","id":N,"server_us":...}` for clock offset |
+| `{"t":"audio","on":true,"preset":"low"}` | Turn the WebRTC session's audio track on or off (`preset` optional); answered with `{"t":"audio","on":...}` |
 
 From the server:
 
 | Message | Meaning |
 | --- | --- |
-| `{"t":"hello","presets":{...},"preset":...,"profile":...,"webrtc":true,"header_len":40}` | First message. Presets are the ceilings in bit/s |
+| `{"t":"hello","presets":{...},"preset":...,"profile":...,"webrtc":true,"audio":true,"header_len":40}` | First message. Presets are the ceilings in bit/s; `audio` says whether audio is offered |
 | `{"t":"started","transport":"webcodecs","preset":...}` | Frames follow |
 | `{"t":"config","format":"annexb","codec":"avc1.4D0029","width","height","coded_width","coded_height","avcc":"<base64>","id"}` | Before the first frame and when the stream changes |
 | binary, binary | One frame: the header message, then the data message, see below |
@@ -299,6 +311,42 @@ Each WebRTC viewer gets the best H.264 profile its browser offers with packetiza
 
 With `profile = "main"`, a second encoder makes Constrained Baseline (CAVLC) for the viewers whose browser has no Main. It runs only while such a viewer is connected, in its own video engine session, and decodes each JPEG frame itself (a surface cannot be shared between sessions). While Main and Constrained Baseline viewers watch at the same time, the engine does two JPEG decodes and two encodes per frame (about 38 ms at 11.2 + 7.7 ms per stream) in 33 ms. The two encoders then take turns, one frame at a time, and each skips the frames it has no time for; nothing queues. In a model with those engine times (`TestTwoHubsShareTheEngine`), each stream ran at about 24 fps and capture to encoded took about 50 ms on average (about 19 ms with one stream), at most about 85 ms, without growing; the `fps` in the stats shows the lower rate. A cheaper second stream would copy the decoded surface into the second session (SURFACE_READ and SURFACE_WRITE, 3.1 MB each way at 1080p) instead of decoding the JPEG again; its cost has to be measured on the board. Offers with packetization mode 0 only are refused: that mode needs every slice to fit one packet, and the engine codes one slice per picture. With `profile = "baseline"` every viewer gets Constrained Baseline from one encoder.
 
+## Audio
+
+The MS2131 has a USB Audio Class 1.0 interface next to the video: 48 kHz, 2 channels, 16 bit, on a synchronous isochronous endpoint, so its sample clock is the board's USB clock. The kernel's `snd-usb-audio` driver (built in) gives it a PCM capture node; blikvmd finds the card by its USB ID (`/proc/asound/cardN/usbid`), preferring the one on the same USB device as the video, and turns on its capture switch if it is off. The capture runs only while at least one viewer has audio on, and stops `audio.idle_stop` (2 s) after the last one turns it off.
+
+blikvmd reads the PCM with ALSA ioctls (no alsa-lib): interleaved S16_LE, 5 ms periods, a 100 ms buffer, and monotonic hardware timestamps, from which each packet gets the capture time of its first sample in the server clock (the same clock as the video's capture times). An overrun restarts the stream and marks a gap. The frames are cut into `audio.frame` packets and encoded once for all viewers with Opus in the restricted low-delay mode (CELT only, 2.5 ms look-ahead), VBR, at the lowest rate any viewer asks for. On the H616 libopus takes 6.0% of one core at 128 kbit/s, 10 ms frames and complexity 10 (4.6% at complexity 5, which measured up to 2.7 dB worse in noise-to-mask ratio on tonal material).
+
+Transports:
+
+- MJPEG and WebCodecs modes use `/api/audio/ws`, a WebSocket of its own, so a switch of the video mode does not cut the sound and audio never waits behind a large video frame. The browser decodes Opus with WebCodecs `AudioDecoder`, or asks for raw PCM where it has none (1.5 Mbit/s, for a LAN). A packet that waited more than 200 ms for the socket is dropped instead of sent late, and the socket's send buffer is small (8 KiB), so a slow link loses sound instead of building up delay.
+- WebRTC mode sends an Opus track (payload type 111, stereo) in the same peer connection. The page always offers a receive-only audio transceiver and turns the track on and off over the video socket, so audio needs no new negotiation. The track has its own stream ID, so the browser does not delay the video to keep lip sync. Its RTP timestamp is the capture time at 48 kHz. The video's link estimate leaves room for the audio's rate.
+
+Playback: an AudioWorklet plays the packets on a schedule, each at its capture time plus a target delay. The target is the 95th percentile of the capture-to-arrival delay of the last 10 s, plus the decode time, 3 ms and the output latency of the sound card; it is never below the video's capture-to-display latency, so the sound does not lead the picture, and the video is never delayed for the sound. The first 10 packets only measure the delay, so playout starts at the target. When the player runs early or late it plays up to 0.2% slower or faster, and it learns the clock drift between the board and the sound card (up to 1%); more than 60 ms off, for example after lost packets, it waits or skips. In WebRTC mode the browser's jitter buffer does this, and the page raises its `jitterBufferTarget` when the sound would lead the picture.
+
+The button in the top bar turns audio on (it starts off on every page load; browsers need a click before they play sound), and the slider sets the volume (kept in local storage). The debug overlay shows the transport, the target, the schedule error, the buffer, the drift, underruns, the bit rate and the encode time.
+
+Audio WebSocket protocol: connect to `/api/audio/ws?csrf=<token>`; the checks are the same as for `/api/ws`. Text messages are JSON with a type `t`.
+
+| From the browser | Meaning |
+| --- | --- |
+| `{"t":"start","format":"opus","preset":"low"}` | Start packets; `format` is `opus` or `pcm`; `preset` (or `bitrate` in bit/s) is optional |
+| `{"t":"bitrate","preset":"low"}` | Change the rate |
+| `{"t":"stop"}` | Stop packets |
+| `{"t":"ping","id":N}` | Answered with `pong` |
+
+| From the server | Meaning |
+| --- | --- |
+| `{"t":"hello","formats":["opus","pcm"],"rate":48000,"channels":2,"frame_ms":10,"bitrate":128000,"presets":{...},"header_len":24}` | First message |
+| `{"t":"started","format":"opus","rate":48000,"channels":2,"frame_samples":480}` | Packets follow |
+| binary | One packet: a 24-byte header, then one Opus packet or interleaved S16_LE PCM |
+| `{"t":"stats","audio":{...},"drops":N,"late":N,"send_ms":...}` | Every second while started |
+| `{"t":"stopped"}`, `{"t":"error","error":"..."}` | |
+
+Header fields, big endian: version (1, 1 byte), flags (bit 0: packets were lost before this one), samples per channel (2 bytes), sequence number (4 bytes; lost packets count), capture time of the first sample and send time (8 bytes each, Unix microseconds, server clock).
+
+Measured in headless Chrome against the UI demo on loopback (a fake capture that clicks at every whole second; the page times each click at playout from `AudioContext.getOutputTimestamp`): capture to heard 71 ms on the socket path and 103 ms with WebRTC, of which 45 ms is the headless sink's output latency. On the socket path the rest is the 10 ms frame and encode (11 ms), the network (1.5 ms), decode (1.4 ms), the jitter margin (7 ms) and the Opus look-ahead (2.5 ms); with WebRTC it is the browser's jitter buffer (35 ms) and its playout. Not yet measured on the board.
+
 ## Security model
 
 - HTTPS only, TLS 1.2 or later. A plain HTTP listener on port 80 (`server.http_redirect`) answers every request with a 308 redirect to the same path on HTTPS and serves nothing else. If the Host header is missing or not a plain host name or IP address, the redirect goes to the box's own IPv4 address.
@@ -317,6 +365,5 @@ With `profile = "main"`, a second encoder makes Constrained Baseline (CAVLC) for
 
 ## What v1 does not do
 
-- Audio (the MS2131 has a UAC audio interface; it is not used).
 - EDID control (UVC has none).
 - Roles or two-factor login.
