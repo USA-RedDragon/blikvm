@@ -74,11 +74,11 @@ func (f *FakeSource) Read(buf []int16) (int, time.Time, error) {
 	return k, at, nil
 }
 
-type stopErr struct{}
+type stoppedError struct{}
 
-func (stopErr) Error() string { return "audio: fake source stopped" }
+func (stoppedError) Error() string { return "audio: fake source stopped" }
 
-var errStopped error = stopErr{}
+var errStopped error = stoppedError{}
 
 // Stop implements Source.
 func (f *FakeSource) Stop() { f.stopped.Store(true) }
