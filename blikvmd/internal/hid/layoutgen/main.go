@@ -185,7 +185,7 @@ func main() {
 		if l.variant != "" {
 			args = append(args, "--variant", l.variant)
 		}
-		kc, err := exec.CommandContext(ctx, "xkbcli", append(args, "--kccgst")...).Output()
+		kc, err := exec.CommandContext(ctx, "xkbcli", append(args, "--kccgst")...).Output() //nolint:gosec // arguments come from the layout table and generator paths
 		if err != nil {
 			log.Fatalf("%s: kccgst: %v", l.id, err)
 		}
@@ -193,7 +193,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("%s: compile: %v", l.id, err)
 		}
-		if err := os.WriteFile(km, full, 0o644); err != nil {
+		if err := os.WriteFile(km, full, 0o600); err != nil {
 			log.Fatal(err)
 		}
 		entries, err := generate(ctx, l, km, compose, latin, *jobs)
@@ -218,7 +218,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("format: %v", err)
 	}
-	if err := os.WriteFile(*out, src, 0o644); err != nil {
+	if err := os.WriteFile(*out, src, 0o644); err != nil { //nolint:gosec // generated source file, readable like the other sources
 		log.Fatal(err)
 	}
 }
@@ -481,7 +481,7 @@ func pick(r rune, ways []way, ralt bool, latin map[string][]string, ansi bool) *
 }
 
 func howToType(ctx context.Context, keymap, compose string, args ...string) ([]way, error) {
-	cmd := exec.CommandContext(ctx, "xkbcli", append([]string{"how-to-type", "--keymap=" + keymap}, args...)...)
+	cmd := exec.CommandContext(ctx, "xkbcli", append([]string{"how-to-type", "--keymap=" + keymap}, args...)...) //nolint:gosec // arguments come from the generator
 	cmd.Env = append(os.Environ(), "XCOMPOSEFILE="+compose, "LC_ALL=C.UTF-8", "HOME=/nonexistent")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -582,7 +582,7 @@ func latinKeys(ctx context.Context, xkbDir, work string) (map[string][]string, e
 	xkb_symbols { include "pc+latin+level3(ralt_switch)" };
 };
 `
-	if err := os.WriteFile(src, []byte(def), 0o644); err != nil {
+	if err := os.WriteFile(src, []byte(def), 0o600); err != nil {
 		return nil, err
 	}
 	out, err := exec.CommandContext(ctx, "xkbcli", "compile-keymap", "--include", xkbDir, "--keymap", src).Output()
