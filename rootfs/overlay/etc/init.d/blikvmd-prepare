@@ -45,7 +45,7 @@ start() {
 	done
 
 	ebegin "Setting up the USB gadget for $daemon_user"
-	/usr/sbin/blikvmd gadget-up -owner "$daemon_user" >/dev/null 2>/run/blikvmd-gadget.log
+	/usr/sbin/blikvmd gadget-up --owner "$daemon_user" >/dev/null 2>/run/blikvmd-gadget.log
 	eend $? "USB gadget setup failed: $(tail -n 1 /run/blikvmd-gadget.log)"
 	return 0
 }

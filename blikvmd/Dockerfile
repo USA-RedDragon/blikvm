@@ -40,10 +40,11 @@ COPY . .
 # cgo is only for libopus; netgo and osusergo keep the resolver and the
 # user lookup in Go, as in a CGO_ENABLED=0 build.
 ARG VERSION=dev
+ARG COMMIT=none
 RUN CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC="$TARGET_CC" CGO_LDFLAGS="$TARGET_LDFLAGS" \
     PKG_CONFIG_LIBDIR=/opt/opus/lib/pkgconfig \
     go build -trimpath -tags netgo,osusergo \
-    -ldflags "-s -w -buildid= -X main.version=${VERSION} -linkmode external -extldflags -static" \
+    -ldflags "-s -w -buildid= -X main.version=${VERSION} -X main.commit=${COMMIT} -linkmode external -extldflags -static" \
     -o /out/blikvmd . \
     && go version -m /out/blikvmd | head -n 3 \
     && if llvm-readelf -l /out/blikvmd | grep -q INTERP; then echo "blikvmd is not static" >&2; exit 1; fi

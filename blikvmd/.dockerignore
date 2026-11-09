@@ -3,4 +3,4 @@
 !go.sum
 !*.go
 !internal
-!config.example.toml
+!cmd

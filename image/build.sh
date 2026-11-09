@@ -11,7 +11,8 @@ rm -rf "$OUT/keys" "$OUT/blikvmd-root" "$OUT/blikvmd-build"
 mkdir -p "$OUT/blikvmd-root"
 
 if [ -f "$REPO/blikvmd/Dockerfile" ]; then
-    docker buildx build --platform linux/arm64 --target rootfs --build-arg VERSION="$BUILD_ID" --output "type=local,dest=$OUT/blikvmd-build" "$REPO/blikvmd"
+    COMMIT="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo none)"
+    docker buildx build --platform linux/arm64 --target rootfs --build-arg VERSION="$BUILD_ID" --build-arg COMMIT="$COMMIT" --output "type=local,dest=$OUT/blikvmd-build" "$REPO/blikvmd"
     install -D -m 0755 "$OUT/blikvmd-build/usr/sbin/blikvmd" "$OUT/blikvmd-root/usr/sbin/blikvmd"
     if [ -d "$OUT/blikvmd-build/etc/blikvmd" ]; then
         mkdir -p "$OUT/blikvmd-root/etc"
