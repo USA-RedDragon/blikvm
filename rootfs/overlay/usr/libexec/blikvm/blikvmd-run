@@ -1,0 +1,24 @@
+#!/bin/sh
+# usage: blikvmd-run BINARY [serve flags]
+# supervise-daemon runs this for every start and respawn. It drives the ATX
+# button lines low before blikvmd starts, so a crash during a press does not
+# leave the button held until the new daemon reaches its ATX setup.
+bin=$1
+shift
+cfg=
+prev=
+for a in "$@"; do
+	case "$prev" in
+	-config | --config) cfg=$a ;;
+	esac
+	case "$a" in
+	-config=* | --config=*) cfg=${a#*=} ;;
+	esac
+	prev=$a
+done
+if [ -n "$cfg" ]; then
+	"$bin" atx-release -config "$cfg"
+else
+	"$bin" atx-release
+fi
+exec "$bin" "$@"

@@ -3,8 +3,9 @@
 description="BliKVM KVM-over-IP daemon"
 
 supervisor=supervise-daemon
-command=/usr/sbin/blikvmd
-command_args="${blikvmd_args:-}"
+blikvmd=/usr/sbin/blikvmd
+command=/usr/libexec/blikvm/blikvmd-run
+command_args="$blikvmd ${blikvmd_args:-}"
 pidfile=/run/blikvmd.pid
 command_user="blikvmd:blikvmd"
 capabilities="^cap_net_bind_service"
@@ -21,25 +22,25 @@ depend() {
 }
 
 start() {
-	if [ ! -x "$command" ]; then
-		einfo "$command is not installed, skipping"
+	if [ ! -x "$blikvmd" ]; then
+		einfo "$blikvmd is not installed, skipping"
 		return 0
 	fi
 	default_start
 }
 
 stop() {
-	[ -x "$command" ] || return 0
+	[ -x "$blikvmd" ] || return 0
 	default_stop
 }
 
 stop_post() {
-	[ -x "$command" ] || return 0
-	"$command" atx-release
+	[ -x "$blikvmd" ] || return 0
+	"$blikvmd" atx-release
 }
 
 status() {
-	if [ ! -x "$command" ]; then
+	if [ ! -x "$blikvmd" ]; then
 		einfo "status: not installed"
 		return 3
 	fi
