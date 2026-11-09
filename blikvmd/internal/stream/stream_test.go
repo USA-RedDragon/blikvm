@@ -477,3 +477,26 @@ func TestSubscribeAllGetsLastChange(t *testing.T) {
 		}
 	}
 }
+
+// TestSentBitrateWithoutViewers: with only the encoder reading a 50 fps
+// capture paced to 25 fps, the stats report the rate MJPEG viewers would
+// get, 25 frames of 64 bytes a second.
+func TestSentBitrateWithoutViewers(t *testing.T) {
+	b := NewBroker(func() (Capturer, error) { return &pacedCap{period: 20 * time.Millisecond}, nil }, 30, time.Second, quiet)
+	b.SetMaxFPS(25)
+	s := b.SubscribeAll()
+	defer s.Close()
+	deadline := time.After(1500 * time.Millisecond)
+	for {
+		select {
+		case <-s.C():
+			continue
+		case <-deadline:
+		}
+		break
+	}
+	st := b.Stats()
+	if want := 25 * 64 * 8; st.Viewers != 0 || st.SentBitrate < want*85/100 || st.SentBitrate > want*115/100 {
+		t.Fatalf("sent bitrate %d with %d viewers, want about %d", st.SentBitrate, st.Viewers, want)
+	}
+}

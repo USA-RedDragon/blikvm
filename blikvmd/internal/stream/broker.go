@@ -39,9 +39,13 @@ type Stats struct {
 	CapturedFPS  float64 `json:"captured_fps"`
 	SentFPS      float64 `json:"sent_fps"`
 	AvgFrameSize int     `json:"avg_frame_size"`
-	MaxFrameSize int     `json:"max_frame_size"`
-	Dropped      uint64  `json:"dropped_same"`
-	Broken       uint64  `json:"broken"`
+	// SentBitrate is the rate in bit/s of the frames sent to MJPEG
+	// viewers over the last frames. It is kept while only the H.264
+	// encoder reads the capture, so it tells what MJPEG would need.
+	SentBitrate  int    `json:"sent_bitrate"`
+	MaxFrameSize int    `json:"max_frame_size"`
+	Dropped      uint64 `json:"dropped_same"`
+	Broken       uint64 `json:"broken"`
 	// StaleSkipped counts frames the device had already replaced by a
 	// newer one when they were read.
 	StaleSkipped uint64 `json:"stale_skipped"`
@@ -158,7 +162,7 @@ func (b *Broker) Stats() Stats {
 	s := b.stats
 	s.Viewers = b.viewers()
 	s.Running = b.running
-	var n, sent, total int
+	var n, sent, total, sentBytes int
 	var first time.Time
 	for _, w := range b.window {
 		if first.IsZero() {
@@ -168,6 +172,7 @@ func (b *Broker) Stats() Stats {
 		total += w.size
 		if w.sent {
 			sent++
+			sentBytes += w.size
 		}
 	}
 	if n > 1 && s.Running {
@@ -175,6 +180,7 @@ func (b *Broker) Stats() Stats {
 		if span > 0 {
 			s.CapturedFPS = float64(n-1) / span
 			s.SentFPS = s.CapturedFPS * float64(sent) / float64(n)
+			s.SentBitrate = int(float64(sentBytes*8) * s.CapturedFPS / float64(n))
 		}
 	}
 	if n > 0 {
