@@ -1,8 +1,23 @@
 package auth
 
 import (
+	"net"
 	"sync"
 	"time"
+)
+
+// maxLimitEntries caps the number of keys a Limiter tracks. Once it is
+// full, new keys share one overflow entry until a sweep frees room.
+const maxLimitEntries = 10000
+
+// overflowKey names the entry that new keys share while the map is full.
+const overflowKey = "\x00overflow"
+
+// Sweeps run at most this often, and at most once per sweepFullEvery while
+// the map is full.
+const (
+	sweepEvery     = time.Minute
+	sweepFullEvery = time.Second
 )
 
 // Limiter locks out a key after too many failed logins in a window. Each
@@ -14,8 +29,9 @@ type Limiter struct {
 	MaxLockout time.Duration
 	now        func() time.Time
 
-	mu sync.Mutex
-	m  map[string]*limitEntry
+	mu    sync.Mutex
+	m     map[string]*limitEntry
+	swept time.Time
 }
 
 type limitEntry struct {
@@ -29,12 +45,35 @@ func NewLimiter(attempts int, window, lockout time.Duration) *Limiter {
 	return &Limiter{Attempts: attempts, Window: window, Lockout: lockout, MaxLockout: 30 * time.Minute, now: time.Now, m: map[string]*limitEntry{}}
 }
 
+// limitKey groups IPv6 addresses by /64, the smallest block a site
+// usually gets, so one client cannot rotate through its own addresses.
+func limitKey(key string) string {
+	ip := net.ParseIP(key)
+	if ip == nil || ip.To4() != nil {
+		return key
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
+// entry returns the entry that holds key, which is the overflow entry for
+// a new key while the map is full.
+func (l *Limiter) entry(key string) *limitEntry {
+	if e := l.m[key]; e != nil {
+		return e
+	}
+	if len(l.m) >= maxLimitEntries {
+		return l.m[overflowKey]
+	}
+	return nil
+}
+
 // Allow reports whether key may try to log in, and if not, for how long it must wait.
 func (l *Limiter) Allow(key string) (bool, time.Duration) {
+	key = limitKey(key)
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	e := l.m[key]
+	e := l.entry(key)
 	if e == nil {
 		return true, 0
 	}
@@ -48,10 +87,12 @@ func (l *Limiter) Allow(key string) (bool, time.Duration) {
 // failure up front, so parallel requests cannot pass the check together.
 // Call Success when the attempt succeeds.
 func (l *Limiter) Attempt(key string) (bool, time.Duration) {
+	key = limitKey(key)
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if e := l.m[key]; e != nil && now.Before(e.until) {
+	l.maybeSweep(now)
+	if e := l.entry(key); e != nil && now.Before(e.until) {
 		return false, e.until.Sub(now)
 	}
 	l.fail(key, now)
@@ -60,14 +101,20 @@ func (l *Limiter) Attempt(key string) (bool, time.Duration) {
 
 // Fail records a failed attempt.
 func (l *Limiter) Fail(key string) {
+	key = limitKey(key)
 	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.maybeSweep(now)
 	l.fail(key, now)
 }
 
 func (l *Limiter) fail(key string, now time.Time) {
 	e := l.m[key]
+	if e == nil && len(l.m) >= maxLimitEntries {
+		key = overflowKey
+		e = l.m[key]
+	}
 	if e == nil {
 		e = &limitEntry{}
 		l.m[key] = e
@@ -89,16 +136,26 @@ func (l *Limiter) fail(key string, now time.Time) {
 		e.until = now.Add(d)
 		e.fails = nil
 	}
-	if len(l.m) > 10000 {
-		l.sweep(now)
-	}
 }
 
 // Success clears the record for key.
 func (l *Limiter) Success(key string) {
+	key = limitKey(key)
 	l.mu.Lock()
 	delete(l.m, key)
 	l.mu.Unlock()
+}
+
+// maybeSweep removes stale entries, at most once per sweepEvery, or once
+// per sweepFullEvery while the map is full, so the cost stays linear in
+// the number of attempts.
+func (l *Limiter) maybeSweep(now time.Time) {
+	since := now.Sub(l.swept)
+	if since < sweepEvery && (len(l.m) < maxLimitEntries || since < sweepFullEvery) {
+		return
+	}
+	l.swept = now
+	l.sweep(now)
 }
 
 func (l *Limiter) sweep(now time.Time) {
