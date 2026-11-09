@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jacob McSwain <jacob@mcswain.dev>
+Date: Sun, 8 Nov 2026 18:15:37 -0600
+Subject: [PATCH] usb: musb: report bus suspend in the gadget state
+
+musb calls the gadget driver's suspend and resume callbacks but leaves
+gadget->state at "configured" while the host has suspended the bus, so
+user space cannot see from /sys/class/udc/*/state that the host sleeps
+and that it can try remote wakeup. Set USB_STATE_SUSPENDED on suspend
+and restore the previous state on resume, as the chipidea UDC does.
+
+Also leave suspend after signaling remote wakeup. A resume that the
+controller signals itself may not raise a RESUME irq; without this,
+is_suspended and the state would stay set until the next bus reset.
+---
+ drivers/usb/musb/musb_core.h   |  1 +
+ drivers/usb/musb/musb_gadget.c | 16 ++++++++++++++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/drivers/usb/musb/musb_core.h b/drivers/usb/musb/musb_core.h
+index 91b5b6b..b590d35 100644
+--- a/drivers/usb/musb/musb_core.h
++++ b/drivers/usb/musb/musb_core.h
+@@ -407,6 +407,7 @@ struct musb {
+ 	enum musb_g_ep0_state	ep0_state;
+ 	struct usb_gadget	g;			/* the gadget */
+ 	struct usb_gadget_driver *gadget_driver;	/* its driver */
++	enum usb_device_state	resume_state;	/* gadget state before suspend */
+ 	struct usb_hcd		*hcd;			/* the usb hcd */
+ 
+ 	const struct musb_hdrc_config *config;
+diff --git a/drivers/usb/musb/musb_gadget.c b/drivers/usb/musb/musb_gadget.c
+index 016d3f3..5b34592 100644
+--- a/drivers/usb/musb/musb_gadget.c
++++ b/drivers/usb/musb/musb_gadget.c
+@@ -1581,6 +1581,15 @@ static int musb_gadget_wakeup(struct usb_gadget *gadget)
+ 	power = musb_readb(mregs, MUSB_POWER);
+ 	power &= ~MUSB_POWER_RESUME;
+ 	musb_writeb(mregs, MUSB_POWER, power);
++
++	/*
++	 * A resume that the controller signals itself may not raise a
++	 * RESUME irq. Leave suspend here, so that a later srp write does not
++	 * signal resume on an active bus and the next suspend is reported.
++	 */
++	musb->is_suspended = 0;
++	if (musb->g.state == USB_STATE_SUSPENDED)
++		usb_gadget_set_state(&musb->g, musb->resume_state);
+ done:
+ 	spin_unlock_irqrestore(&musb->lock, flags);
+ 	return status;
+@@ -1925,6 +1934,8 @@ static int musb_gadget_stop(struct usb_gadget *g)
+ void musb_g_resume(struct musb *musb)
+ {
+ 	musb->is_suspended = 0;
++	if (musb->g.state == USB_STATE_SUSPENDED)
++		usb_gadget_set_state(&musb->g, musb->resume_state);
+ 	switch (musb_get_state(musb)) {
+ 	case OTG_STATE_B_IDLE:
+ 		break;
+@@ -1958,6 +1969,11 @@ void musb_g_suspend(struct musb *musb)
+ 		break;
+ 	case OTG_STATE_B_PERIPHERAL:
+ 		musb->is_suspended = 1;
++		if (musb->g.state != USB_STATE_SUSPENDED &&
++		    musb->g.state != USB_STATE_NOTATTACHED) {
++			musb->resume_state = musb->g.state;
++			usb_gadget_set_state(&musb->g, USB_STATE_SUSPENDED);
++		}
+ 		if (musb->gadget_driver && musb->gadget_driver->suspend) {
+ 			spin_unlock(&musb->lock);
+ 			musb->gadget_driver->suspend(&musb->g);
+-- 
+2.56.0
+
