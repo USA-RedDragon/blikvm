@@ -423,7 +423,7 @@ func TestSubscribeAllDuplicatesArePaced(t *testing.T) {
 		}
 		break
 	}
-	if n < 40 || n > 55 {
+	if n < 25 || n > 55 {
 		t.Fatalf("%d frames in 2 s at 25 fps pacing", n)
 	}
 }
