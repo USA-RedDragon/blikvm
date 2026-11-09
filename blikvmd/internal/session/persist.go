@@ -2,7 +2,6 @@ package session
 
 import (
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,55 +15,33 @@ import (
 
 // The session file holds the SHA-256 of each token, never the token.
 type storedSession struct {
-	User    string    `json:"user" yaml:"user"`
-	Created time.Time `json:"created" yaml:"created"`
-	Seen    time.Time `json:"seen" yaml:"seen"`
-	Cred    string    `json:"cred" yaml:"cred"`
+	User    string    `yaml:"user"`
+	Created time.Time `yaml:"created"`
+	Seen    time.Time `yaml:"seen"`
+	Cred    string    `yaml:"cred"`
 }
 
 // Persist loads sessions from the YAML file path, dropping expired ones,
 // and from then on saves the store there after every change. Call Flush
-// to save idle timers that changed since the last save. If path does not
-// exist, the JSON file of earlier builds (legacy, if not empty) is read
-// once and removed. On an error the store starts empty and still saves
-// to path.
-func (s *Store) Persist(path, legacy string) error {
+// to save idle timers that changed since the last save. On an error the
+// store starts empty and still saves to path.
+func (s *Store) Persist(path string) error {
 	s.mu.Lock()
 	s.path = path
 	s.mu.Unlock()
-	stored, err := readSessions(path, sysconf.DecodeYAML)
-	if errors.Is(err, os.ErrNotExist) && legacy != "" {
-		stored, err = readSessions(legacy, json.Unmarshal)
-		if err == nil || !errors.Is(err, os.ErrNotExist) {
-			_ = os.Remove(legacy)
-		}
-		if err == nil {
-			s.load(stored)
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			return s.saveLocked()
-		}
-	}
+	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	var stored map[string]storedSession
+	if err := sysconf.DecodeYAML(b, &stored); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
 	s.load(stored)
 	return nil
-}
-
-func readSessions(path string, dec func([]byte, any) error) (map[string]storedSession, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var stored map[string]storedSession
-	if err := dec(b, &stored); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return stored, nil
 }
 
 func (s *Store) load(stored map[string]storedSession) {

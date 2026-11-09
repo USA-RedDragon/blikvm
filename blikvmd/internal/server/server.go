@@ -378,7 +378,7 @@ func (d *daemon) runScreen(ctx context.Context) {
 // no sessions.
 func (d *daemon) openSessions(ctx context.Context) *session.Store {
 	sessions := session.New(d.c.Auth.SessionIdle, d.c.Auth.SessionMax)
-	if err := sessions.Persist(filepath.Join(d.c.DataDir, "sessions.yaml"), filepath.Join(d.c.DataDir, "sessions.json")); err != nil {
+	if err := sessions.Persist(filepath.Join(d.c.DataDir, "sessions.yaml")); err != nil {
 		d.log.Warn("could not load saved sessions; starting without them", "err", err)
 	}
 	go func() {

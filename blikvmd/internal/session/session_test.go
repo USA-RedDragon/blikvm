@@ -1,8 +1,6 @@
 package session
 
 import (
-	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +8,6 @@ import (
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock/clocktest"
-	"github.com/goccy/go-yaml"
 )
 
 func TestSessions(t *testing.T) {
@@ -81,7 +78,7 @@ func TestSessionsPersist(t *testing.T) {
 	now := time.Unix(1000, 0)
 	a := New(time.Hour, 3*time.Hour)
 	a.now = func() time.Time { return now }
-	if err := a.Persist(p, ""); err != nil {
+	if err := a.Persist(p); err != nil {
 		t.Fatal(err)
 	}
 	tok, _ := a.Create("admin", "hash1")
@@ -104,7 +101,7 @@ func TestSessionsPersist(t *testing.T) {
 	now = now.Add(20 * time.Minute)
 	b := New(time.Hour, 3*time.Hour)
 	b.now = func() time.Time { return now }
-	if err := b.Persist(p, ""); err != nil {
+	if err := b.Persist(p); err != nil {
 		t.Fatal(err)
 	}
 	got, ok := b.Get(tok)
@@ -120,7 +117,7 @@ func TestSessionsPersist(t *testing.T) {
 	now = now.Add(3 * time.Hour)
 	c := New(time.Hour, 3*time.Hour)
 	c.now = func() time.Time { return now }
-	if err := c.Persist(p, ""); err != nil {
+	if err := c.Persist(p); err != nil {
 		t.Fatal(err)
 	}
 	if c.Len() != 0 {
@@ -129,7 +126,7 @@ func TestSessionsPersist(t *testing.T) {
 	if err := os.WriteFile(p, []byte("not: [yaml"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := New(time.Hour, time.Hour).Persist(p, ""); err == nil {
+	if err := New(time.Hour, time.Hour).Persist(p); err == nil {
 		t.Fatal("corrupt file accepted")
 	}
 }
@@ -137,71 +134,16 @@ func TestSessionsPersist(t *testing.T) {
 func TestLoadedSessionIgnoresWallClockStep(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "sessions.yaml")
 	a := New(time.Hour, 3*time.Hour)
-	if err := a.Persist(p, ""); err != nil {
+	if err := a.Persist(p); err != nil {
 		t.Fatal(err)
 	}
 	tok, _ := a.Create("admin", "hash1")
 	b := New(time.Hour, 3*time.Hour)
-	if err := b.Persist(p, ""); err != nil {
+	if err := b.Persist(p); err != nil {
 		t.Fatal(err)
 	}
 	b.now = func() time.Time { return clocktest.StepWall(time.Now(), 2*time.Hour) }
 	if _, ok := b.Get(tok); !ok {
 		t.Fatal("a 2 h step of the wall clock after a restart expired the session")
-	}
-}
-
-func TestSessionsPersistLegacy(t *testing.T) {
-	dir := t.TempDir()
-	p, legacy := filepath.Join(dir, "sessions.yaml"), filepath.Join(dir, "sessions.json")
-	now := time.Unix(1000, 0)
-	a := New(time.Hour, 3*time.Hour)
-	a.now = func() time.Time { return now }
-	if err := a.Persist(legacy, ""); err != nil {
-		t.Fatal(err)
-	}
-	tok, _ := a.Create("admin", "hash1")
-	raw, _ := os.ReadFile(legacy)
-	var stored map[string]storedSession
-	if err := yaml.Unmarshal(raw, &stored); err != nil {
-		t.Fatal(err)
-	}
-	j, err := json.Marshal(stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(legacy, j, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	b := New(time.Hour, 3*time.Hour)
-	b.now = func() time.Time { return now }
-	if err := b.Persist(p, legacy); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := b.Get(tok); !ok {
-		t.Fatal("session from the JSON file lost")
-	}
-	if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("JSON file kept")
-	}
-	if _, err := os.Stat(p); err != nil {
-		t.Fatal("YAML file not written", err)
-	}
-
-	os.Remove(p)
-	if err := os.WriteFile(legacy, []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	c := New(time.Hour, 3*time.Hour)
-	if err := c.Persist(p, legacy); err == nil || c.Len() != 0 {
-		t.Fatal("corrupt JSON file accepted", err)
-	}
-	if _, err := os.Stat(legacy); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("corrupt JSON file kept")
-	}
-	c.Create("admin", "hash1")
-	if _, err := os.Stat(p); err != nil {
-		t.Fatal("a store that started from a corrupt file does not save", err)
 	}
 }
