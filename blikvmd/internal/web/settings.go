@@ -351,7 +351,7 @@ func (s *Server) handleUpdateUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	need := 2*r.ContentLength + (32 << 20)
 	var st unix.Statfs_t
-	if unix.Statfs(dir, &st) == nil && int64(st.Bavail)*st.Bsize < need {
+	if unix.Statfs(dir, &st) == nil && int64(st.Bavail)*st.Bsize < need { //nolint:gosec // a free block count is far below 2^63
 		writeErr(w, http.StatusInsufficientStorage, "not enough free space on /data to receive and unpack the bundle")
 		return
 	}

@@ -56,10 +56,10 @@ func AppendAudioHeader(b []byte, p *audio.Packet, gap bool, sent time.Time) []by
 		flags |= AudioFlagGap
 	}
 	b = append(b, AudioPacketVersion, flags)
-	b = binary.BigEndian.AppendUint16(b, uint16(p.Samples))
-	b = binary.BigEndian.AppendUint32(b, uint32(p.Seq))
-	b = binary.BigEndian.AppendUint64(b, uint64(clock.Micros(p.Capture)))
-	return binary.BigEndian.AppendUint64(b, uint64(clock.Micros(sent)))
+	b = binary.BigEndian.AppendUint16(b, uint16(p.Samples))               //nolint:gosec // at most 20 ms of samples, far below 65536
+	b = binary.BigEndian.AppendUint32(b, uint32(p.Seq))                   //nolint:gosec // the header carries the low 32 bits
+	b = binary.BigEndian.AppendUint64(b, uint64(clock.Micros(p.Capture))) //nolint:gosec // an int64 field sent as its bits
+	return binary.BigEndian.AppendUint64(b, uint64(clock.Micros(sent)))   //nolint:gosec // an int64 field sent as its bits
 }
 
 type audioIn struct {

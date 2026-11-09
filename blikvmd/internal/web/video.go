@@ -52,12 +52,12 @@ func AppendVideoHeader(b []byte, au *h264enc.AccessUnit, sent time.Time) []byte 
 	if au.Skip {
 		flags |= VideoFlagSkip
 	}
-	b = append(b, VideoFrameVersion, flags, byte(au.QP), 0)
-	b = binary.BigEndian.AppendUint32(b, uint32(au.Seq))
-	b = binary.BigEndian.AppendUint64(b, uint64(clock.Micros(au.Capture)))
-	b = binary.BigEndian.AppendUint64(b, uint64(clock.Micros(sent)))
-	b = binary.BigEndian.AppendUint64(b, uint64(unixMicro(au.Dequeued)))
-	return binary.BigEndian.AppendUint64(b, uint64(unixMicro(au.Encoded)))
+	b = append(b, VideoFrameVersion, flags, byte(au.QP), 0)                //nolint:gosec // an H.264 QP is in [0,51]
+	b = binary.BigEndian.AppendUint32(b, uint32(au.Seq))                   //nolint:gosec // the header carries the low 32 bits
+	b = binary.BigEndian.AppendUint64(b, uint64(clock.Micros(au.Capture))) //nolint:gosec // an int64 field sent as its bits
+	b = binary.BigEndian.AppendUint64(b, uint64(clock.Micros(sent)))       //nolint:gosec // an int64 field sent as its bits
+	b = binary.BigEndian.AppendUint64(b, uint64(unixMicro(au.Dequeued)))   //nolint:gosec // an int64 field sent as its bits
+	return binary.BigEndian.AppendUint64(b, uint64(unixMicro(au.Encoded))) //nolint:gosec // an int64 field sent as its bits
 }
 
 func unixMicro(t time.Time) int64 {
@@ -487,7 +487,7 @@ func (v *videoConn) pump(ctx context.Context, vw *h264enc.Viewer) {
 			now := time.Now()
 			hdr = AppendVideoHeader(hdr[:0], au, now)
 			v.mu.Lock()
-			v.flog.Sent(uint32(au.Seq), now, len(au.Data), au.Key)
+			v.flog.Sent(uint32(au.Seq), now, len(au.Data), au.Key) //nolint:gosec // the frame log keys on the low 32 bits, as the header does
 			v.mu.Unlock()
 			wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := v.c.Write(wctx, websocket.MessageBinary, hdr)
@@ -521,7 +521,7 @@ func (v *videoConn) pump(ctx context.Context, vw *h264enc.Viewer) {
 func (v *videoConn) feedback(f [][3]int64) {
 	arr := make([]bwe.Arrival, 0, len(f))
 	for _, x := range f {
-		arr = append(arr, bwe.Arrival{Seq: uint32(x[0]), Header: x[1], Frame: x[2]})
+		arr = append(arr, bwe.Arrival{Seq: uint32(x[0]), Header: x[1], Frame: x[2]}) //nolint:gosec // the browser echoes the header's 32-bit sequence number
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
