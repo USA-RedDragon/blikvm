@@ -1,6 +1,7 @@
 package v4l2
 
 import (
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -66,6 +67,23 @@ func TestCaptureTime(t *testing.T) {
 	}{{0, 49, 0}, {bufFlagTimestampMonotonic, 0, 0}, {bufFlagTimestampMonotonic, 60, 0}, {bufFlagTimestampMonotonic, 1, 0}} {
 		if got := CaptureTime(c.flags, c.sec, c.usec, now, mono); !got.Equal(now) {
 			t.Errorf("%+v: got %v, want now", c, got)
+		}
+	}
+}
+
+func TestOpenOutOfRange(t *testing.T) {
+	path := t.TempDir() + "/missing"
+	for _, c := range []struct {
+		width, height, fps, nbuf int
+		want                     string
+	}{
+		{-1, 720, 30, 4, "width -1 out of range"},
+		{1280, 1 << 32, 30, 4, "height 4294967296 out of range"},
+		{1280, 720, -30, 4, "fps -30 out of range"},
+		{1280, 720, 30, 1<<32 + 4, "buffers 4294967300 out of range"},
+	} {
+		if _, err := Open(path, c.width, c.height, c.fps, c.nbuf); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%+v: err %v", c, err)
 		}
 	}
 }

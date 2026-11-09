@@ -6,6 +6,7 @@ package v4l2
 import (
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -302,23 +303,46 @@ type Device struct {
 
 // Open configures path for MJPEG at the given size and rate and starts streaming.
 func Open(path string, width, height, fps, nbuf int) (*Device, error) {
+	w, err := u32("width", width)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	h, err := u32("height", height)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	rate, err := u32("fps", fps)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	n, err := u32("buffers", nbuf)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
 	d := &Device{fd: fd}
-	if err := d.setup(width, height, fps, nbuf); err != nil {
+	if err := d.setup(w, h, rate, n); err != nil {
 		d.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return d, nil
 }
 
-func (d *Device) setup(width, height, fps, nbuf int) error {
+func u32(name string, v int) (uint32, error) {
+	if v < 0 || int64(v) > math.MaxUint32 {
+		return 0, fmt.Errorf("%s %d out of range", name, v)
+	}
+	return uint32(v), nil
+}
+
+func (d *Device) setup(width, height, fps, nbuf uint32) error {
 	f := format{Type: bufTypeVideoCapture}
 	pix := (*pixFormat)(unsafe.Pointer(&f.Raw[0]))
-	pix.Width = uint32(width)
-	pix.Height = uint32(height)
+	pix.Width = width
+	pix.Height = height
 	pix.PixelFormat = PixFmtMJPEG
 	pix.Field = 1
 	if err := ioctl(d.fd, vidiocSFmt, unsafe.Pointer(&f)); err != nil {
@@ -332,7 +356,7 @@ func (d *Device) setup(width, height, fps, nbuf int) error {
 	p := streamParm{Type: bufTypeVideoCapture}
 	cp := (*captureParm)(unsafe.Pointer(&p.Raw[0]))
 	cp.Numerator = 1
-	cp.Denominator = uint32(fps)
+	cp.Denominator = fps
 	if err := ioctl(d.fd, vidiocSParm, unsafe.Pointer(&p)); err != nil {
 		return fmt.Errorf("VIDIOC_S_PARM: %w", err)
 	}
@@ -340,7 +364,7 @@ func (d *Device) setup(width, height, fps, nbuf int) error {
 		d.FPS = int((cp.Denominator + cp.Numerator/2) / cp.Numerator)
 	}
 
-	rb := requestBuffers{Count: uint32(nbuf), Type: bufTypeVideoCapture, Memory: memoryMmap}
+	rb := requestBuffers{Count: nbuf, Type: bufTypeVideoCapture, Memory: memoryMmap}
 	if err := ioctl(d.fd, vidiocReqbufs, unsafe.Pointer(&rb)); err != nil {
 		return fmt.Errorf("VIDIOC_REQBUFS: %w", err)
 	}
@@ -374,7 +398,7 @@ var ErrTimeout = errors.New("v4l2: frame timeout")
 // Read waits up to timeoutMs for a frame and appends it to dst. It also
 // returns the capture time of the frame as wall clock time.
 func (d *Device) Read(dst []byte, timeoutMs int) ([]byte, time.Time, error) {
-	fds := []unix.PollFd{{Fd: int32(d.fd), Events: unix.POLLIN}}
+	fds := []unix.PollFd{{Fd: int32(d.fd), Events: unix.POLLIN}} //nolint:gosec // file descriptors fit in int32
 	for {
 		n, err := unix.Poll(fds, timeoutMs)
 		if errors.Is(err, unix.EINTR) {
