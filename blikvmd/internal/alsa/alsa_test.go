@@ -430,3 +430,24 @@ func TestFindCard(t *testing.T) {
 		t.Fatal("found a missing card")
 	}
 }
+
+func TestStallReturnsError(t *testing.T) {
+	f := newFake(t)
+	f.stall = true
+	c := openFake(t, f, Config{})
+	c.stallAfter = 50 * time.Millisecond
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := c.Read(make([]int16, 480))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrStalled) {
+			t.Fatalf("err %v, want ErrStalled", err)
+		}
+	case <-time.After(3 * time.Second):
+		c.closed.Store(true)
+		t.Fatal("Read waits forever on a device that sends nothing")
+	}
+}

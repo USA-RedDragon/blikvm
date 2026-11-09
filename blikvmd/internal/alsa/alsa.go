@@ -210,7 +210,14 @@ var (
 	ErrClosed = errors.New("alsa: capture closed")
 	// ErrDisconnected means the device went away.
 	ErrDisconnected = errors.New("alsa: device disconnected")
+	// ErrStalled means no frames arrived for StallTimeout without an
+	// error from the device.
+	ErrStalled = errors.New("alsa: capture stalled")
 )
+
+// StallTimeout is how long Read waits for frames before it returns
+// ErrStalled.
+const StallTimeout = time.Second
 
 // Capture is an open capture stream.
 type Capture struct {
@@ -223,6 +230,8 @@ type Capture struct {
 	started  bool
 	// now returns the wall clock and CLOCK_MONOTONIC at the same moment.
 	now func() (time.Time, time.Duration)
+	// stallAfter is StallTimeout; tests shorten it.
+	stallAfter time.Duration
 }
 
 // OpenCapture opens the PCM capture node at path (for example
@@ -247,7 +256,7 @@ func clockNow() (time.Time, time.Duration) {
 
 func open(dev device, cfg Config) (*Capture, error) {
 	cfg.defaults()
-	c := &Capture{dev: dev, cfg: cfg, now: clockNow}
+	c := &Capture{dev: dev, cfg: cfg, now: clockNow, stallAfter: StallTimeout}
 	if err := c.setup(); err != nil {
 		_ = dev.close()
 		return nil, err
@@ -383,6 +392,7 @@ func (c *Capture) Read(buf []int16) (int, time.Time, error) {
 		}
 		c.started = true
 	}
+	var waitStart time.Time
 	for {
 		if c.closed.Load() {
 			return 0, time.Time{}, ErrClosed
@@ -390,6 +400,11 @@ func (c *Capture) Read(buf []int16) (int, time.Time, error) {
 		x := xferi{Buf: unsafe.Pointer(&buf[0]), Frames: uint64(frames)}
 		err := c.dev.ioctl(pcmReadIFrms, unsafe.Pointer(&x))
 		if err == unix.EAGAIN {
+			if waitStart.IsZero() {
+				waitStart = time.Now()
+			} else if time.Since(waitStart) >= c.stallAfter {
+				return 0, time.Time{}, ErrStalled
+			}
 			if err := c.dev.wait(200 * time.Millisecond); err != nil {
 				return 0, time.Time{}, err
 			}
