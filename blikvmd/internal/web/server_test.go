@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -98,7 +99,8 @@ func newEnv(t *testing.T, withPassword bool) *env {
 		Video:     stream.NewBroker(func() (stream.Capturer, error) { return fakeCap{}, nil }, 0, 50*time.Millisecond, quiet),
 		VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 1920, Height: 1080, FPS: 30} },
 		HID:       hid.NewController(e.kbd, &rec{}, nil, 0), USBState: func() string { return "configured" },
-		MSD: store, ATX: a, Version: "test",
+		PasteLayout: "de",
+		MSD:         store, ATX: a, Version: "test",
 	})
 	t.Cleanup(s.Close)
 	e.s = s
@@ -585,5 +587,54 @@ func TestWebSocket(t *testing.T) {
 	r := e.kbd.all()
 	if r[0][2] != 0x04 || r[1][2] != 0 {
 		t.Fatalf("reports %x", r)
+	}
+}
+
+func TestPasteLayouts(t *testing.T) {
+	e := newEnv(t, true)
+	csrf := e.login(t)
+	resp, m := e.do(t, "GET", "/api/hid/layouts", "", nil, nil)
+	if resp.StatusCode != 200 || m["default"] != "de" {
+		t.Fatalf("layouts %d %v", resp.StatusCode, m)
+	}
+	if ls, _ := m["layouts"].([]any); len(ls) < 20 {
+		t.Fatalf("layouts %v", m["layouts"])
+	}
+	resp, m = e.do(t, "POST", "/api/hid/paste", csrf, map[string]any{"text": "a€b", "layout": "us"}, nil)
+	if resp.StatusCode != http.StatusUnprocessableEntity || fmt.Sprint(m["unsupported"]) != "[€]" || m["layout"] != "us" {
+		t.Fatalf("unsupported %d %v", resp.StatusCode, m)
+	}
+	if len(e.kbd.all()) != 0 {
+		t.Fatalf("refused paste typed %x", e.kbd.all())
+	}
+	resp, m = e.do(t, "POST", "/api/hid/paste", csrf, map[string]any{"text": "x", "layout": "xx"}, nil)
+	if resp.StatusCode != 400 {
+		t.Fatalf("unknown layout %d %v", resp.StatusCode, m)
+	}
+	resp, m = e.do(t, "POST", "/api/hid/paste", csrf, map[string]any{"text": "@", "layout": ""}, nil)
+	if resp.StatusCode != 202 || m["layout"] != "de" {
+		t.Fatalf("default layout %d %v", resp.StatusCode, m)
+	}
+	waitReports(t, e, 3)
+	if r := e.kbd.all(); r[0][0] != 0x40 || r[1][0] != 0x40 || r[1][2] != 0x14 {
+		t.Fatalf("de @ reports %x", r)
+	}
+	for e.s.status().HID.Pasting {
+		time.Sleep(5 * time.Millisecond)
+	}
+	resp, m = e.do(t, "POST", "/api/hid/paste", csrf, map[string]any{"text": "a€", "layout": "us", "skip_unsupported": true}, nil)
+	if resp.StatusCode != 202 || fmt.Sprint(m["skipped"]) != "[€]" {
+		t.Fatalf("skip %d %v", resp.StatusCode, m)
+	}
+}
+
+func waitReports(t *testing.T, e *env, n int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(e.kbd.all()) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("reports %x", e.kbd.all())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

@@ -25,7 +25,11 @@ async function api(method, path, body) {
     showLogin();
     throw new Error("login required");
   }
-  if (!r.ok) throw new Error((data && data.error) || r.statusText);
+  if (!r.ok) {
+    const err = new Error((data && data.error) || r.statusText);
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
@@ -1030,6 +1034,7 @@ for (const b of document.querySelectorAll("[data-panel]")) {
       o.classList.toggle("active", !$("panel-" + o.dataset.panel).hidden);
     }
     if (name === "media" && !$("panel-media").hidden) refreshMedia();
+    if (name === "paste" && !$("panel-paste").hidden) loadPasteLayouts();
   });
 }
 
@@ -1198,16 +1203,61 @@ $("btn-full").addEventListener("click", async () => {
 
 /* Paste */
 
-$("paste-go").addEventListener("click", async () => {
+let pasteLayouts = null;
+
+async function loadPasteLayouts() {
+  if (pasteLayouts) return;
+  try {
+    pasteLayouts = await api("GET", "/api/hid/layouts");
+  } catch (_) {
+    return;
+  }
+  const sel = $("paste-layout");
+  sel.textContent = "";
+  for (const l of pasteLayouts.layouts) {
+    const o = document.createElement("option");
+    o.value = l.id;
+    o.textContent = l.id === pasteLayouts.default ? l.name + " (default)" : l.name;
+    sel.append(o);
+  }
+  const saved = load("paste-layout");
+  sel.value = saved && pasteLayouts.layouts.some((l) => l.id === saved) ? saved : pasteLayouts.default;
+}
+
+function charName(c) {
+  const cp = c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+  return /^[\p{L}\p{N}\p{P}\p{S}]$/u.test(c) ? `${c} (U+${cp})` : `U+${cp}`;
+}
+
+async function paste(skip) {
   const text = $("paste-text").value;
   if (!text) return;
+  $("paste-bad").hidden = true;
+  const layout = $("paste-layout").value || undefined;
   try {
-    const r = await api("POST", "/api/hid/paste", { text });
-    $("paste-state").textContent = `typing ${r.chars} characters...`;
+    const r = await api("POST", "/api/hid/paste", { text, layout, skip_unsupported: skip });
+    $("paste-state").textContent = r.skipped.length ?
+      `typing ${r.chars} characters without ${r.skipped.map(charName).join(", ")}...` :
+      `typing ${r.chars} characters...`;
   } catch (err) {
-    $("paste-state").textContent = err.message;
+    if (err.data && err.data.unsupported) {
+      $("paste-bad-text").textContent = `${err.message}: ${err.data.unsupported.map(charName).join(", ")}. ` +
+        "Choose the layout that the host uses, change the text, or type the rest without these characters.";
+      $("paste-bad").hidden = false;
+      $("paste-state").textContent = "";
+    } else {
+      $("paste-state").textContent = err.message;
+    }
   }
+}
+
+$("paste-layout").addEventListener("change", () => {
+  store("paste-layout", $("paste-layout").value);
+  $("paste-bad").hidden = true;
 });
+$("paste-text").addEventListener("input", () => { $("paste-bad").hidden = true; });
+$("paste-go").addEventListener("click", () => paste(false));
+$("paste-skip").addEventListener("click", () => paste(true));
 
 $("paste-cancel").addEventListener("click", async () => {
   try { await api("POST", "/api/hid/paste/cancel"); } catch (_) { /* ignore */ }

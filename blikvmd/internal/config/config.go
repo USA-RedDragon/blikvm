@@ -10,6 +10,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysconf"
 )
 
@@ -145,6 +146,9 @@ type HID struct {
 	RelativeMouse bool     `toml:"relative_mouse"`
 	Takeover      bool     `toml:"takeover"`
 	PasteDelay    Duration `toml:"paste_delay"`
+	// PasteLayout is the keyboard layout set on the host, used to turn
+	// pasted text into keystrokes. The paste dialog can override it.
+	PasteLayout string `toml:"paste_layout"`
 }
 
 // MSD holds mass storage settings.
@@ -243,6 +247,7 @@ func Default() Config {
 			Product:      "BliKVM Composite Device",
 			Takeover:     true,
 			PasteDelay:   Duration{20 * time.Millisecond},
+			PasteLayout:  hid.DefaultLayout,
 		},
 		MSD: MSD{Enabled: true},
 		ATX: ATX{
@@ -303,6 +308,9 @@ func Parse(c *Config, text string) error {
 func (c *Config) finish() error {
 	if c.MSD.Dir == "" {
 		c.MSD.Dir = filepath.Join(c.DataDir, "msd")
+	}
+	if _, ok := hid.LayoutByID(c.HID.PasteLayout); !ok {
+		return fmt.Errorf("hid.paste_layout %q is not a known layout", c.HID.PasteLayout)
 	}
 	switch c.ATX.Mode {
 	case ATXEnabled, ATXDryRun, ATXDisabled:

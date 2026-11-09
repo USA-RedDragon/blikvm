@@ -496,7 +496,7 @@ func serve(args []string) error {
 		SettingsFile: config.SettingsFile, Sessions: sessions,
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow.Duration, c.Auth.LoginLockout.Duration),
 		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { vinfoMu.Lock(); defer vinfoMu.Unlock(); return vinfo },
-		HID: ctrl, USBState: usbState, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
+		HID: ctrl, USBState: usbState, PasteLayout: c.HID.PasteLayout, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
 		H264: hub, H264Baseline: enc.baseline, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
 		H264Profile: c.Video.H264.Profile, H264StartBitrate: c.Video.H264.StartRate * 1000,
 		H264FrameTransfer: c.Video.H264.FrameTransfer.Duration, RTC: rtcSrv,

@@ -85,29 +85,6 @@ func TestKeyMapping(t *testing.T) {
 	}
 }
 
-func TestCharStroke(t *testing.T) {
-	cases := map[rune]Stroke{
-		'a': {0x04, false}, 'A': {0x04, true}, '1': {0x1e, false}, '!': {0x1e, true},
-		'0': {0x27, false}, ')': {0x27, true}, '\n': {0x28, false}, ' ': {0x2c, false},
-		'-': {0x2d, false}, '_': {0x2d, true}, '\\': {0x31, false}, '|': {0x31, true},
-		'\'': {0x34, false}, '"': {0x34, true}, '`': {0x35, false}, '~': {0x35, true},
-		'/': {0x38, false}, '?': {0x38, true}, '\t': {0x2b, false},
-	}
-	for r, want := range cases {
-		if got, ok := CharStroke(r); !ok || got != want {
-			t.Errorf("CharStroke(%q) = %+v %v, want %+v", r, got, ok, want)
-		}
-	}
-	for r := rune(0x20); r < 0x7f; r++ {
-		if _, ok := CharStroke(r); !ok {
-			t.Errorf("printable ASCII %q has no stroke", r)
-		}
-	}
-	if _, ok := CharStroke('é'); ok {
-		t.Error("non-ASCII mapped")
-	}
-}
-
 func TestKeyboardReport(t *testing.T) {
 	var k Keyboard
 	k.Press(0xe1)
@@ -208,7 +185,8 @@ func TestPaste(t *testing.T) {
 	c := NewController(kb, &rec{}, nil, 0)
 	c.Key("ControlLeft", true)
 	kb.r = nil
-	skipped, err := c.Paste(context.Background(), "aB\r\né")
+	us, _ := LayoutByID("us")
+	skipped, err := c.Paste(context.Background(), "aB\r\né", us)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,36 +196,57 @@ func TestPaste(t *testing.T) {
 	want := [][]byte{
 		{0, 0, 0, 0, 0, 0, 0, 0},
 		{0, 0, 4, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
-		{2, 0, 5, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
+		{2, 0, 0, 0, 0, 0, 0, 0}, {2, 0, 5, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
 		{0, 0, 0x28, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
 	}
-	if len(kb.r) != len(want) {
-		t.Fatalf("%d reports: %x", len(kb.r), kb.r)
+	checkReports(t, kb.r, want)
+}
+
+func TestPasteLayoutAltGrAndDeadKey(t *testing.T) {
+	kb := &rec{}
+	c := NewController(kb, &rec{}, nil, 0)
+	de, _ := LayoutByID("de")
+	if _, err := c.Paste(context.Background(), "@é", de); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]byte{
+		{0x40, 0, 0, 0, 0, 0, 0, 0}, {0x40, 0, 0x14, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0x2e, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0x08, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
+	}
+	checkReports(t, kb.r, want)
+}
+
+func checkReports(t *testing.T, got, want [][]byte) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%d reports: %x", len(got), got)
 	}
 	for i := range want {
-		if !bytes.Equal(kb.r[i], want[i]) {
-			t.Fatalf("report %d = %x, want %x", i, kb.r[i], want[i])
+		if !bytes.Equal(got[i], want[i]) {
+			t.Fatalf("report %d = %x, want %x", i, got[i], want[i])
 		}
 	}
 }
 
 func TestPasteBusyAndCancel(t *testing.T) {
 	c := NewController(&rec{}, &rec{}, nil, 20*time.Millisecond)
+	us, _ := LayoutByID("us")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.Paste(ctx, "hello world")
+		_, err := c.Paste(ctx, "hello world", us)
 		done <- err
 	}()
 	time.Sleep(30 * time.Millisecond)
-	if _, err := c.Paste(context.Background(), "x"); err != ErrPasteBusy {
+	if _, err := c.Paste(context.Background(), "x", us); err != ErrPasteBusy {
 		t.Fatalf("second paste: %v", err)
 	}
 	cancel()
 	if err := <-done; err == nil {
 		t.Fatal("cancel ignored")
 	}
-	if _, err := c.Paste(context.Background(), string(make([]byte, MaxPaste+1))); err == nil {
+	if _, err := c.Paste(context.Background(), string(make([]byte, MaxPaste+1)), us); err == nil {
 		t.Fatal("oversize paste accepted")
 	}
 }

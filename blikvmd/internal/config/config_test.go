@@ -87,6 +87,7 @@ func TestParseErrors(t *testing.T) {
 		"start too high": "[video.h264]\nstart_bitrate = 90000",
 		"long transfer":  "[video.h264]\nframe_transfer = \"5s\"",
 		"bad udp port":   "[video.webrtc]\nudp_port = 70000",
+		"bad layout":     "[hid]\npaste_layout = \"qwertz\"",
 	}
 	for name, text := range cases {
 		c := Default()

@@ -154,9 +154,10 @@ func (c *Controller) ReleaseAll() error {
 // MaxPaste is the largest text Paste accepts, in bytes.
 const MaxPaste = 64 << 10
 
-// Paste types ASCII text with the US layout. It returns the number of
-// characters that have no US keystroke and were skipped.
-func (c *Controller) Paste(ctx context.Context, text string) (int, error) {
+// Paste types text as keystrokes for the target layout l. Characters
+// that l cannot type are skipped; callers check them first with
+// l.Unsupported. It returns the number of skipped characters.
+func (c *Controller) Paste(ctx context.Context, text string, l *Layout) (int, error) {
 	if len(text) > MaxPaste {
 		return 0, errors.New("text too long")
 	}
@@ -178,27 +179,49 @@ func (c *Controller) Paste(ctx context.Context, text string) (int, error) {
 	skipped := 0
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	for _, r := range text {
-		s, ok := CharStroke(r)
+		ss, ok := l.Strokes(r)
 		if !ok {
 			skipped++
 			continue
 		}
-		if err := c.stroke(ctx, s); err != nil {
-			_ = c.ReleaseAll()
-			return skipped, err
+		for _, s := range ss {
+			if err := c.stroke(ctx, s); err != nil {
+				_ = c.ReleaseAll()
+				return skipped, err
+			}
 		}
 	}
 	return skipped, c.ReleaseAll()
 }
 
+// stroke presses and releases one key. Modifiers go down in a report of
+// their own before the key, so that the host has applied them (AltGr in
+// particular) when the key arrives.
 func (c *Controller) stroke(ctx context.Context, s Stroke) error {
 	c.mu.Lock()
 	c.kbd.Reset()
 	if s.Shift {
 		c.kbd.Press(0xe1)
 	}
+	if s.AltGr {
+		c.kbd.Press(0xe6)
+	}
+	var err error
+	if s.Shift || s.AltGr {
+		err = c.sendKbd()
+	}
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if s.Shift || s.AltGr {
+		if err := sleep(ctx, c.pasteDelay); err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
 	c.kbd.Press(s.Usage)
-	err := c.sendKbd()
+	err = c.sendKbd()
 	c.mu.Unlock()
 	if err != nil {
 		return err

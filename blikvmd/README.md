@@ -6,7 +6,7 @@ blikvmd is a KVM-over-IP daemon for the BliKVM v4 (MangoPi MCore, Allwinner H616
 
 - Video: captures MJPEG from the HDMI capture chip (MacroSilicon MS2131, UVC) with native V4L2 mmap capture and sends the frames to browsers without re-encoding, as a multipart MJPEG stream and as single snapshots. The capture runs only while at least one viewer or snapshot request is active, and stops `video.idle_stop` after the last viewer leaves. Identical consecutive frames can be dropped to save bandwidth.
 - H.264 video: in addition to MJPEG (the "full quality" mode), blikvmd can encode the captured frames to H.264 with the H616 video engine and send them over a WebSocket for WebCodecs or over WebRTC. See [H.264 video](#h264-video).
-- Keyboard and mouse: creates a USB gadget through configfs with a boot keyboard, an absolute mouse, an optional relative mouse, and a mass storage function. The browser sends input over a WebSocket. Keys are mapped from `KeyboardEvent.code` to HID usages, so the result does not depend on the browser's keyboard layout. The host's Num, Caps and Scroll Lock LEDs are shown in the UI. Text can be typed into the host as keystrokes (ASCII, US layout).
+- Keyboard and mouse: creates a USB gadget through configfs with a boot keyboard, an absolute mouse, an optional relative mouse, and a mass storage function. The browser sends input over a WebSocket. Keys are mapped from `KeyboardEvent.code` to HID usages, so the result does not depend on the browser's keyboard layout. The host's Num, Caps and Scroll Lock LEDs are shown in the UI. Text can be typed into the host as keystrokes for the keyboard layout that the host uses (see [Paste](#paste)).
 - Virtual media: stores images in a data directory. Upload, list, delete, and attach an image as a read-only CD-ROM or as a disk (read-only or read-write). Eject.
 - ATX: short press and long press of the power button, reset, and the power and disk LED state. The UI asks for confirmation before each press, and the API refuses requests without `"confirm": true`.
 - Front screen: shows host name, IP address, CPU temperature, uptime, load, memory, number of stream viewers, USB state, and the host power LED on the 240x240 panel. While no password is set it shows the setup view instead: the URL to open and the setup code, with a bar that shrinks until the code changes.
@@ -93,6 +93,7 @@ Important keys:
 | `video.webrtc.udp_port` | 0 | One UDP port for all WebRTC sessions; 0 uses random ports |
 | `hid.relative_mouse` | false | Add a relative mouse (uses the fourth IN endpoint) |
 | `hid.takeover` | true | Unbind another gadget from the UDC at start and rebind it at exit |
+| `hid.paste_layout` | `us` | Keyboard layout of the host, used to type pasted text. The paste dialog can choose another one |
 | `atx.mode` | `enabled` | `enabled`, `dry-run` or `disabled` |
 | `screen.rotation` | 270 | Clockwise rotation of the panel image |
 | `screen.timeout`, `screen.brightness`, `screen.start_on` | `0s`, 100, true | Front screen off after this long without a button press, backlight percent, on at start |
@@ -145,7 +146,8 @@ All endpoints are HTTPS. Everything under `/api/` except `/api/login` needs a se
 | `GET /api/snapshot.jpg` | One JPEG frame |
 | `GET /api/ws?csrf=<token>` | WebSocket for keyboard and mouse input. Sends status every second and LED changes at once |
 | `GET /api/video/ws?csrf=<token>` | WebSocket for H.264 video (WebCodecs) and WebRTC signaling. See [H.264 video](#h264-video) |
-| `POST /api/hid/paste` | `{"text"}`. Types the text in the background |
+| `GET /api/hid/layouts` | `{"default","layouts":[{"id","name"}]}`, the target layouts for paste |
+| `POST /api/hid/paste` | `{"text","layout","skip_unsupported"}`. Types the text in the background. See [Paste](#paste) |
 | `POST /api/hid/paste/cancel` | Stops a running paste |
 | `POST /api/hid/release` | Releases all keys and buttons |
 | `POST /api/atx/{power,power-long,reset}` | `{"confirm":true}` presses the button |
@@ -170,6 +172,16 @@ All endpoints are HTTPS. Everything under `/api/` except `/api/login` needs a se
 | `POST /api/system/factory-reset` | `{"confirm":"RESET","current_password"}` |
 
 WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, `c` = `KeyboardEvent.code`, `d` = down), `m` (absolute move, `x`, `y` in 0..32767), `b` (absolute buttons bitmask), `w` (wheel, `dy` positive is up, `dx`), `r` (relative move `dx`, `dy` with buttons `b`), `release`. When the WebSocket closes, all keys and buttons are released.
+
+### Paste
+
+Paste turns each character into the keys that type it on the host's keyboard layout: a key with Shift, AltGr (right Alt) or both, or a dead key and then the base key (for example `´` then `e` for `é` on a German layout, `^` then space for `^`). Live typing is not affected: it sends the physical keys.
+
+The layout is `layout` in the request, else `hid.paste_layout`. The paste dialog lists the layouts from `/api/hid/layouts` and remembers the choice in the browser. Layouts: `us`, `us-intl`, `uk`, `de`, `de-ch`, `fr`, `fr-ch`, `be`, `it`, `es`, `pt`, `br` (ABNT2), `se`, `no`, `dk`, `fi`, `nl`, `pl`, `cz`, `hu`, `ru`, `jp` (106 keys, no kana), `dvorak`, `colemak`.
+
+If the layout cannot type some characters of the text, the request fails with 422 and `{"error","layout","unsupported":[...]}`, and nothing is typed. With `"skip_unsupported": true` the rest of the text is typed and the response lists the skipped characters in `skipped`. The `ru` layout has no Latin letters; choose `us` for Latin text on a host that switches between Russian and English.
+
+The tables in `internal/hid/layouts_gen.go` are generated by `internal/hid/layoutgen` (`go generate ./internal/hid`) from xkeyboard-config 2.48 and the en_US.UTF-8 Compose file of libX11 1.8.13 (dead key sequences), read from the Arch Linux packages of those releases with pinned SHA-256 hashes. The generator needs `xkbcli` (libxkbcommon 1.10 or newer) and `tar` with zstd. It asks `xkbcli how-to-type` how to type each character from U+0020 to U+052F, U+1E00 to U+1EFF and U+2000 to U+22FF on the main key block. When there are several ways, it takes a key with no modifier or Shift, then a dead key sequence without AltGr, then AltGr, then a dead key sequence with AltGr; then keys that the layout defines over keys inherited from the generic XKB `latin` symbols; then fewer modifiers. The tables follow the XKB (Linux) version of each layout. The Windows and macOS versions of a layout can differ, mostly on AltGr keys. Caps Lock on the host inverts letters; turn it off before a paste.
 
 ## H.264 video
 
@@ -294,6 +306,5 @@ With `profile = "main"`, a second encoder makes Constrained Baseline (CAVLC) for
 
 - Audio (the MS2131 has a UAC audio interface; it is not used).
 - EDID control (UVC has none).
-- Keyboard layouts other than US for paste. Live typing does not depend on the layout.
 - Waking the host from USB suspend (remote wakeup).
 - Roles or two-factor login.

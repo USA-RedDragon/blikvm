@@ -78,12 +78,20 @@
 
     <aside id="panel-paste" class="panel" hidden>
       <h2>Paste as keystrokes</h2>
-      <p class="hint">Types ASCII text with a US keyboard layout. Other characters are skipped.</p>
+      <p class="hint">Types the text as keystrokes. Choose the keyboard layout that the host uses.</p>
+      <div class="row">
+        <label for="paste-layout">Host keyboard layout</label>
+        <select id="paste-layout"></select>
+      </div>
       <textarea id="paste-text" rows="8" spellcheck="false"></textarea>
       <div class="row">
         <button id="paste-go">Type it</button>
         <button id="paste-cancel">Stop</button>
         <span id="paste-state" class="hint"></span>
+      </div>
+      <div id="paste-bad" hidden>
+        <p id="paste-bad-text" class="error"></p>
+        <div class="row"><button id="paste-skip">Type the rest</button></div>
       </div>
     </aside>
 

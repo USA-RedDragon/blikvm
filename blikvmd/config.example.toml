@@ -120,6 +120,10 @@ relative_mouse = false
 # Unbind another gadget that holds the UDC, and rebind it at exit.
 takeover = true
 paste_delay = "20ms"
+# Keyboard layout set on the host, used to type pasted text: us, us-intl,
+# uk, de, de-ch, fr, fr-ch, be, it, es, pt, br, se, no, dk, fi, nl, pl, cz,
+# hu, ru, jp, dvorak or colemak. The paste dialog can choose another one.
+paste_layout = "us"
 
 [msd]
 enabled = true

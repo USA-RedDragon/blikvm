@@ -89,6 +89,8 @@ type Deps struct {
 	H264FrameTransfer time.Duration
 	// RTC is the WebRTC server; nil disables WebRTC.
 	RTC *rtc.Server
+	// PasteLayout is the default target keyboard layout of a paste.
+	PasteLayout string
 }
 
 // Server is the HTTP handler.
@@ -193,6 +195,7 @@ func (s *Server) routes() {
 	s.mux.Handle("DELETE /api/msd/images/{name}", s.authed(s.csrf(http.HandlerFunc(s.handleMSDDelete))))
 	s.mux.Handle("POST /api/msd/attach", s.authed(s.csrf(http.HandlerFunc(s.handleMSDAttach))))
 	s.mux.Handle("POST /api/msd/eject", s.authed(s.csrf(http.HandlerFunc(s.handleMSDEject))))
+	s.mux.Handle("GET /api/hid/layouts", s.authed(http.HandlerFunc(s.handleLayouts)))
 	s.mux.Handle("POST /api/hid/paste", s.authed(s.csrf(http.HandlerFunc(s.handlePaste))))
 	s.mux.Handle("POST /api/hid/paste/cancel", s.authed(s.csrf(http.HandlerFunc(s.handlePasteCancel))))
 	s.mux.Handle("POST /api/hid/release", s.authed(s.csrf(http.HandlerFunc(s.handleRelease))))
@@ -612,15 +615,51 @@ func (s *Server) hidOr404(w http.ResponseWriter) bool {
 	return true
 }
 
+func (s *Server) pasteLayout(id string) (*hid.Layout, bool) {
+	if id == "" {
+		id = s.d.PasteLayout
+	}
+	if id == "" {
+		id = hid.DefaultLayout
+	}
+	return hid.LayoutByID(id)
+}
+
+func (s *Server) handleLayouts(w http.ResponseWriter, r *http.Request) {
+	def, ok := s.pasteLayout("")
+	if !ok {
+		def, _ = hid.LayoutByID(hid.DefaultLayout)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"default": def.ID(), "layouts": hid.Layouts()})
+}
+
 func (s *Server) handlePaste(w http.ResponseWriter, r *http.Request) {
 	if !s.hidOr404(w) {
 		return
 	}
 	var req struct {
-		Text string `json:"text"`
+		Text   string `json:"text"`
+		Layout string `json:"layout"`
+		// Skip types the text without the characters that the layout
+		// cannot type. Without it such text is refused.
+		Skip bool `json:"skip_unsupported"`
 	}
 	if err := readJSON(r, &req); err != nil || len(req.Text) > hid.MaxPaste {
 		writeErr(w, http.StatusBadRequest, "bad request or text too long")
+		return
+	}
+	layout, ok := s.pasteLayout(req.Layout)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "unknown layout")
+		return
+	}
+	bad := layout.Unsupported(req.Text)
+	if len(bad) > 0 && !req.Skip {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":       "the " + layout.Name() + " layout cannot type some characters",
+			"layout":      layout.ID(),
+			"unsupported": bad,
+		})
 		return
 	}
 	s.pasteMu.Lock()
@@ -633,7 +672,7 @@ func (s *Server) handlePaste(w http.ResponseWriter, r *http.Request) {
 	s.pasteEnd = cancel
 	s.pasteMu.Unlock()
 	go func() {
-		skipped, err := s.d.HID.Paste(ctx, req.Text)
+		skipped, err := s.d.HID.Paste(ctx, req.Text, layout)
 		if err != nil && !errors.Is(err, context.Canceled) {
 			s.d.Log.Warn("paste failed", "err", err)
 		}
@@ -641,9 +680,12 @@ func (s *Server) handlePaste(w http.ResponseWriter, r *http.Request) {
 		s.pasteEnd = nil
 		s.pasteMu.Unlock()
 		cancel()
-		s.d.Log.Info("paste finished", "chars", len(req.Text), "skipped", skipped)
+		s.d.Log.Info("paste finished", "chars", len(req.Text), "layout", layout.ID(), "skipped", skipped)
 	}()
-	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "chars": len([]rune(req.Text))})
+	if bad == nil {
+		bad = []string{}
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "chars": len([]rune(req.Text)), "layout": layout.ID(), "skipped": bad})
 }
 
 func (s *Server) handlePasteCancel(w http.ResponseWriter, r *http.Request) {
