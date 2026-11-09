@@ -128,12 +128,13 @@ function frameSink(mode) {
     let ctrl;
     const data = new ReadableStream({ start(c) { ctrl = c; } });
     const dec = new ImageDecoder({ type: "image/jpeg", data });
-    const result = dec.decode().then((r) => r.image);
+    const closeDec = () => { try { dec.close(); } catch (_) { /* closed */ } };
+    const result = dec.decode().then((r) => r.image).finally(closeDec);
     result.catch(() => {});
     return {
       push(piece) { ctrl.enqueue(piece); },
       end() { ctrl.close(); return result; },
-      cancel() { try { ctrl.error(new Error("cancelled")); } catch (_) { /* closed */ } dec.close(); },
+      cancel() { try { ctrl.error(new Error("cancelled")); } catch (_) { /* closed */ } closeDec(); },
     };
   }
   const parts = [];

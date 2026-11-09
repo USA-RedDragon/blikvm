@@ -133,3 +133,16 @@ test("macOS: releasing Command releases the keys pressed with it", () => {
   const ups = ev("__sent").filter((m) => m.t === "k" && !m.d).map((m) => m.c);
   assert.strictEqual(ups.join(" "), "MetaLeft KeyC");
 });
+
+test("an incremental JPEG decoder is closed after the frame", async () => {
+  let closed = 0;
+  function ImageDecoder() {
+    return { decode: async () => ({ image: {} }), close: () => { closed++; } };
+  }
+  const ev = load({ ImageDecoder });
+  const sink = ev("frameSink")("incremental");
+  sink.push(new Uint8Array(4));
+  await sink.end();
+  await tick();
+  assert.strictEqual(closed, 1);
+});
