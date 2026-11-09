@@ -85,15 +85,15 @@ func text(dst draw.Image, face font.Face, c color.Color, x, y int, s string) {
 	d.DrawString(s)
 }
 
-func fit(face font.Face, s string, max int) string {
-	if font.MeasureString(face, s).Round() <= max {
+func fit(face font.Face, s string, maxWidth int) string {
+	if font.MeasureString(face, s).Round() <= maxWidth {
 		return s
 	}
 	r := []rune(s)
 	for len(r) > 0 {
 		r = r[:len(r)-1]
 		t := string(r) + "…"
-		if font.MeasureString(face, t).Round() <= max {
+		if font.MeasureString(face, t).Round() <= maxWidth {
 			return t
 		}
 	}
