@@ -1175,7 +1175,7 @@ def no_dhcp_boot():
         check("with no DHCP server, sshd and blikvmd listen and udhcpc keeps trying in the background",
               "default" in out and "udhcpc-running" in out and out.count("status: started") >= 2
               and ":22 " in out and ":443 " in out, out.strip().replace("\n", "; ")[-400:])
-        q.send("sudo -S -p 'sudo-pw:' poweroff\r")
+        q.send("sudo -S -p 'sudo-''pw:' poweroff\r")
         q.expect(r"sudo-pw:", timeout=60)
         q.send(PASSWORD + "\r")
         q.wait_exit()
