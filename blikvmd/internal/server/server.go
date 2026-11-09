@@ -321,7 +321,9 @@ func (d *daemon) setupView(ctx context.Context) (screen.SetupView, bool) {
 	return screen.SetupView{URL: url, Code: code, Left: max(0, time.Until(expires)), Life: web.SetupRotate}, true
 }
 
-func (d *daemon) reboot() error {
+// reboot runs the reboot. The command does not end with ctx, because
+// the reboot itself stops the daemon.
+func (d *daemon) reboot(ctx context.Context) error {
 	sc := d.c.Screen
 	if sc.RebootRequest != "" {
 		err := requestReboot(sc.RebootRequest)
@@ -329,7 +331,7 @@ func (d *daemon) reboot() error {
 			return err
 		}
 	}
-	cmd := exec.Command(sc.RebootCommand[0], sc.RebootCommand[1:]...) //nolint:gosec // the command comes from the configuration
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), sc.RebootCommand[0], sc.RebootCommand[1:]...) //nolint:gosec // the command comes from the configuration
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v: %w: %s", sc.RebootCommand, err, strings.TrimSpace(string(out)))
@@ -350,7 +352,7 @@ func (d *daemon) runScreen(ctx context.Context) {
 	fb.SetBrightness(sc.Brightness)
 	defer fb.Close()
 	scr := screen.New(fb, screen.Source{Status: d.screenStatus, Setup: func() (screen.SetupView, bool) { return d.setupView(ctx) }, Address: d.address}, screen.Options{
-		Rotation: sc.Rotation, Interval: sc.Interval, RebootMode: sc.Reboot, Reboot: d.reboot,
+		Rotation: sc.Rotation, Interval: sc.Interval, RebootMode: sc.Reboot, Reboot: func() error { return d.reboot(ctx) },
 		Timeout: sc.Timeout, StartOff: !sc.StartOn,
 	}, d.log.With("sub", "screen"))
 	d.screen.Store(scr)

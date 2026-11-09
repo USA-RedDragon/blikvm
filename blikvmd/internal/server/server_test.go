@@ -53,11 +53,16 @@ func TestServerSpeaksOnlyHTTP1(t *testing.T) {
 	}
 	go func() { _ = hs.ServeTLS(ln, "", "") }()
 	defer hs.Close()
-	conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2", "http/1.1"}}) //nolint:gosec // the test certificate is self-signed
+	d := tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2", "http/1.1"}}} //nolint:gosec // the test certificate is self-signed
+	nc, err := d.DialContext(t.Context(), "tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer nc.Close()
+	conn, ok := nc.(*tls.Conn)
+	if !ok {
+		t.Fatalf("dial returned %T", nc)
+	}
 	if p := conn.ConnectionState().NegotiatedProtocol; p == "h2" {
 		t.Fatalf("server negotiated %q", p)
 	}
