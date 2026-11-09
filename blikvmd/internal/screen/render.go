@@ -80,10 +80,9 @@ func loadFaces() {
 	midFace = mk(bold, 20)
 }
 
-func text(dst draw.Image, face font.Face, c color.Color, x, y int, s string) int {
+func text(dst draw.Image, face font.Face, c color.Color, x, y int, s string) {
 	d := &font.Drawer{Dst: dst, Src: image.NewUniform(c), Face: face, Dot: fixed.P(x, y)}
 	d.DrawString(s)
-	return d.Dot.X.Round()
 }
 
 func fit(face font.Face, s string, max int) string {
