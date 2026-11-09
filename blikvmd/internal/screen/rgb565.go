@@ -1,6 +1,9 @@
 package screen
 
-import "image"
+import (
+	"encoding/binary"
+	"image"
+)
 
 // ToRGB565 converts img to little endian RGB565 for a panel of the same
 // size, rotating it clockwise by rotation degrees (0, 90, 180 or 270).
@@ -33,8 +36,7 @@ func ToRGB565(img *image.RGBA, rotation, stride int) []byte {
 				dx, dy = x, y
 			}
 			o := dy*stride + dx*2
-			out[o] = byte(v)
-			out[o+1] = byte(v >> 8)
+			binary.LittleEndian.PutUint16(out[o:], v)
 		}
 	}
 	return out

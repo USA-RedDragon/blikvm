@@ -172,7 +172,7 @@ func WatchButtons(ctx context.Context, path string, fn func(code int, down bool)
 		for o := 0; o+24 <= n; o += 24 {
 			typ := binary.LittleEndian.Uint16(buf[o+16:])
 			c := binary.LittleEndian.Uint16(buf[o+18:])
-			val := int32(binary.LittleEndian.Uint32(buf[o+20:]))
+			val := binary.LittleEndian.Uint32(buf[o+20:])
 			if typ == 1 && (val == 0 || val == 1) {
 				fn(int(c), val == 1)
 			}
