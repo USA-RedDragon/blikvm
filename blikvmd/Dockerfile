@@ -28,21 +28,46 @@ RUN tar -xzf ../opus.tar.gz --strip-components=1 \
     && grep -iE 'intrinsics|run-time cpu|floating point' configure.log \
     && make -j"$(nproc)" install
 
+# alsa-lib for the audio capture, with the PCM and control interfaces only.
+# blikvmd opens the hw plugin directly, so it needs no configuration files,
+# no plugins loaded by name and no libdl.
+FROM toolchain AS alsalib
+
+RUN apk add --no-cache --root /sysroot --arch aarch64 --no-scripts \
+        --keys-dir /usr/share/apk/keys/aarch64 --repositories-file /etc/apk/repositories \
+        linux-headers
+
+ARG ALSA_VERSION=1.2.16.1
+ADD --checksum=sha256:f740db7f488255944ffd4428416ee3390a96742856916433df468c281436480e \
+    https://www.alsa-project.org/files/pub/lib/alsa-lib-${ALSA_VERSION}.tar.bz2 /usr/src/alsa-lib.tar.bz2
+
+WORKDIR /usr/src/alsa-lib
+RUN tar -xjf ../alsa-lib.tar.bz2 --strip-components=1 \
+    && ./configure --host=aarch64-alpine-linux-musl --prefix=/opt/alsa --with-configdir=/usr/share/alsa \
+        --enable-static --disable-shared --disable-rawmidi --disable-hwdep --disable-seq \
+        --disable-ucm --disable-topology --disable-aload --disable-old-symbols --disable-python \
+        --without-libdl --with-pcm-plugins=null --with-ctl-plugins=none \
+        CC="$TARGET_CC" LDFLAGS="$TARGET_LDFLAGS" AR=llvm-ar RANLIB=llvm-ranlib CFLAGS="-O2 -mcpu=cortex-a53" \
+        > configure.log \
+    && make -j"$(nproc)" install \
+    && if llvm-nm -u /opt/alsa/lib/libasound.a | grep -qw dlopen; then echo "libasound.a uses dlopen" >&2; exit 1; fi
+
 FROM toolchain AS build
 
 COPY --from=libopus /opt/opus /opt/opus
+COPY --from=alsalib /opt/alsa /opt/alsa
 
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 
-# cgo is only for libopus; netgo and osusergo keep the resolver and the
+# cgo is only for libopus and alsa-lib; netgo and osusergo keep the resolver and the
 # user lookup in Go, as in a CGO_ENABLED=0 build.
 ARG VERSION=dev
 ARG COMMIT=none
 RUN CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC="$TARGET_CC" CGO_LDFLAGS="$TARGET_LDFLAGS" \
-    PKG_CONFIG_LIBDIR=/opt/opus/lib/pkgconfig \
+    PKG_CONFIG_LIBDIR=/opt/opus/lib/pkgconfig:/opt/alsa/lib/pkgconfig \
     go build -trimpath -tags netgo,osusergo \
     -ldflags "-s -w -buildid= -X main.version=${VERSION} -X main.commit=${COMMIT} -linkmode external -extldflags -static" \
     -o /out/blikvmd . \
