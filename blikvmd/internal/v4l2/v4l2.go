@@ -377,7 +377,7 @@ func (d *Device) Read(dst []byte, timeoutMs int) ([]byte, time.Time, error) {
 	fds := []unix.PollFd{{Fd: int32(d.fd), Events: unix.POLLIN}}
 	for {
 		n, err := unix.Poll(fds, timeoutMs)
-		if err == unix.EINTR {
+		if errors.Is(err, unix.EINTR) {
 			continue
 		}
 		if err != nil {
@@ -393,7 +393,7 @@ func (d *Device) Read(dst []byte, timeoutMs int) ([]byte, time.Time, error) {
 	}
 	b := buffer{Type: bufTypeVideoCapture, Memory: memoryMmap}
 	if err := ioctl(d.fd, vidiocDqbuf, unsafe.Pointer(&b)); err != nil {
-		if err == unix.EAGAIN {
+		if errors.Is(err, unix.EAGAIN) {
 			return dst, time.Time{}, ErrTimeout
 		}
 		return dst, time.Time{}, fmt.Errorf("VIDIOC_DQBUF: %w", err)
