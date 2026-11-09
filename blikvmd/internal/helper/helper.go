@@ -111,7 +111,7 @@ func (h *Helper) keysFile() (string, error) {
 	return h.paths.P(filepath.Join(KeysDir, u)), nil
 }
 
-func (h *Helper) get() (GetResult, error) {
+func (h *Helper) get() GetResult {
 	var r GetResult
 	s, err := h.settings()
 	if err != nil {
@@ -138,7 +138,7 @@ func (h *Helper) get() (GetResult, error) {
 	if _, ok := h.wpaOverride(); ok {
 		r.WiFiTemplate = WPAOverride
 	}
-	return r, nil
+	return r
 }
 
 // trustedFile reports whether path is a regular root-owned file that only
@@ -276,17 +276,19 @@ func (h *Helper) applyRegion(ctx context.Context, region string) error {
 	return err
 }
 
-func (h *Helper) setRegion(ctx context.Context, a SetRegionArgs) (func(), error) {
+// setRegion saves and applies the region. It reports whether Wi-Fi is
+// configured and so must restart to use the new region.
+func (h *Helper) setRegion(ctx context.Context, a SetRegionArgs) (bool, error) {
 	if a.Region != "" && !sysconf.ValidRegion(a.Region) {
-		return nil, invalidf("unknown region %q", a.Region)
+		return false, invalidf("unknown region %q", a.Region)
 	}
 	s, err := h.settings()
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	s.Region = a.Region
 	if err := h.saveSettings(s); err != nil {
-		return nil, err
+		return false, err
 	}
 	if err := h.applyRegion(ctx, a.Region); err != nil {
 		h.log.Warn("iw reg set failed; the region is saved and applied at the next boot", "err", err)
@@ -296,10 +298,7 @@ func (h *Helper) setRegion(ctx context.Context, a SetRegionArgs) (func(), error)
 		h.log.Warn("wifi config", "err", err)
 	}
 	h.log.Info("region changed", "region", a.Region)
-	if wifi {
-		return func() { h.restartWiFi(context.Background()) }, nil
-	}
-	return nil, nil
+	return wifi, nil
 }
 
 func (h *Helper) setSSH(ctx context.Context, a SetSSHArgs) (func(), error) {

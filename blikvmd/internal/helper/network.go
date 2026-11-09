@@ -17,11 +17,10 @@ const (
 	DefaultConfirm = 60
 )
 
+// loadPending reads the pending network change. The error matches
+// os.ErrNotExist when there is none.
 func (h *Helper) loadPending() (*Pending, error) {
 	b, err := os.ReadFile(h.paths.P(PendingFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -234,12 +233,12 @@ func (h *Helper) revertNetwork(ctx context.Context) (func(), error) {
 // the helper restarted.
 func (h *Helper) resumePending(ctx context.Context) {
 	p, err := h.loadPending()
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
 	if err != nil {
 		h.log.Error("unreadable pending network change; removing it", "err", err)
 		_ = h.savePending(nil)
-		return
-	}
-	if p == nil {
 		return
 	}
 	h.pending = p

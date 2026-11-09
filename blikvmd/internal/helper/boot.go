@@ -42,8 +42,8 @@ func (h *Helper) Boot(ctx context.Context) error {
 		s = sysconf.Default()
 	}
 	p, err := h.loadPending()
-	note("pending network change", err)
-	if p != nil || err != nil {
+	if !errors.Is(err, os.ErrNotExist) {
+		note("pending network change", err)
 		if p != nil {
 			h.log.Warn("a network change was not confirmed before the reboot; reverting it")
 			s.Network = p.Previous
