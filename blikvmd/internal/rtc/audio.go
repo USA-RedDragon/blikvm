@@ -1,0 +1,175 @@
+package rtc
+
+import (
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/audio"
+	"github.com/pion/randutil"
+	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
+)
+
+// opusFmtp says the stream is stereo (RFC 7587). pion answers with the
+// browser's own fmtp line, so the page also adds stereo=1 to its offer and
+// to the answer; without it browsers decode the stream as mono.
+const opusFmtp = "minptime=10;useinbandfec=0;stereo=1;sprop-stereo=1"
+
+// audioStreamID is the MediaStream of the audio track. It differs from the
+// video's, so the browser does not delay the video to keep lip sync; the
+// page aligns the audio to the video itself.
+const audioStreamID = "blikvmd-audio"
+
+type audioState struct {
+	mu       sync.Mutex
+	track    *webrtc.TrackLocalStaticRTP
+	listener *audio.Listener
+	stop     chan struct{}
+	done     chan struct{}
+	window   []audioSample
+}
+
+type audioSample struct {
+	t     time.Time
+	bytes int
+}
+
+// offersAudio reports whether the offer has an audio section that is not
+// rejected.
+func offersAudio(offer string) bool {
+	for _, l := range strings.Split(offer, "\n") {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "m=audio ") && !strings.HasPrefix(l, "m=audio 0 ") {
+			return true
+		}
+	}
+	return false
+}
+
+// addAudio adds the Opus track if audio is on and the offer wants audio.
+func (c *Session) addAudio(offer string) error {
+	if !c.s.cfg.Audio || !offersAudio(offer) {
+		return nil
+	}
+	tr, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: opusFmtp}, "audio", audioStreamID)
+	if err != nil {
+		return err
+	}
+	sender, err := c.pc.AddTrack(tr)
+	if err != nil {
+		return err
+	}
+	c.audio.track = tr
+	go func() {
+		for {
+			if _, _, err := sender.ReadRTCP(); err != nil {
+				return
+			}
+		}
+	}()
+	return nil
+}
+
+// HasAudio reports whether the session has an audio track.
+func (c *Session) HasAudio() bool { return c.audio.track != nil }
+
+// ErrNoAudioTrack is returned by StartAudio when the session has no audio
+// track.
+var ErrNoAudioTrack = errors.New("the WebRTC session has no audio track")
+
+// AudioRTPTimestamp is the RTP timestamp of audio captured at t: the
+// capture time at 48 kHz, modulo 2^32, like RTPTimestamp for video.
+func AudioRTPTimestamp(t time.Time) uint32 { return uint32(t.UnixMicro() * 48 / 1000) }
+
+// StartAudio sends the hub's Opus packets on the audio track at bitrate
+// bit/s (0 for the default) until StopAudio.
+func (c *Session) StartAudio(hub *audio.Hub, bitrate int) error {
+	if c.audio.track == nil {
+		return ErrNoAudioTrack
+	}
+	c.stopAudio()
+	l, err := hub.Join(audio.Opus, bitrate)
+	if err != nil {
+		return err
+	}
+	a := &c.audio
+	a.mu.Lock()
+	a.listener, a.stop, a.done = l, make(chan struct{}), make(chan struct{})
+	stop, done := a.stop, a.done
+	a.mu.Unlock()
+	go c.sendAudio(l, stop, done)
+	return nil
+}
+
+// SetAudioBitrate changes the requested Opus rate.
+func (c *Session) SetAudioBitrate(bps int) {
+	c.audio.mu.Lock()
+	defer c.audio.mu.Unlock()
+	if c.audio.listener != nil {
+		c.audio.listener.SetBitrate(bps)
+	}
+}
+
+// StopAudio stops sending audio.
+func (c *Session) StopAudio() { c.stopAudio() }
+
+func (c *Session) stopAudio() {
+	a := &c.audio
+	a.mu.Lock()
+	l, stop, done := a.listener, a.stop, a.done
+	a.listener, a.stop, a.done, a.window = nil, nil, nil, nil
+	a.mu.Unlock()
+	if l == nil {
+		return
+	}
+	l.Close()
+	close(stop)
+	<-done
+}
+
+func (c *Session) sendAudio(l *audio.Listener, stop, done chan struct{}) {
+	defer close(done)
+	seq := uint16(randutil.NewMathRandomGenerator().Intn(1 << 16))
+	first := true
+	for {
+		var p *audio.Packet
+		select {
+		case <-stop:
+			return
+		case <-c.done:
+			return
+		case p = <-l.C():
+		}
+		pkt := &rtp.Packet{Header: rtp.Header{Version: 2, Marker: first || p.Gap, SequenceNumber: seq, Timestamp: AudioRTPTimestamp(p.Capture)}, Payload: p.Data}
+		seq++
+		first = false
+		if err := c.audio.track.WriteRTP(pkt); err != nil {
+			c.s.log.Debug("webrtc audio write", "err", err)
+			continue
+		}
+		now := time.Now()
+		c.audio.mu.Lock()
+		c.audio.window = append(c.audio.window, audioSample{now, len(p.Data) + 60})
+		for len(c.audio.window) > 1 && now.Sub(c.audio.window[0].t) > time.Second {
+			c.audio.window = c.audio.window[1:]
+		}
+		c.audio.mu.Unlock()
+	}
+}
+
+// audioRate is the audio's share of the link in bit/s over the last
+// second, with about 60 bytes of IP, UDP, RTP and SRTP overhead per
+// packet. The video's limit leaves room for it.
+func (c *Session) audioRate(now time.Time) int {
+	c.audio.mu.Lock()
+	defer c.audio.mu.Unlock()
+	bytes := 0
+	for _, s := range c.audio.window {
+		if now.Sub(s.t) <= time.Second {
+			bytes += s.bytes
+		}
+	}
+	return bytes * 8
+}

@@ -1,0 +1,187 @@
+package rtc
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/audio"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve"
+	"github.com/pion/interceptor"
+	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
+	"github.com/thesyncim/gopus"
+)
+
+type audioClient struct {
+	pc      *webrtc.PeerConnection
+	pkts    chan *rtp.Packet
+	streams chan string
+}
+
+func newAudioClient(t *testing.T) *audioClient {
+	me := &webrtc.MediaEngine{}
+	if err := me.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000,
+			SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f"},
+		PayloadType: 96,
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		t.Fatal(err)
+	}
+	if err := me.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: "minptime=10;useinbandfec=1"},
+		PayloadType:        109,
+	}, webrtc.RTPCodecTypeAudio); err != nil {
+		t.Fatal(err)
+	}
+	reg := &interceptor.Registry{}
+	if err := webrtc.ConfigureRTCPReports(reg); err != nil {
+		t.Fatal(err)
+	}
+	se := webrtc.SettingEngine{}
+	se.SetIncludeLoopbackCandidate(true)
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	pc, err := webrtc.NewAPI(webrtc.WithMediaEngine(me), webrtc.WithInterceptorRegistry(reg), webrtc.WithSettingEngine(se)).
+		NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	c := &audioClient{pc: pc, pkts: make(chan *rtp.Packet, 1000), streams: make(chan string, 2)}
+	for _, k := range []webrtc.RTPCodecType{webrtc.RTPCodecTypeVideo, webrtc.RTPCodecTypeAudio} {
+		if _, err := pc.AddTransceiverFromKind(k, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pc.OnTrack(func(tr *webrtc.TrackRemote, rcv *webrtc.RTPReceiver) {
+		go drainRTCP(rcv)
+		if tr.Kind() != webrtc.RTPCodecTypeAudio {
+			for {
+				if _, _, err := tr.ReadRTP(); err != nil {
+					return
+				}
+			}
+		}
+		c.streams <- tr.StreamID()
+		for {
+			p, _, err := tr.ReadRTP()
+			if err != nil {
+				return
+			}
+			c.pkts <- p
+		}
+	})
+	return c
+}
+
+func (c *audioClient) offer(t *testing.T) string {
+	o, err := c.pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := webrtc.GatheringCompletePromise(c.pc)
+	if err := c.pc.SetLocalDescription(o); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	return c.pc.LocalDescription().SDP
+}
+
+func TestWebRTCAudio(t *testing.T) {
+	src := &source{subs: make(chan *sub, 4)}
+	hub := h264enc.NewHub(src.open, func() (ve.Engine, error) { return ve.NewSoft(), nil },
+		h264enc.Options{Entropy: h264.CABAC, Queue: 64}, quiet)
+	ahub := audio.NewHub(func() (audio.Source, error) { return audio.NewFakeSource(), nil }, audio.NewOpus,
+		audio.Options{IdleStop: 50 * time.Millisecond}, quiet)
+	srv, err := New(Config{Loopback: true, Log: quiet, Audio: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	c := newAudioClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sess, answer, err := srv.Answer(ctx, c.offer(t), Hubs{Main: hub}, Rates{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if !sess.HasAudio() || !strings.Contains(answer, "opus/48000/2") {
+		t.Fatalf("no Opus in the answer:\n%s", answer)
+	}
+	if err := c.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.StartAudio(ahub, 64000); err != nil {
+		t.Fatal(err)
+	}
+	dec, err := gopus.NewDecoder(gopus.DefaultDecoderConfig(48000, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcm := make([]int16, 5760*2)
+	var last *rtp.Packet
+	for i := range 50 {
+		var p *rtp.Packet
+		select {
+		case p = <-c.pkts:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("received %d audio packets", i)
+		}
+		if p.Payload[0]&0x04 == 0 {
+			t.Fatalf("packet %d is mono (TOC %#x)", i, p.Payload[0])
+		}
+		if n, err := dec.DecodeInt16(p.Payload, pcm); err != nil || n != 480 {
+			t.Fatalf("packet %d decodes to %d samples: %v", i, n, err)
+		}
+		now := AudioRTPTimestamp(time.Now())
+		if d := int32(now - p.Timestamp); d < 0 || d > 48000 {
+			t.Fatalf("RTP timestamp %d ticks from now", d)
+		}
+		if last != nil && (p.Timestamp-last.Timestamp != 480 || p.SequenceNumber != last.SequenceNumber+1) {
+			t.Fatalf("packet %d: ts step %d seq step %d", i, p.Timestamp-last.Timestamp, p.SequenceNumber-last.SequenceNumber)
+		}
+		last = p
+	}
+	if id := <-c.streams; id != audioStreamID {
+		t.Fatalf("audio stream id %q", id)
+	}
+	if s := ahub.Stats(); s.Bitrate != 64000 || !s.Running {
+		t.Fatalf("hub %+v", s)
+	}
+	sess.StopAudio()
+	deadline := time.Now().Add(5 * time.Second)
+	for ahub.Stats().Running {
+		if time.Now().After(deadline) {
+			t.Fatal("capture runs after StopAudio")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestWebRTCAudioOff(t *testing.T) {
+	hub := h264enc.NewHub(func() h264enc.FrameSub { return nil }, nil, h264enc.Options{}, quiet)
+	srv, err := New(Config{Loopback: true, Log: quiet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	c := newAudioClient(t)
+	sess, _, err := srv.Answer(context.Background(), c.offer(t), Hubs{Main: hub}, Rates{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if sess.HasAudio() || sess.StartAudio(nil, 0) != ErrNoAudioTrack {
+		t.Fatal("audio track without Config.Audio")
+	}
+}
+
+func TestOffersAudio(t *testing.T) {
+	if !offersAudio("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n") || offersAudio("m=audio 0 UDP/TLS/RTP/SAVPF 111\r\n") || offersAudio("m=video 9 x\r\n") {
+		t.Fatal("offersAudio")
+	}
+}

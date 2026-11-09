@@ -3,6 +3,7 @@ package rtc
 import (
 	"encoding/binary"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,6 +52,9 @@ func (f twccFactory) NewInterceptor(string) (interceptor.Interceptor, error) { r
 // BindLocalStream implements interceptor.Interceptor. It must run after
 // the interceptor that adds the sequence number (registered after it).
 func (o *twccObserver) BindLocalStream(info *interceptor.StreamInfo, writer interceptor.RTPWriter) interceptor.RTPWriter {
+	if !strings.HasPrefix(strings.ToLower(info.MimeType), "video/") {
+		return writer
+	}
 	var id uint8
 	for _, e := range info.RTPHeaderExtensions {
 		if e.URI == sdp.TransportCCURI {

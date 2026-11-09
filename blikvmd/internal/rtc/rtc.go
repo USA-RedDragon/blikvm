@@ -42,7 +42,9 @@ type Config struct {
 	FrameTransfer time.Duration
 	// Loopback gathers loopback candidates too (for tests).
 	Loopback bool
-	Log      *slog.Logger
+	// Audio offers an Opus track to browsers whose offer has audio.
+	Audio bool
+	Log   *slog.Logger
 }
 
 // Server creates sessions.
@@ -119,6 +121,14 @@ func (s *Server) api(obs *twccObserver, profileLevelID string) (*webrtc.API, err
 	}, webrtc.RTPCodecTypeVideo); err != nil {
 		return nil, err
 	}
+	if s.cfg.Audio {
+		if err := me.RegisterCodec(webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: opusFmtp},
+			PayloadType:        111,
+		}, webrtc.RTPCodecTypeAudio); err != nil {
+			return nil, err
+		}
+	}
 	reg := &interceptor.Registry{}
 	reg.Add(twccFactory{obs})
 	if err := webrtc.ConfigureTWCCHeaderExtensionSender(me, reg); err != nil {
@@ -168,6 +178,7 @@ type Session struct {
 	sendMs  float64
 	lastFB  time.Time
 	lastUp  time.Time
+	audio   audioState
 }
 
 // Rates are a session's bit rate settings in bit/s.
@@ -224,8 +235,17 @@ func (s *Server) Answer(ctx context.Context, offer string, hubs Hubs, r Rates) (
 	if err != nil {
 		return fail(err)
 	}
-	if len(pc.GetTransceivers()) != 1 {
+	video := 0
+	for _, tr := range pc.GetTransceivers() {
+		if tr.Kind() == webrtc.RTPCodecTypeVideo {
+			video++
+		}
+	}
+	if video != 1 {
 		return fail(errors.New("offer must have exactly one video section"))
+	}
+	if err := sess.addAudio(offer); err != nil {
+		return fail(err)
 	}
 	answer, err := pc.CreateAnswer(nil)
 	if err != nil {
@@ -315,6 +335,7 @@ func (c *Session) Close() {
 		if v != nil {
 			v.Close()
 		}
+		c.stopAudio()
 		_ = c.pc.Close()
 	})
 }
@@ -433,7 +454,7 @@ func (c *Session) updateLocked(f bwe.Feedback) {
 	}
 	c.lastUp = f.Now
 	e := c.ctl.Update(f)
-	c.viewer.SetLimit(e)
+	c.viewer.SetLimit(max(e-c.audioRate(f.Now), c.s.cfg.MinBitrate))
 	c.viewer.Report(h264enc.LinkStats{Transport: "webrtc", Preset: c.rates.Preset, Ceiling: c.rates.Ceiling, Estimate: e,
 		Reason: c.ctl.Reason(), SentRate: int(f.Sent), LinkRate: int(c.rate),
 		QueueMs: float64(c.queue.Microseconds()) / 1000, Feedback: f.Now.Sub(c.lastFB) < time.Second, SendMs: c.sendMs})
