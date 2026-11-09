@@ -36,8 +36,17 @@ func Load(certFile, keyFile, dir, hostname string, ips func() []string) (tls.Cer
 	}
 	certFile = filepath.Join(dir, "cert.pem")
 	keyFile = filepath.Join(dir, "key.pem")
-	if c, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil {
-		return c, false, nil
+	certPEM, cerr := os.ReadFile(certFile)
+	keyPEM, kerr := os.ReadFile(keyFile)
+	for _, err := range []error{cerr, kerr} {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return tls.Certificate{}, false, err
+		}
+	}
+	if cerr == nil && kerr == nil {
+		if c, err := tls.X509KeyPair(certPEM, keyPEM); err == nil {
+			return c, false, nil
+		}
 	}
 	var addrs []string
 	if ips != nil {

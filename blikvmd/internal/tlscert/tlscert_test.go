@@ -47,3 +47,20 @@ func TestTornSelfSignedIsReplaced(t *testing.T) {
 		t.Fatalf("the new pair was not kept: created %v, %v", created, err)
 	}
 }
+
+func TestUnreadableSelfSignedIsKept(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	dir := t.TempDir()
+	if _, _, err := Load("", "", dir, "kvm", nil); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "key.pem")
+	if err := os.Chmod(key, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := Load("", "", dir, "kvm", nil); err == nil || created {
+		t.Fatalf("an unreadable key was replaced: created %v, %v", created, err)
+	}
+}
