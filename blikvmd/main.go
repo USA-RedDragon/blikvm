@@ -259,6 +259,9 @@ func serve(args []string) error {
 	if err != nil {
 		return fmt.Errorf("tls: %w", err)
 	}
+	if certs.CustomError != nil {
+		logger.Error("tls", "err", certs.CustomError)
+	}
 	logger.Info("tls certificate", "source", certs.Info().Source, "self_signed_created", created, "sha256", tlscert.Fingerprint(certs.Current()))
 
 	var broker *stream.Broker

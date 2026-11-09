@@ -101,6 +101,12 @@ func TestStore(t *testing.T) {
 	if err != nil || s2.Info().Source != SourceCustom {
 		t.Fatal("custom certificate not loaded after a restart", err)
 	}
+	_, k2 := mkCert(t)
+	os.WriteFile(filepath.Join(dir, "custom", "key.pem"), k2, 0o600)
+	if s4, _, err := Open("", "", dir, "kvm", nil); err != nil || s4.Info().Source != SourceSelfSigned || s4.CustomError == nil {
+		t.Fatalf("a torn custom pair must fall back to self-signed: %v", err)
+	}
+	os.WriteFile(filepath.Join(dir, "custom", "key.pem"), k, 0o600)
 	if _, err := s.SetCustom([]byte("x"), k); err == nil {
 		t.Error("bad upload accepted")
 	}

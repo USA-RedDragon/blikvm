@@ -135,6 +135,10 @@ type Store struct {
 	dir      string
 	hostname string
 	ips      func() []string
+	// CustomError is set when an uploaded certificate exists but cannot be
+	// loaded, for example after a power loss between writing the key and
+	// the certificate. The self-signed certificate is used instead.
+	CustomError error
 }
 
 // MaxPEM is the largest certificate or key file accepted.
@@ -157,7 +161,7 @@ func Open(certFile, keyFile, dir, hostname string, ips func() []string) (*Store,
 		s.set(c, SourceCustom)
 		return s, false, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, false, fmt.Errorf("uploaded certificate in %s: %w", filepath.Join(dir, "custom"), err)
+		s.CustomError = fmt.Errorf("the uploaded certificate in %s is unusable, using the self-signed one: %w", filepath.Join(dir, "custom"), err)
 	}
 	c, created, err := Load("", "", dir, hostname, ips)
 	if err != nil {
