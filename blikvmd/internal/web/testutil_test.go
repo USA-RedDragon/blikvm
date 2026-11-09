@@ -62,7 +62,10 @@ func denied() error { return &helper.Error{Code: helper.CodeDenied, Msg: "wrong 
 func (f *fakeHelper) Call(_ context.Context, op string, args any, file *os.File, out any) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	raw, _ := json.Marshal(args)
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return err
+	}
 	f.ops = append(f.ops, op)
 	f.args[op] = raw
 	if err := f.failNext; err != nil {
@@ -73,7 +76,10 @@ func (f *fakeHelper) Call(_ context.Context, op string, args any, file *os.File,
 		if out == nil {
 			return nil
 		}
-		b, _ := json.Marshal(v)
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
 		return json.Unmarshal(b, out)
 	}
 	var pw helper.Password

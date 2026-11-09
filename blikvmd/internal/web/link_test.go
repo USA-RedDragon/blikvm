@@ -272,7 +272,10 @@ func runLinkClient(t *testing.T, v *videoEnv, length time.Duration, schedule fun
 		windowMin = time.Hour
 		mu.Unlock()
 		if len(fb) > 0 {
-			b, _ := json.Marshal(map[string]any{"t": "fb", "f": fb})
+			b, err := json.Marshal(map[string]any{"t": "fb", "f": fb})
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := c.Write(ctx, websocket.MessageText, b); err != nil {
 				t.Fatal(err)
 			}

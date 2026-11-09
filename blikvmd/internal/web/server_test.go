@@ -121,7 +121,10 @@ func (e *env) do(t *testing.T, method, path, csrf string, body any, hdr map[stri
 	if b, ok := body.([]byte); ok {
 		r = bytes.NewReader(b)
 	} else if body != nil {
-		b, _ := json.Marshal(body)
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
 		r = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(t.Context(), method, e.srv.URL+path, r)
@@ -151,7 +154,11 @@ func (e *env) login(t *testing.T) string {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login: %d %v", resp.StatusCode, m)
 	}
-	return m["csrf"].(string)
+	csrf, ok := m["csrf"].(string)
+	if !ok {
+		t.Fatalf("login: no CSRF token in %v", m)
+	}
+	return csrf
 }
 
 func TestSetupModeServesOnlySetup(t *testing.T) {
@@ -172,7 +179,10 @@ func TestSetupModeServesOnlySetup(t *testing.T) {
 	}
 	resp, m := e.do(t, "GET", "/api/setup", "", nil, nil)
 	code := e.s.SetupCode()
-	raw, _ := json.Marshal(m)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if resp.StatusCode != http.StatusOK || m["required"] != true || code == "" || strings.Contains(string(raw), code) {
 		t.Fatalf("setup info %d %s (code %q)", resp.StatusCode, raw, code)
 	}
@@ -389,7 +399,10 @@ func TestLoginAndCookie(t *testing.T) {
 	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
-	csrf := m["csrf"].(string)
+	csrf, ok := m["csrf"].(string)
+	if !ok {
+		t.Fatalf("login: no CSRF token in %v", m)
+	}
 	if resp, _ := e.do(t, "POST", "/api/logout", csrf, nil, nil); resp.StatusCode != http.StatusOK {
 		t.Fatal("logout")
 	}
@@ -488,7 +501,8 @@ func TestMSDFlow(t *testing.T) {
 		t.Fatalf("delete attached %d", resp.StatusCode)
 	}
 	resp, m = e.do(t, "GET", "/api/msd", "", nil, nil)
-	if resp.StatusCode != 200 || len(m["images"].([]any)) != 1 || m["attached"] == nil {
+	images, ok := m["images"].([]any)
+	if resp.StatusCode != http.StatusOK || !ok || len(images) != 1 || m["attached"] == nil {
 		t.Fatalf("list %v", m)
 	}
 	if resp, _ := e.do(t, "POST", "/api/msd/eject", csrf, nil, nil); resp.StatusCode != http.StatusOK || e.lun.file != "" {
@@ -566,7 +580,7 @@ func TestWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.CloseNow()
+	defer func() { _ = c.CloseNow() }()
 	_, data, err := c.Read(ctx)
 	if err != nil || !strings.Contains(string(data), `"t":"status"`) {
 		t.Fatalf("first message %s %v", data, err)
@@ -590,7 +604,9 @@ func TestWebSocket(t *testing.T) {
 			ID       uint32 `json:"id"`
 			ServerUS int64  `json:"server_us"`
 		}
-		json.Unmarshal(data, &m)
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatalf("decode %s: %v", data, err)
+		}
 		if m.T != "pong" {
 			continue
 		}

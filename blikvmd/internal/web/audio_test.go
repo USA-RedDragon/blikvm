@@ -55,7 +55,7 @@ func TestAudioWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.CloseNow()
+	defer func() { _ = c.CloseNow() }()
 	m, _ := next(t, ctx, c)
 	if m["t"] != "hello" || m["rate"] != 48000.0 || m["header_len"] != float64(AudioHeaderLen) {
 		t.Fatalf("hello %v", m)

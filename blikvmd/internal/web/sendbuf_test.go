@@ -20,7 +20,7 @@ func TestSetSendBuffer(t *testing.T) {
 		if err == nil {
 			defer c.Close()
 			b := make([]byte, 1)
-			c.Read(b)
+			_, _ = c.Read(b)
 		}
 	}()
 	var d net.Dialer
@@ -32,9 +32,22 @@ func TestSetSendBuffer(t *testing.T) {
 	if !setSendBuffer(tls.Client(raw, &tls.Config{}), StreamSendBuffer) {
 		t.Fatal("TLS connection not unwrapped")
 	}
-	sc, _ := raw.(*net.TCPConn).SyscallConn()
+	tc, ok := raw.(*net.TCPConn)
+	if !ok {
+		t.Fatalf("dialed a %T, want *net.TCPConn", raw)
+	}
+	sc, err := tc.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var got int
-	sc.Control(func(fd uintptr) { got, _ = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_SNDBUF) })
+	var gerr error
+	if err := sc.Control(func(fd uintptr) { got, gerr = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_SNDBUF) }); err != nil {
+		t.Fatal(err)
+	}
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
 	if got != 2*StreamSendBuffer {
 		t.Fatalf("SO_SNDBUF %d, want %d", got, 2*StreamSendBuffer)
 	}

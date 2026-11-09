@@ -38,7 +38,8 @@ func TestSettingsNeedLoginAndCSRF(t *testing.T) {
 		}
 	}
 	resp, m := e.do(t, "GET", "/api/settings", "", nil, nil)
-	if resp.StatusCode != 200 || m["admin_user"] != "admin" || len(m["regions"].([]any)) != 250 {
+	regions, ok := m["regions"].([]any)
+	if resp.StatusCode != http.StatusOK || m["admin_user"] != "admin" || !ok || len(regions) != 250 {
 		t.Fatalf("%d %v", resp.StatusCode, m)
 	}
 	if resp, _ := e.do(t, "PUT", "/api/settings/region", csrf, map[string]any{"region": "DE", "x": 1}, nil); resp.StatusCode != http.StatusBadRequest {

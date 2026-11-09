@@ -54,7 +54,7 @@ func TestStatusSocketEndsAfterLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.CloseNow()
+	defer func() { _ = c.CloseNow() }()
 	if _, _, err := c.Read(ctx); err != nil {
 		t.Fatal(err)
 	}

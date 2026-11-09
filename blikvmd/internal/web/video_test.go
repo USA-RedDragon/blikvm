@@ -87,7 +87,7 @@ func (v *videoEnv) dial(t *testing.T, csrf string) (*websocket.Conn, context.Con
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { c.CloseNow() })
+	t.Cleanup(func() { _ = c.CloseNow() })
 	c.SetReadLimit(16 << 20)
 	return c, ctx
 }
@@ -112,7 +112,10 @@ func (v *videoEnv) send(s *chanSub, variant int) {
 
 func sendJSON(t *testing.T, ctx context.Context, c *websocket.Conn, m any) {
 	t.Helper()
-	b, _ := json.Marshal(m)
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Write(ctx, websocket.MessageText, b); err != nil {
 		t.Fatal(err)
 	}
@@ -180,8 +183,12 @@ func picture(t *testing.T, img []byte) h264test.Frame {
 	if err != nil {
 		t.Fatal(err)
 	}
+	yc, ok := m.(*image.YCbCr)
+	if !ok {
+		t.Fatalf("decoded a %T, want *image.YCbCr", m)
+	}
 	pic := h264.NewPicture(64, 48)
-	ve.ToPicture(m.(*image.YCbCr), pic)
+	ve.ToPicture(yc, pic)
 	return h264test.Frame{Y: pic.Y, Cb: pic.Cb, Cr: pic.Cr}
 }
 
@@ -206,21 +213,14 @@ func TestVideoWSWebCodecs(t *testing.T) {
 	if cfg["t"] != "config" || cfg["format"] != "annexb" || cfg["codec"] != "avc1.4D0029" || cfg["width"] != float64(64) {
 		t.Fatalf("config %v", cfg)
 	}
-	avcc, _ := base64.StdEncoding.DecodeString(cfg["avcc"].(string))
+	avccB64, ok := cfg["avcc"].(string)
+	if !ok {
+		t.Fatalf("config without avcC: %v", cfg)
+	}
+	avcc, _ := base64.StdEncoding.DecodeString(avccB64)
 	if len(avcc) < 8 || avcc[1] != 77 {
 		t.Fatalf("avcC % x", avcc)
 	}
-	var stream []byte
-	var seq uint32
-	for i := 0; i < 8; i++ {
-		if i == 5 {
-			sendJSON(t, ctx, c, map[string]any{"t": "keyframe"})
-			time.Sleep(30 * time.Millisecond)
-		}
-		if i > 0 {
-			v.send(s, i%6)
-		}
-		_, f := next(t, ctx, c)
 	stream, seq := readWebCodecsFrames(t, ctx, c, v, s)
 	got := h264test.Decode(t, stream, 64, 48)
 	if len(got) != 8 {
@@ -254,6 +254,17 @@ func TestVideoWSWebCodecs(t *testing.T) {
 // sequence number.
 func readWebCodecsFrames(t *testing.T, ctx context.Context, c *websocket.Conn, v *videoEnv, s *chanSub) ([]byte, uint32) {
 	t.Helper()
+	var stream []byte
+	var seq uint32
+	for i := 0; i < 8; i++ {
+		if i == 5 {
+			sendJSON(t, ctx, c, map[string]any{"t": "keyframe"})
+			time.Sleep(30 * time.Millisecond)
+		}
+		if i > 0 {
+			v.send(s, i%6)
+		}
+		_, f := next(t, ctx, c)
 		if len(f) != VideoHeaderLen || f[0] != VideoFrameVersion {
 			t.Fatalf("frame header % x", f[:min(len(f), 24)])
 		}
@@ -323,7 +334,9 @@ func TestVideoWSWebRTC(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pc.Close()
-	pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
+	if _, err := pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+		t.Fatal(err)
+	}
 	idr := make(chan struct{}, 1)
 	pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		var dep codecs.H264Packet
@@ -346,13 +359,18 @@ func TestVideoWSWebRTC(t *testing.T) {
 			}
 		}
 	})
-	offer, _ := pc.CreateOffer(nil)
-	pc.SetLocalDescription(offer)
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pc.SetLocalDescription(offer); err != nil {
+		t.Fatal(err)
+	}
 	pc.OnICECandidate(func(cand *webrtc.ICECandidate) {
 		if cand != nil {
 			init := cand.ToJSON()
 			b, _ := json.Marshal(map[string]any{"t": "candidate", "candidate": init})
-			c.Write(ctx, websocket.MessageText, b)
+			_ = c.Write(ctx, websocket.MessageText, b)
 		}
 	})
 	sendJSON(t, ctx, c, map[string]any{"t": "offer", "sdp": pc.LocalDescription().SDP})
@@ -360,7 +378,11 @@ func TestVideoWSWebRTC(t *testing.T) {
 	if m["t"] != "answer" {
 		t.Fatalf("answer: %v", m)
 	}
-	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: m["sdp"].(string)}); err != nil {
+	sdp, ok := m["sdp"].(string)
+	if !ok {
+		t.Fatalf("answer without SDP: %v", m)
+	}
+	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: sdp}); err != nil {
 		t.Fatal(err)
 	}
 	s := v.sub(t)
