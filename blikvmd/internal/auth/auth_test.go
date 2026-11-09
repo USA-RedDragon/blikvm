@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock/clocktest"
 )
 
 func TestSessions(t *testing.T) {
@@ -204,5 +206,22 @@ func TestSessionsPersist(t *testing.T) {
 	os.WriteFile(p, []byte("not json"), 0o600)
 	if err := NewSessions(time.Hour, time.Hour).Persist(p); err == nil {
 		t.Fatal("corrupt file accepted")
+	}
+}
+
+func TestLoadedSessionIgnoresWallClockStep(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "sessions.json")
+	a := NewSessions(time.Hour, 3*time.Hour)
+	if err := a.Persist(p); err != nil {
+		t.Fatal(err)
+	}
+	tok, _ := a.Create("admin", "hash1")
+	b := NewSessions(time.Hour, 3*time.Hour)
+	if err := b.Persist(p); err != nil {
+		t.Fatal(err)
+	}
+	b.now = func() time.Time { return clocktest.StepWall(time.Now(), 2*time.Hour) }
+	if _, ok := b.Get(tok); !ok {
+		t.Fatal("a 2 h step of the wall clock after a restart expired the session")
 	}
 }

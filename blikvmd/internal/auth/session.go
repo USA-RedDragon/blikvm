@@ -71,6 +71,17 @@ func (s *Sessions) Create(user, cred string) (string, *Session) {
 	return tok, sess
 }
 
+// onClock gives the wall clock times of a session loaded from the file a
+// monotonic reading taken at now, so a later step of the wall clock does
+// not change how old the session looks.
+func (sess *Session) onClock(now time.Time) {
+	if now.Round(0) == now {
+		return
+	}
+	sess.Created = now.Add(sess.Created.Sub(now))
+	sess.seen = now.Add(sess.seen.Sub(now))
+}
+
 func (s *Sessions) expired(sess *Session, now time.Time) bool {
 	return now.Sub(sess.seen) > s.idle || now.Sub(sess.Created) > s.max
 }

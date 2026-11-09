@@ -48,6 +48,7 @@ func (s *Sessions) Persist(path string) error {
 			continue
 		}
 		sess := &Session{User: v.User, CSRF: v.CSRF, Created: v.Created, seen: v.Seen, cred: cb}
+		sess.onClock(now)
 		if !ValidUser(sess.User) || sess.CSRF == "" || s.expired(sess, now) {
 			continue
 		}
