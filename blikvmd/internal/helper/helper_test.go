@@ -26,12 +26,14 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+func quiet() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-type exitErr int
+const testPassword = "correct horse"
 
-func (e exitErr) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
-func (e exitErr) ExitCode() int { return int(e) }
+type exitCodeError int
+
+func (e exitCodeError) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+func (e exitCodeError) ExitCode() int { return int(e) }
 
 // fakeOS records commands. cryptpw "hashes" with SHA-256 and unix_chkpwd
 // compares against the hash in the shadow file, like the real tools.
@@ -71,7 +73,7 @@ func (f *fakeOS) Run(ctx context.Context, stdin []byte, name string, args ...str
 				return nil, nil
 			}
 		}
-		return nil, exitErr(7)
+		return nil, exitCodeError(7)
 	case "cryptpw":
 		return []byte(fakeHash(string(stdin)) + "\n"), nil
 	}
@@ -135,7 +137,7 @@ func newEnv(t *testing.T) *env {
 	if err := os.Symlink(filepath.Join(root, ShadowFile), filepath.Join(root, EtcShadow)); err != nil {
 		t.Fatal(err)
 	}
-	e.h = New(Paths{Root: root}, e.os, quiet)
+	e.h = New(Paths{Root: root}, e.os, quiet())
 	e.h.now = func() time.Time { return e.clock }
 	e.h.afterFunc = func(d time.Duration, f func()) stopper { e.timer = &fakeTimer{fn: f}; return e.timer }
 	if err := e.h.EnsureShadow(); err != nil {
@@ -155,7 +157,11 @@ func (e *env) call(op string, args any, out any) (Response, func()) {
 	e.t.Helper()
 	var raw json.RawMessage
 	if args != nil {
-		raw, _ = json.Marshal(args)
+		b, err := json.Marshal(args)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		raw = b
 	}
 	resp, after := e.h.Handle(context.Background(), Request{Op: op, Args: raw}, nil)
 	if resp.OK && out != nil {
@@ -184,9 +190,9 @@ func (e *env) fails(op string, args any, code string) Response {
 	return resp
 }
 
-func (e *env) setPassword(pw string) {
+func (e *env) setPassword() {
 	e.t.Helper()
-	e.ok(OpSetInitial, SetInitialArgs{Password: pw}, nil)
+	e.ok(OpSetInitial, SetInitialArgs{Password: testPassword}, nil)
 }
 
 func TestShadowAndAuth(t *testing.T) {
@@ -214,7 +220,7 @@ func TestShadowAndAuth(t *testing.T) {
 
 	e.fails(OpSetInitial, SetInitialArgs{Password: "short"}, CodeInvalid)
 	e.fails(OpSetInitial, SetInitialArgs{Password: "good password\nadmin:x"}, CodeInvalid)
-	e.setPassword("correct horse")
+	e.setPassword()
 	if !e.os.took("cryptpw -m sha512") || !strings.Contains(e.read(ShadowFile), "admin:"+fakeHash("correct horse")+":") {
 		t.Fatalf("password not set with cryptpw:\n%s", e.read(ShadowFile))
 	}
@@ -413,7 +419,7 @@ func TestNetworkConfirmRevert(t *testing.T) {
 	}
 
 	e.ok(OpSetNetwork, SetNetworkArgs{Network: sysconf.Network{Mode: sysconf.ModeDHCP}}, nil)
-	h2 := New(Paths{Root: e.root}, e.os, quiet)
+	h2 := New(Paths{Root: e.root}, e.os, quiet())
 	if err := h2.Boot(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +434,7 @@ func TestNetworkConfirmRevert(t *testing.T) {
 func TestResumePending(t *testing.T) {
 	e := newEnv(t)
 	e.ok(OpSetNetwork, SetNetworkArgs{Network: sysconf.Network{Hostname: "x", Mode: sysconf.ModeDHCP}}, nil)
-	h2 := New(Paths{Root: e.root}, e.os, quiet)
+	h2 := New(Paths{Root: e.root}, e.os, quiet())
 	var fired func()
 	h2.afterFunc = func(d time.Duration, f func()) stopper { fired = f; return &fakeTimer{} }
 	h2.Start(context.Background())
@@ -441,7 +447,7 @@ func TestResumePending(t *testing.T) {
 	}
 }
 
-func edKey(t *testing.T, comment string) string {
+func edKey(comment string) string {
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	sp, _ := ssh.NewPublicKey(pub)
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sp))) + " " + comment
@@ -449,7 +455,7 @@ func edKey(t *testing.T, comment string) string {
 
 func TestSSHAndKeys(t *testing.T) {
 	e := newEnv(t)
-	e.setPassword("correct horse")
+	e.setPassword()
 	e.fails(OpSetSSH, SetSSHArgs{SSH: sysconf.SSH{Disabled: true}, Password: Password{Current: "bad"}}, CodeDenied)
 	e.clock = e.clock.Add(time.Minute)
 	after := e.ok(OpSetSSH, SetSSHArgs{SSH: sysconf.SSH{Disabled: true}, Password: Password{Current: "correct horse"}}, nil)
@@ -467,7 +473,7 @@ func TestSSHAndKeys(t *testing.T) {
 		t.Error("sshd fragment kept for the default")
 	}
 
-	k1, k2 := edKey(t, "one"), edKey(t, "two")
+	k1, k2 := edKey("one"), edKey("two")
 	e.fails(OpAddKey, AddKeyArgs{Key: "nonsense", Password: Password{Current: "correct horse"}}, CodeInvalid)
 	e.ok(OpAddKey, AddKeyArgs{Key: k1, Password: Password{Current: "correct horse"}}, nil)
 	e.fails(OpAddKey, AddKeyArgs{Key: k1, Password: Password{Current: "correct horse"}}, CodeInvalid)
@@ -549,7 +555,7 @@ func TestAfterOutlivesRequest(t *testing.T) {
 
 func TestFactoryReset(t *testing.T) {
 	e := newEnv(t)
-	e.setPassword("correct horse")
+	e.setPassword()
 	e.fails(OpFactoryReset, FactoryResetArgs{Password: Password{Current: "correct horse"}, Confirm: "yes"}, CodeInvalid)
 	if _, err := os.Stat(e.path(FactoryMarker)); err == nil {
 		t.Fatal("marker written without the confirm word")
@@ -586,14 +592,16 @@ func mkTar(t *testing.T, es []entry) []byte {
 			t.Fatal(err)
 		}
 		if typ == tar.TypeReg {
-			tw.Write(e.data)
+			if _, err := tw.Write(e.data); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	tw.Close()
 	return b.Bytes()
 }
 
-func bundle(t *testing.T) []entry {
+func bundle() []entry {
 	sq := append([]byte("hsqs"), make([]byte, 4000)...)
 	img := make([]byte, 4096)
 	copy(img[56:], "ARM\x64")
@@ -607,7 +615,7 @@ func bundle(t *testing.T) []entry {
 func TestExtractBundle(t *testing.T) {
 	free := func() int64 { return 1 << 30 }
 	dir := filepath.Join(t.TempDir(), "update")
-	if err := ExtractBundle(bytes.NewReader(mkTar(t, bundle(t))), dir, free); err != nil {
+	if err := ExtractBundle(bytes.NewReader(mkTar(t, bundle())), dir, free); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := os.Stat(dir); st.Mode().Perm() != 0o700 {
@@ -634,26 +642,30 @@ func TestExtractBundle(t *testing.T) {
 		if mut == nil {
 			data = []byte("this is not a tar file at all, just text that goes on for a while........................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................")
 		} else {
-			data = mkTar(t, mut(bundle(t)))
+			data = mkTar(t, mut(bundle()))
 		}
 		if err := ExtractBundle(bytes.NewReader(data), dir, free); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if err := ExtractBundle(bytes.NewReader(mkTar(t, bundle(t))), dir, func() int64 { return 1000 }); err == nil {
+	if err := ExtractBundle(bytes.NewReader(mkTar(t, bundle())), dir, func() int64 { return 1000 }); err == nil {
 		t.Error("no free space check")
 	}
 }
 
 func TestUpdateInstall(t *testing.T) {
 	e := newEnv(t)
-	e.setPassword("correct horse")
+	e.setPassword()
 	f, err := os.Create(filepath.Join(e.root, "upload.tar"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Write(mkTar(t, bundle(t)))
-	f.Seek(0, 0)
+	if _, err := f.Write(mkTar(t, bundle())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
 	e.h.freeBytesFn = func() int64 { return 1 << 30 }
 	resp, _ := e.h.Handle(context.Background(), Request{Op: OpUpdateInstall, Args: json.RawMessage(`{"current_password":"correct horse"}`)}, f)
 	if !resp.OK {
@@ -678,6 +690,19 @@ func TestUpdateInstall(t *testing.T) {
 	}
 }
 
+// serve runs srv until ctx ends and fails the test if Serve fails. The test
+// must end ctx before its cleanups run.
+func serve(t *testing.T, ctx context.Context, srv *Server, ln *net.UnixListener) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ln) }()
+	t.Cleanup(func() {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+}
+
 func TestServerSocket(t *testing.T) {
 	e := newEnv(t)
 	sock := filepath.Join(e.root, "run", "helper.sock")
@@ -691,7 +716,7 @@ func TestServerSocket(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srv := &Server{H: e.h, AllowUID: []int{os.Getuid()}}
-	go srv.Serve(ctx, ln)
+	serve(t, ctx, srv, ln)
 	c := &Client{Path: sock}
 	var st AuthState
 	if err := c.Call(ctx, OpAuthState, nil, nil, &st); err != nil || st.User != "admin" {
@@ -708,11 +733,14 @@ func TestServerSocket(t *testing.T) {
 		t.Error("a file was accepted for an op that takes none")
 	}
 
-	raw, err := net.Dial("unix", sock)
+	var d net.Dialer
+	raw, err := d.DialContext(ctx, "unix", sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw.Write([]byte(strings.Repeat("x", MaxRequest+10)))
+	if _, err := raw.Write([]byte(strings.Repeat("x", MaxRequest+10))); err != nil {
+		t.Fatal(err)
+	}
 	b, _ := io.ReadAll(raw)
 	if !strings.Contains(string(b), "too long") {
 		t.Errorf("long request: %s", b)
@@ -725,7 +753,7 @@ func TestServerSocket(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		go (&Server{H: e.h}).Serve(ctx, ln2)
+		serve(t, ctx, &Server{H: e.h}, ln2)
 		if err := (&Client{Path: sock2}).Call(ctx, OpAuthState, nil, nil, &st); err == nil {
 			t.Error("a peer that is not allowed got an answer")
 		}
@@ -756,7 +784,7 @@ func TestRunDirStaysOpen(t *testing.T) {
 
 func TestBackoffParallel(t *testing.T) {
 	e := newEnv(t)
-	e.setPassword("correct horse")
+	e.setPassword()
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	codes := map[string]int{}
@@ -872,7 +900,7 @@ func TestBootConvertsPendingJSON(t *testing.T) {
 	e.ok(OpSetNetwork, SetNetworkArgs{Network: sysconf.Network{Mode: sysconf.ModeStatic, Address: "10.0.2.15", Prefix: 24}}, nil)()
 	os.Remove(e.path(PendingFile))
 	write(t, e.path(LegacyPendingFile), `{"previous":{"hostname":"","mode":"dhcp"},"next":{"hostname":"","mode":"static","address":"10.0.2.15","prefix":24},"deadline":"2026-11-08T12:01:00Z","applied":"2026-11-08T12:00:00Z"}`, 0o600)
-	h2 := New(Paths{Root: e.root}, e.os, quiet)
+	h2 := New(Paths{Root: e.root}, e.os, quiet())
 	if err := h2.Boot(context.Background()); err != nil {
 		t.Fatal(err)
 	}
