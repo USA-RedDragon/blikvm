@@ -61,5 +61,6 @@ func setupAudio(c config.Config, logger *slog.Logger) *audio.Hub {
 		log.Info("audio opened", "device", pcm, "period_frames", per, "buffer_frames", buf)
 		return alsaSource{cp}, nil
 	}
+	log.Info("audio enabled", "opus", audio.OpusLibrary, "bitrate", opt.Bitrate, "frame", opt.Frame)
 	return audio.NewHub(open, audio.NewOpus, opt, log)
 }

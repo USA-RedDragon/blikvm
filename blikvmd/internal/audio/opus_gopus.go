@@ -1,3 +1,5 @@
+//go:build !cgo
+
 package audio
 
 import (
@@ -6,11 +8,16 @@ import (
 	"github.com/thesyncim/gopus"
 )
 
-// opusEncoder adapts gopus. It uses the restricted low-delay application
-// (CELT only, 2.5 ms look-ahead) with VBR.
+// OpusLibrary names the Opus encoder this build uses.
+const OpusLibrary = "gopus (pure Go, for development builds)"
+
+// opusEncoder adapts gopus, the pure Go encoder that builds without cgo
+// use. It takes about twice the CPU time of libopus on the H616, so
+// release builds use libopus. Settings are those of the libopus build.
 type opusEncoder struct{ e *gopus.Encoder }
 
-// NewOpus returns an Opus encoder for the options.
+// NewOpus returns an Opus encoder for the options: the restricted
+// low-delay application (CELT only, 2.5 ms look-ahead) with VBR.
 func NewOpus(o Options) (Encoder, error) {
 	o.defaults()
 	e, err := gopus.NewEncoder(gopus.EncoderConfig{SampleRate: o.Rate, Channels: o.Channels, Application: gopus.ApplicationLowDelay})
