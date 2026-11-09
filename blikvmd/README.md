@@ -4,20 +4,20 @@ blikvmd is a KVM-over-IP daemon for the BliKVM v4 (MangoPi MCore, Allwinner H616
 
 ## What it does
 
-- Video: captures MJPEG from the HDMI capture chip (MacroSilicon MS2131, UVC) with native V4L2 mmap capture and sends the frames to browsers without re-encoding, as a multipart MJPEG stream and as single snapshots. The capture runs only while at least one viewer or snapshot request is active, and stops `video.idle_stop` after the last viewer leaves. Identical consecutive frames can be dropped to save bandwidth.
+- Video: captures MJPEG from the HDMI capture chip (MacroSilicon MS2131, UVC) with native V4L2 mmap capture and sends the frames to browsers without re-encoding, as a multipart MJPEG stream and as single snapshots. The capture runs only while at least one viewer or snapshot request is active, and stops `video.idle-stop` after the last viewer leaves. Identical consecutive frames can be dropped to save bandwidth.
 - Audio: captures the HDMI audio from the capture chip's USB audio interface (48 kHz stereo) with native ALSA ioctls, encodes it to Opus, and sends it to browsers that turn audio on. See [Audio](#audio).
 - H.264 video: in addition to MJPEG (the "full quality" mode), blikvmd can encode the captured frames to H.264 with the H616 video engine and send them over a WebSocket for WebCodecs or over WebRTC. See [H.264 video](#h264-video).
 - Keyboard and mouse: creates a USB gadget through configfs with a boot keyboard, an absolute mouse, an optional relative mouse, and a mass storage function. The browser sends input over a WebSocket. Keys are mapped from `KeyboardEvent.code` to HID usages, so the result does not depend on the browser's keyboard layout. The host's Num, Caps and Scroll Lock LEDs are shown in the UI. Text can be typed into the host as keystrokes for the keyboard layout that the host uses (see [Paste](#paste)). A key press, click or paste wakes a host that suspended USB (see [Remote wakeup](#remote-wakeup)).
 - Virtual media: stores images in a data directory. Upload, list, delete, and attach an image as a read-only CD-ROM or as a disk (read-only or read-write). Eject.
 - ATX: short press and long press of the power button, reset, and the power and disk LED state. The UI asks for confirmation before each press, and the API refuses requests without `"confirm": true`.
 - Front screen: shows host name, IP address, CPU temperature, uptime, load, memory, number of stream viewers, USB state, and the host power LED on the 240x240 panel. While no password is set it shows the setup view instead: the URL to open and the setup code, with a bar that shrinks until the code changes.
-- Front buttons. The upper button (KEY_DISPLAYTOGGLE) turns the screen on and off; in the setup view the screen comes back on after 30 seconds or when the code changes. A short press of the lower button (KEY_INFO) shows the IPv4 address and a QR code of the web UI URL for 10 seconds. Holding the lower button for 0.5 seconds shows "Hold to reboot" with a bar that fills over 5 seconds; releasing early cancels. When the bar is full, "Rebooting in 5" counts down, and either button cancels. Then blikvmd writes `reboot` to the FIFO `screen.reboot_request` (default `/run/blikvm/reboot`), which the root helper `blikvm-reboot` reads before it runs `/sbin/reboot`; this lets blikvmd run without root. If that FIFO does not exist, blikvmd runs `screen.reboot_command` instead (default `/sbin/reboot`, which stops the services cleanly). `screen.reboot = "dry-run"` shows the views without rebooting, and `"disabled"` turns the gesture off. The screen turns on for these views even if it was switched off.
+- Front buttons. The upper button (KEY_DISPLAYTOGGLE) turns the screen on and off; in the setup view the screen comes back on after 30 seconds or when the code changes. A short press of the lower button (KEY_INFO) shows the IPv4 address and a QR code of the web UI URL for 10 seconds. Holding the lower button for 0.5 seconds shows "Hold to reboot" with a bar that fills over 5 seconds; releasing early cancels. When the bar is full, "Rebooting in 5" counts down, and either button cancels. Then blikvmd writes `reboot` to the FIFO `screen.reboot-request` (default `/run/blikvm/reboot`), which the root helper `blikvm-reboot` reads before it runs `/sbin/reboot`; this lets blikvmd run without root. If that FIFO does not exist, blikvmd runs `screen.reboot-command` instead (default `/sbin/reboot`, which stops the services cleanly). `screen.reboot: dry-run` shows the views without rebooting, and `disabled` turns the gesture off. The screen turns on for these views even if it was switched off.
 
 The fan, buzzer and activity LED are handled by kernel drivers. blikvmd does not touch them.
 
 ## Build
 
-The top level `build.sh` builds blikvmd with the rest of the stack and copies `out/blikvmd` and `out/blikvmd.example.toml`. To build only blikvmd:
+The top level `build.sh` builds blikvmd with the rest of the stack and copies `out/blikvmd`. To build only blikvmd:
 
 ```sh
 docker build -t blikvmd blikvmd
@@ -34,6 +34,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o bli
 go test ./...
 ```
 
+`main.go` only builds the commands from `cmd/` (cobra) with the configuration loader from `internal/config` ([configulator](https://github.com/USA-RedDragon/configulator) v2, YAML through goccy/go-yaml) and runs them; `-ldflags "-X main.version=... -X main.commit=..."` sets the version. `internal/server` builds the daemon from the configuration, and `internal/system` holds the root-side commands. After a change to the `Config` struct, run `go generate ./internal/config`: it writes `config_configulator.go` and `override.example.yaml`.
+
 A `CGO_ENABLED=0` build uses gopus, a pure Go Opus encoder, instead of libopus. It gives the same quality but takes about 1.8 times the CPU time on the H616 (10.6% of a core instead of 6.0% at the default settings), so use it for development only; the log line `audio enabled` names the encoder. With cgo on a PC, the tests use the system libopus (`pkg-config opus`).
 
 The tests run on any Linux PC. Hardware is behind interfaces with fakes in the tests.
@@ -44,7 +46,7 @@ The tests run on any Linux PC. Hardware is behind interfaces with fakes in the t
 blikvmd serve                  # run the daemon (the default command)
 blikvmd probe                  # list capture devices and their MJPEG modes
 blikvmd atx-release            # drive the ATX button lines low and exit
-blikvmd gadget-up -owner blikvmd   # as root: create and bind the USB gadget for a non-root daemon
+blikvmd gadget-up --owner blikvmd  # as root: create and bind the USB gadget for a non-root daemon
 blikvmd gadget-down            # as root: remove the USB gadget
 blikvmd helper                 # as root: the settings helper on /run/blikvm/helper.sock
 blikvmd system boot            # as root: apply the saved settings at boot
@@ -52,7 +54,7 @@ blikvmd system import-keys F   # as root: add the SSH keys in F to the admin key
 blikvmd version
 ```
 
-All commands take `-config <path>` (default `/etc/blikvmd/config.toml`). `serve` also takes `-debug`. Logs go to stderr.
+`blikvmd --help` and `blikvmd <command> --help` list the commands and flags. Every configuration key is also a flag (`--video.fps 20`) and an environment variable (`BLIKVMD_VIDEO_FPS=20`), see [Configuration](#configuration). Logs go to stderr as text from [tint](https://github.com/lmittmann/tint), at the level of `log-level`. They have color only on a terminal and never when `NO_COLOR` is set to a value that is not empty (see https://no-color.org). The init scripts set `NO_COLOR=1`.
 
 ### First-run setup
 
@@ -70,52 +72,81 @@ blikvmd must run as root: it writes configfs, the GPIO character device, the fra
 
 ## Configuration
 
-One TOML file, by default `/etc/blikvmd/config.toml`. Every key is optional. If the file does not exist at the default path, blikvmd uses the defaults. Unknown keys are an error. `config.example.toml` lists every key with its default and an explanation.
+Users change settings in the web UI. There is no configuration file to edit: the defaults are built into blikvmd, and the Settings page stores its changes in `/data/system/settings.yaml` through the root helper.
+
+blikvmd builds its configuration from these layers. Each one overrides the ones before it:
+
+1. The built-in defaults (the `default` tags in `internal/config/config.go`).
+2. The override file, a tool for development and tests: `/data/system/blikvmd-override.yaml` if it exists, or the file given with `--config <path>` (which must exist). It is YAML with the same keys as the defaults. `override.example.yaml` lists every key with its default and an explanation; `go generate ./internal/config` writes it.
+3. Environment variables: `BLIKVMD_` and the key in capitals with `_` for `.` and `-`, for example `BLIKVMD_VIDEO_H264_FRAME_TRANSFER=12ms`.
+4. Flags: `--` and the key, for example `--video.h264.frame-transfer 12ms`.
+5. The device and advanced settings from the web UI, in `/data/system/settings.yaml`.
+
+The web UI comes last so that a change a user makes always takes effect, and its "Default" choice means the value of the layers below it. The override file, the environment and the flags set the values that the web UI does not offer, and the starting values of the ones it does. The override file lives in `/data/system`, which only root can write, because `gadget-up` and `gadget-down` read it as root.
+
+Unknown keys and values of the wrong type are errors in every file: blikvmd names the key, line and column. An error in the override file stops blikvmd. An error in `settings.yaml` is logged at ERROR level (`ignoring the saved device and advanced settings; using the defaults for them`) and blikvmd starts with the layers below it.
+
+Durations are written like `500ms`, `3s` or `12h`. USB IDs are numbers; YAML also takes hex such as `0x1d6b`, environment variables and flags take decimal only.
 
 Important keys:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `data_dir` | `/var/lib/blikvmd` | State directory |
+| `log-level` | `info` | `debug`, `info`, `warn` or `error` |
+| `data-dir` | `/var/lib/blikvmd` | State directory |
 | `server.listen` | `:443` | HTTPS listen address |
-| `server.http_redirect` | `:80` | Plain HTTP address that only redirects to HTTPS; empty turns it off |
+| `server.http-redirect` | `:80` | Plain HTTP address that only redirects to HTTPS; empty turns it off |
 | `tls.cert`, `tls.key` | empty | PEM certificate and key. Empty means self-signed |
 | `video.width`, `video.height` | 1920, 1080 | Capture size |
-| `video.capture_fps` | 0 | Rate asked of the device; 0 is the highest it offers at the size (50 at 1080p). A frame takes about one capture period to cross USB, so a faster capture means fresher frames |
+| `video.capture-fps` | 0 | Rate asked of the device; 0 is the highest it offers at the size (50 at 1080p). A frame takes about one capture period to cross USB, so a faster capture means fresher frames |
 | `video.fps` | 30 | Most frames a second sent to a viewer; the newest frame is sent at each slot. 0 sends as many as the viewer's connection carries |
-| `video.drop_same_frames` | 30 | Drop up to N identical frames in a row; 0 sends all |
+| `video.drop-same-frames` | 30 | Drop up to N identical frames in a row; 0 sends all |
 | `video.h264.enabled` | true | Offer H.264 next to MJPEG |
 | `video.h264.engine` | `ve` | `ve` (H616 video engine) or `soft` (software stand-in for development) |
 | `video.h264.profile` | `main` | `main` (CABAC) or `baseline` (Constrained Baseline, CAVLC) |
 | `video.h264.preset` | `default` | Preset of a viewer that does not ask for one |
-| `video.h264.presets` | `default` 0, `low` 8000, `high` 20000 | Bit rate ceilings in kbit/s; 0 means `max_bitrate` |
-| `video.h264.start_bitrate` | 20000 | Where a new viewer's link estimate starts, in kbit/s |
-| `video.h264.frame_transfer` | `8ms` | Latency guard: one frame takes at most this long on the measured link; `0s` turns it off |
-| `video.h264.min_bitrate`, `max_bitrate` | 500, 50000 | Bit rate bounds in kbit/s |
+| `video.h264.presets` | `default` 0, `low` 8000, `high` 20000 | Bit rate ceilings in kbit/s; 0 means `max-bitrate`. Keys in the override file are added to these |
+| `video.h264.start-bitrate` | 20000 | Where a new viewer's link estimate starts, in kbit/s |
+| `video.h264.frame-transfer` | `8ms` | Latency guard: one frame takes at most this long on the measured link; `0s` turns it off |
+| `video.h264.min-bitrate`, `max-bitrate` | 500, 50000 | Bit rate bounds in kbit/s |
 | `video.h264.buffer` | `500ms` | Bucket size of the rate control |
-| `video.h264.idr_interval` | `0s` | Periodic IDR frames; 0 sends them only on join and loss |
+| `video.h264.idr-interval` | `0s` | Periodic IDR frames; 0 sends them only on join and loss |
 | `video.webrtc.enabled` | true | Offer WebRTC |
-| `video.webrtc.udp_port` | 0 | One UDP port for all WebRTC sessions; 0 uses random ports |
+| `video.webrtc.udp-port` | 0 | One UDP port for all WebRTC sessions; 0 uses random ports |
 | `audio.enabled` | true | Offer HDMI audio |
-| `audio.device` | `auto` | The sound card with USB ID `audio.usb_id` (`345f:2131`), or a PCM node such as `/dev/snd/pcmC1D0c` |
-| `audio.bitrate`, `low_bitrate` | 128, 48 | Opus bit rate in kbit/s; `low_bitrate` for viewers on the `low` preset |
+| `audio.device` | `auto` | The sound card with USB ID `audio.usb-id` (`345f:2131`), or a PCM node such as `/dev/snd/pcmC1D0c` |
+| `audio.bitrate`, `low-bitrate` | 128, 48 | Opus bit rate in kbit/s; `low-bitrate` for viewers on the `low` preset |
 | `audio.frame` | `10ms` | Duration of one packet (2.5ms, 5ms, 10ms or 20ms) |
 | `audio.complexity` | 10 | Opus encoder complexity, 0 to 10 |
-| `hid.relative_mouse` | false | Add a relative mouse (uses the fourth IN endpoint) |
+| `hid.relative-mouse` | false | Add a relative mouse (uses the fourth IN endpoint) |
 | `hid.takeover` | true | Unbind another gadget from the UDC at start and rebind it at exit |
-| `hid.paste_layout` | `us` | Keyboard layout of the host, used to type pasted text. The paste dialog can choose another one |
-| `hid.remote_wakeup` | true | Declare USB remote wakeup and wake a sleeping host on input |
+| `hid.paste-layout` | `us` | Keyboard layout of the host, used to type pasted text. The paste dialog can choose another one |
+| `hid.remote-wakeup` | true | Declare USB remote wakeup and wake a sleeping host on input |
 | `atx.mode` | `enabled` | `enabled`, `dry-run` or `disabled` |
 | `screen.rotation` | 270 | Clockwise rotation of the panel image |
-| `screen.timeout`, `screen.brightness`, `screen.start_on` | `0s`, 100, true | Front screen off after this long without a button press, backlight percent, on at start |
+| `screen.timeout`, `screen.brightness`, `screen.start-on` | `0s`, 100, true | Front screen off after this long without a button press, backlight percent, on at start |
 
-The device settings in the web UI (screen timeout, brightness and start state, relative mouse, USB vendor and product ID, ATX mode) are stored in `/data/system/settings.json` and override these keys for `serve`, `gadget-up` and `atx-release`.
+The web UI sets these keys for `serve`, `gadget-up`, `gadget-down` and `atx-release`:
+
+| Settings section | Field in `settings.yaml` | Key |
+| --- | --- | --- |
+| Device | `device.screen_timeout` (seconds), `screen_brightness`, `screen_on` | `screen.timeout`, `screen.brightness`, `screen.start-on` |
+| Device | `device.relative_mouse`, `vendor_id`, `product_id`, `paste_layout`, `remote_wakeup` | `hid.relative-mouse`, `hid.vendor-id`, `hid.product-id`, `hid.paste-layout`, `hid.remote-wakeup` |
+| Device | `device.atx` | `atx.mode` |
+| Device | `device.audio_enabled`, `audio_bitrate` | `audio.enabled`, `audio.bitrate` (and `audio.low-bitrate` is lowered to it if it is higher) |
+| Advanced | `advanced.audio_complexity` | `audio.complexity` |
+| Advanced | `advanced.frame_transfer_ms` | `video.h264.frame-transfer` |
+| Advanced | `advanced.capture_fps` | `video.capture-fps` |
+| Advanced | `advanced.https_port`, `http_port` (0 is off) | the port of `server.listen` and `server.http-redirect` |
+| Advanced | `advanced.webrtc_udp_port` | `video.webrtc.udp-port` |
+
+The top-bar speaker button turns audio on and off for one browser; `audio_enabled` turns the feature off for everyone.
 
 ### State directory
 
 ```
 /var/lib/blikvmd/
-  sessions.json   login sessions (token hashes only), mode 0600
+  sessions.yaml   login sessions (token hashes only), mode 0600
   tls/cert.pem    self-signed certificate, created on first start
   tls/key.pem     its private key, mode 0600
   tls/custom/     certificate and key uploaded in Settings (used instead of the self-signed one)
@@ -127,7 +158,7 @@ To use your own certificate, upload it in Settings > Security (blikvmd checks th
 
 ## Running without root
 
-Run as root, `serve` creates the USB gadget at start and removes it at exit. Run as any other user, it attaches to a gadget that `blikvmd gadget-up -owner <user>` created as root, and leaves it in place at exit. `gadget-up` binds the gadget and gives the user the `/dev/hidg*` nodes, the mass storage `file`, `cdrom`, `ro` and `forced_eject` attributes, and (with `hid.remote_wakeup`) the UDC attribute `/sys/class/udc/<udc>/srp` that signals remote wakeup. The other devices (`/dev/video*`, `/dev/snd/pcmC*D*c` and `/dev/snd/controlC*`, `/dev/fb0`, the gpio-keys input device, `/dev/gpiochip*` and the backlight attributes) and the state directory must also be accessible to that user; the BliKVM root filesystem does this in its `blikvmd-prepare` service. The only capability `serve` needs is `CAP_NET_BIND_SERVICE` for ports 80 and 443. When root runs `passwd`, the passwd file gets the owner of the state directory.
+Run as root, `serve` creates the USB gadget at start and removes it at exit. Run as any other user, it attaches to a gadget that `blikvmd gadget-up --owner <user>` created as root, and leaves it in place at exit. `gadget-up` binds the gadget and gives the user the `/dev/hidg*` nodes, the mass storage `file`, `cdrom`, `ro` and `forced_eject` attributes, and (with `hid.remote-wakeup`) the UDC attribute `/sys/class/udc/<udc>/srp` that signals remote wakeup. The other devices (`/dev/video*`, `/dev/snd/pcmC*D*c` and `/dev/snd/controlC*`, `/dev/fb0`, the gpio-keys input device, `/dev/gpiochip*` and the backlight attributes) and the state directory must also be accessible to that user; the BliKVM root filesystem does this in its `blikvmd-prepare` service. The only capability `serve` needs is `CAP_NET_BIND_SERVICE` for ports 80 and 443. When root runs `passwd`, the passwd file gets the owner of the state directory.
 
 ## USB gadget
 
@@ -144,7 +175,7 @@ The serial number is derived from the SoC ID (`/sys/bus/nvmem/devices/sunxi-sid0
 
 ### Remote wakeup
 
-With `hid.remote_wakeup` (the default) the configuration descriptor has the remote wakeup bit (`bmAttributes` 0xa0). A host that allows the device to wake it (Linux does this for keyboards by default; on Windows it is "Allow this device to wake the computer" in the Device Manager, and the firmware may need USB wake from S3 enabled) sends SET_FEATURE(DEVICE_REMOTE_WAKEUP) before it suspends the bus.
+With `hid.remote-wakeup` (the default) the configuration descriptor has the remote wakeup bit (`bmAttributes` 0xa0). A host that allows the device to wake it (Linux does this for keyboards by default; on Windows it is "Allow this device to wake the computer" in the Device Manager, and the firmware may need USB wake from S3 enabled) sends SET_FEATURE(DEVICE_REMOTE_WAKEUP) before it suspends the bus.
 
 - blikvmd watches `/sys/class/udc/<udc>/state`. The musb driver of Linux 7.3 does not set the state to `suspended` when the host suspends the bus; the kernel patch `0026-usb-musb-report-bus-suspend-in-the-gadget-state.patch` adds that, and leaves suspend after musb signaled remote wakeup.
 - While the host is asleep, the endpoints keep reports back (only the newest report of each endpoint is kept, because each report carries the full state). The first key press, mouse button press, wheel turn or paste writes `1` to `/sys/class/udc/<udc>/srp`. That calls `usb_gadget_wakeup()`, and musb drives resume signaling (POWER.RESUME for 2 ms) if the host enabled remote wakeup. Pointer motion alone does not wake the host.
@@ -201,7 +232,7 @@ WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, 
 
 Paste turns each character into the keys that type it on the host's keyboard layout: a key with Shift, AltGr (right Alt) or both, or a dead key and then the base key (for example `´` then `e` for `é` on a German layout, `^` then space for `^`). Live typing is not affected: it sends the physical keys.
 
-The layout is `layout` in the request, else `hid.paste_layout`. The paste dialog lists the layouts from `/api/hid/layouts` and remembers the choice in the browser. Layouts: `us`, `us-intl`, `uk`, `de`, `de-ch`, `fr`, `fr-ch`, `be`, `it`, `es`, `pt`, `br` (ABNT2), `se`, `no`, `dk`, `fi`, `nl`, `pl`, `cz`, `hu`, `ru`, `jp` (106 keys, no kana), `dvorak`, `colemak`.
+The layout is `layout` in the request, else `hid.paste-layout`. The paste dialog lists the layouts from `/api/hid/layouts` and remembers the choice in the browser. Layouts: `us`, `us-intl`, `uk`, `de`, `de-ch`, `fr`, `fr-ch`, `be`, `it`, `es`, `pt`, `br` (ABNT2), `se`, `no`, `dk`, `fi`, `nl`, `pl`, `cz`, `hu`, `ru`, `jp` (106 keys, no kana), `dvorak`, `colemak`.
 
 If the layout cannot type some characters of the text, the request fails with 422 and `{"error","layout","unsupported":[...]}`, and nothing is typed. With `"skip_unsupported": true` the rest of the text is typed and the response lists the skipped characters in `skipped`. The `ru` layout has no Latin letters; choose `us` for Latin text on a host that switches between Russian and English.
 
@@ -209,14 +240,14 @@ The tables in `internal/hid/layouts_gen.go` are generated by `internal/hid/layou
 
 ## H.264 video
 
-The encoder subscribes to the capture only while at least one H.264 viewer is connected, and stops `video.idle_stop` after the last one leaves. MJPEG viewers are not affected, and both modes can run at the same time. All H.264 viewers share one encoder: the encoder uses the lowest link estimate of all viewers, within `min_bitrate` and `max_bitrate`.
+The encoder subscribes to the capture only while at least one H.264 viewer is connected, and stops `video.idle-stop` after the last one leaves. MJPEG viewers are not affected, and both modes can run at the same time. All H.264 viewers share one encoder: the encoder uses the lowest link estimate of all viewers, within `min-bitrate` and `max-bitrate`.
 
 ### Link adaptation
 
 Each viewer has a link estimate that sets the bit rate, the way video calls work: it rises while the link carries more without delay, and falls quickly when queuing delay or loss appears.
 
-- The preset is the ceiling. `default` goes up to `max_bitrate` (50 Mbit/s, level 4.1), `low` stops at 8 Mbit/s and `high` at 20 Mbit/s. The estimate starts at the viewer's last estimate (kept 10 minutes per client address and user) or at `start_bitrate`, but never above the ceiling.
-- Latency guard: a frame of the bit rate divided by the frame rate takes that bit rate over the link rate times one frame interval to arrive, so a higher rate makes every frame later. The estimate stays below `frame_transfer` (8 ms) times the frame rate times the measured link rate: 24% of the link at 30 fps, about 19 Mbit/s on a link that measures 80 Mbit/s. On the board at 48 Mbit/s each frame took about 17 ms on the 83 Mbit/s link.
+- The preset is the ceiling. `default` goes up to `max-bitrate` (50 Mbit/s, level 4.1), `low` stops at 8 Mbit/s and `high` at 20 Mbit/s. The estimate starts at the viewer's last estimate (kept 10 minutes per client address and user) or at `start-bitrate`, but never above the ceiling.
+- Latency guard: a frame of the bit rate divided by the frame rate takes that bit rate over the link rate times one frame interval to arrive, so a higher rate makes every frame later. The estimate stays below `frame-transfer` (8 ms) times the frame rate times the measured link rate: 24% of the link at 30 fps, about 19 Mbit/s on a link that measures 80 Mbit/s. On the board at 48 Mbit/s each frame took about 17 ms on the 83 Mbit/s link.
 - Both transports get receiver feedback with arrival times (see the protocols below). From it blikvmd measures the standing queue (the delay ahead of a frame, above the smallest delay seen in the last 30 s) and the link rate (bytes of a frame over the time its data took to arrive). Only frames of 8 KB or more give a link-rate sample, because the receiver's own handling delay makes small frames look slow. A reading expires 2 s after its last sample, and the cap and the latency guard ignore a reading below half a rate that the link carried without a queue since the last cut. The board's clock and the browser's run at slightly different rates (ntpd slews a clock by up to 500 ppm), which makes the delay drift with no queue: 300 ppm would read as a steady 9 ms queue against the smallest delay of 30 s ago. blikvmd takes the smallest delay of every 5 s over the last 2 minutes, estimates the drift as the median slope between them, and removes it before it takes the base; a queue that comes and goes within about 40 s does not move the estimate. The debug overlay shows the drift as `clock drift`.
 - Up: the estimate jumps to 90% of the measured link rate, never goes above 95% of it, and otherwise grows by 15% per second, or 5% per second near the rate where congestion was last seen. When the estimate is below half the highest rate carried without a queue in the last 60 s and the last cut is 3 s old, it grows by 50% per second, so it recovers soon after a deep dip. It grows only while the encoder fills the estimate; while the picture rests, the estimate holds.
 - Down: a standing queue of 10 ms or more, more than 10% loss, or data piling up at the sender cuts the estimate, deeply enough to drain the queue in about a second (but not below half the measured link rate), at most every 500 ms, and holds it for a second.
@@ -237,8 +268,8 @@ Rate control:
 
 - A leaky bucket of `buffer` at the target rate caps bursts. The budget of a P frame shrinks as the bucket fills.
 - The QP rises at once when a frame is larger than planned. If a frame is much too large, it is encoded again at a higher QP (the engine keeps the reference until a pass is sent).
-- While the picture rests, each frame refines the previous one: the QP falls by up to 3 per frame down to `qp_min`, so still text becomes sharp. The design target is about one second at 8 Mbit/s (met in the rate control tests with a synthetic frame size model; not yet measured on the hardware). When the QP cannot fall more, blikvmd sends frames in which every macroblock is skipped (under 50 bytes at 1080p). It writes these frames itself, without the engine.
-- An IDR frame is sent when a viewer joins, when a viewer asks for one (WebRTC PLI or FIR, or a `keyframe` message), and when a viewer's queue overflows. These requests are combined to at most one IDR frame per 500 ms. Periodic IDR frames are off unless `idr_interval` is set.
+- While the picture rests, each frame refines the previous one: the QP falls by up to 3 per frame down to `qp-min`, so still text becomes sharp. The design target is about one second at 8 Mbit/s (met in the rate control tests with a synthetic frame size model; not yet measured on the hardware). When the QP cannot fall more, blikvmd sends frames in which every macroblock is skipped (under 50 bytes at 1080p). It writes these frames itself, without the engine.
+- An IDR frame is sent when a viewer joins, when a viewer asks for one (WebRTC PLI or FIR, or a `keyframe` message), and when a viewer's queue overflows. These requests are combined to at most one IDR frame per 500 ms. Periodic IDR frames are off unless `idr-interval` is set.
 
 A viewer that cannot keep up loses frames up to the next IDR frame; the capture and the other viewers do not wait for it.
 
@@ -312,7 +343,7 @@ The debug overlay (the button in the Info panel, kept in local storage, or `?deb
 
 ### WebRTC
 
-The WebRTC session lives as long as the WebSocket that made it, so only a logged in user with the CSRF token can open one. blikvmd answers a receive-only video offer with one H.264 track (`packetization-mode=1`; the profile is chosen per browser, see below). Only host candidates are gathered (no STUN or TURN), mDNS is not used, and container and VPN interfaces are left out; a browser that hides its own address behind an mDNS name still connects, because blikvmd learns the peer address from the connectivity checks. Set `udp_port` to use one fixed UDP port for all sessions, for example for a firewall rule.
+The WebRTC session lives as long as the WebSocket that made it, so only a logged in user with the CSRF token can open one. blikvmd answers a receive-only video offer with one H.264 track (`packetization-mode=1`; the profile is chosen per browser, see below). Only host candidates are gathered (no STUN or TURN), mDNS is not used, and container and VPN interfaces are left out; a browser that hides its own address behind an mDNS name still connects, because blikvmd learns the peer address from the connectivity checks. Set `video.webrtc.udp-port` (or the WebRTC UDP port in Settings > Advanced) to use one fixed UDP port for all sessions, for example for a firewall rule.
 
 PLI and FIR from the browser ask for an IDR frame. NACK retransmission is on. The RTP timestamp of a frame is its capture time in the server clock at 90 kHz (modulo 2^32), so a browser can read the capture time from `requestVideoFrameCallback` metadata (`rtpTimestamp`) for the latency readout. Link adaptation uses transport-wide congestion control feedback (`transport-cc`, which browsers send every 50 to 100 ms): blikvmd records when each packet left and reads when it arrived, which gives the standing queue, the loss and the link rate inside frames, the same signals as the WebSocket path. GCC is not used: on unpaced frame bursts its delay detector raises false alarms, and it does not see a queue that is full and no longer grows.
 
@@ -329,7 +360,7 @@ With `profile = "main"`, a second encoder makes Constrained Baseline (CAVLC) for
 
 ## Audio
 
-The MS2131 has a USB Audio Class 1.0 interface next to the video: 48 kHz, 2 channels, 16 bit, on a synchronous isochronous endpoint, so its sample clock is the board's USB clock. The kernel's `snd-usb-audio` driver (built in) gives it a PCM capture node; blikvmd finds the card by its USB ID (`/proc/asound/cardN/usbid`), preferring the one on the same USB device as the video, and turns on its capture switch if it is off. The capture runs only while at least one viewer has audio on, and stops `audio.idle_stop` (2 s) after the last one turns it off.
+The MS2131 has a USB Audio Class 1.0 interface next to the video: 48 kHz, 2 channels, 16 bit, on a synchronous isochronous endpoint, so its sample clock is the board's USB clock. The kernel's `snd-usb-audio` driver (built in) gives it a PCM capture node; blikvmd finds the card by its USB ID (`/proc/asound/cardN/usbid`), preferring the one on the same USB device as the video, and turns on its capture switch if it is off. The capture runs only while at least one viewer has audio on, and stops `audio.idle-stop` (2 s) after the last one turns it off.
 
 blikvmd reads the PCM with ALSA ioctls (no alsa-lib): interleaved S16_LE, 5 ms periods, a 100 ms buffer, and monotonic hardware timestamps, from which each packet gets the capture time of its first sample in the server clock (the same clock as the video's capture times). An overrun restarts the stream and marks a gap. The frames are cut into `audio.frame` packets and encoded once for all viewers with Opus in the restricted low-delay mode (CELT only, 2.5 ms look-ahead), VBR, at the lowest rate any viewer asks for. On the H616 libopus takes 6.0% of one core at 128 kbit/s, 10 ms frames and complexity 10 (4.6% at complexity 5, which measured up to 2.7 dB worse in noise-to-mask ratio on tonal material).
 
@@ -365,14 +396,14 @@ Measured in headless Chrome against the UI demo on loopback (a fake capture that
 
 ## Security model
 
-- HTTPS only, TLS 1.2 or later. A plain HTTP listener on port 80 (`server.http_redirect`) answers every request with a 308 redirect to the same path on HTTPS and serves nothing else. If the Host header is missing or not a plain host name or IP address, the redirect goes to the box's own IPv4 address.
+- HTTPS only, TLS 1.2 or later. A plain HTTP listener on port 80 (`server.http-redirect`) answers every request with a 308 redirect to the same path on HTTPS and serves nothing else. If the Host header is missing or not a plain host name or IP address, the redirect goes to the box's own IPv4 address.
 - No HSTS header: browsers would then refuse to open the box at all when its certificate is self-signed or replaced by one they do not trust, with no way to click through.
 - There is no default password. Until a password is set (on the setup page with the code from the front screen, or with `blikvmd passwd`), only the setup page works.
 - The password is the admin account's Linux password. blikvmd never sees the hash: the root helper checks it with `unix_chkpwd`, at most one check at a time, with a global backoff after wrong passwords. Sessions are bound to a SHA-256 of the hash that the helper reports, so a password change ends other sessions within 2 seconds.
-- Failed logins are limited per client IP: after `auth.login_attempts` failures within `auth.login_window`, the IP is locked out for `auth.login_lockout`, doubling for each lockout in a row, up to 30 minutes. IPv6 clients are counted per /64. The limiter tracks at most 10000 addresses; while it is full, new addresses share one limit, so a flood from many addresses can also lock out a legitimate new address for a while.
+- Failed logins are limited per client IP: after `auth.login-attempts` failures within `auth.login-window`, the IP is locked out for `auth.login-lockout`, doubling for each lockout in a row, up to 30 minutes. IPv6 clients are counted per /64. The limiter tracks at most 10000 addresses; while it is full, new addresses share one limit, so a flood from many addresses can also lock out a legitimate new address for a while.
 - The setup page (before a password is set) is limited the same way per IP, and wrong codes also count for all clients together: one attempt every few seconds at most, and after a few wrong codes the code is replaced and setup pauses, longer after each round. Someone on the network can therefore delay the first setup; this is by design, because a code that can be guessed without limit would be worse. The front screen always shows the current code.
 - Settings that can lock the owner out or give root (password, SSH keys and mode, TLS certificate, updates, factory reset) need the current password again, and a wrong one counts as a failed login.
-- Sessions are random 256-bit tokens. They are kept in `<data_dir>/sessions.json` (mode 0600) so a restart or update does not log users out; the file holds only SHA-256 hashes of the tokens, never the tokens. The cookie `__Host-blikvmd` is Secure, HttpOnly, SameSite=Strict and Path=/. Sessions expire after `auth.session_idle` without use and after `auth.session_max` in total. Removing a user from the passwd file ends that user's sessions at their next request.
+- Sessions are random 256-bit tokens. They are kept in `<data-dir>/sessions.yaml` (mode 0600) so a restart or update does not log users out (the `sessions.json` of earlier builds is read once and removed; a file that does not decode is logged and blikvmd starts with no sessions); the file holds only SHA-256 hashes of the tokens, never the tokens. The cookie `__Host-blikvmd` is Secure, HttpOnly, SameSite=Strict and Path=/. Sessions expire after `auth.session-idle` without use and after `auth.session-max` in total. Removing a user from the passwd file ends that user's sessions at their next request.
 - CSRF: every state-changing request must carry the per-session token in `X-CSRF-Token` (the WebSocket carries it in the URL), and requests with a cross-site `Origin` or `Sec-Fetch-Site` are refused. Login also refuses cross-origin requests.
 - Headers: a strict Content-Security-Policy (no inline script or style, no framing), `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on the API.
 - Image names are restricted to `[A-Za-z0-9][A-Za-z0-9._+-]*` (up to 200 characters), so uploads cannot leave the image directory. Uploads go to a temporary file and are renamed when complete.
