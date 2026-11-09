@@ -23,7 +23,7 @@ import (
 )
 
 // OpusLibrary names the Opus encoder this build uses.
-var OpusLibrary = C.GoString(C.opus_get_version_string())
+var OpusLibrary = C.GoString(C.opus_get_version_string()) //nolint:gochecknoglobals // read from libopus at init; a cgo call cannot be a constant
 
 // libopusEncoder wraps a libopus encoder. It is not safe for concurrent
 // use; the hub calls it from one goroutine.
