@@ -43,6 +43,10 @@ type scenario struct {
 	length   time.Duration
 	loss     float64
 	gcc      bool
+	// recvNoise is the most time a busy receiver adds before it sees the
+	// data message of a frame (uniform from 1 ms up to it). It makes the
+	// header-to-data gap of a small frame mostly noise.
+	recvNoise time.Duration
 }
 
 // run simulates a viewer. With gcc false the receiver reports the header
@@ -95,6 +99,9 @@ func runCfg(t *testing.T, sc scenario, cfg Config) result {
 			fl.Sent(seq, at, int(bits/8), key)
 			first, last := l.send(ms, bits)
 			worst = max(worst, first-l.base)
+			if sc.recvNoise > 0 {
+				last += time.Millisecond + time.Duration(r.Int63n(int64(sc.recvNoise-time.Millisecond)+1))
+			}
 			arrivals = append(arrivals, Arrival{Seq: seq, Header: at.Add(first + offset).UnixMicro(), Frame: at.Add(last + offset).UnixMicro()})
 			sentBits += bits
 			for i := 0; i < int(bits/12000)+1; i++ {
@@ -331,5 +338,53 @@ func TestLatencyGuard(t *testing.T) {
 	}
 	if e := c.Estimate(); e != 19_200_000 || c.Reason() != ReasonGuard {
 		t.Fatalf("estimate %d (%s), want 19.2 Mbit/s at the guard", e, c.Reason())
+	}
+}
+
+// TestRecoversAfterDeepCongestion: the link falls to 0.3 Mbit/s for 4 s
+// and comes back at 10 Mbit/s, the latency guard is on (8 ms at 30 fps),
+// and the receiver adds 1 to 20 ms before it sees each data message (a
+// browser busy decoding and drawing). At the low rate the frames are a
+// few hundred bytes, so their header-to-data gap is mostly that delay and
+// says nothing about the link. The estimate must not be trapped by such
+// readings: before the dip it holds at least 30% of the guarded rate (24%
+// of 10 Mbit/s), within 10 s after the link recovers it is back at 75% of
+// that level, and the queue rule holds in steady state.
+func TestRecoversAfterDeepCongestion(t *testing.T) {
+	dip := func(t time.Duration) float64 {
+		if t >= 10*time.Second && t < 14*time.Second {
+			return 300_000
+		}
+		return 10_000_000
+	}
+	r := runCfg(t, scenario{capacity: dip, moving: always, length: 40 * time.Second, recvNoise: 20 * time.Millisecond},
+		MeasuredConfig(2_000_000, 100_000, 50_000_000, FrameShare(8*time.Millisecond, 30)))
+	before := 0.0
+	for _, e := range r.est[50:100] {
+		before += e / 50
+	}
+	back := -1
+	for i := 140; i < len(r.est); i++ {
+		if r.est[i] >= 0.75*before {
+			back = i
+			break
+		}
+	}
+	var maxQ time.Duration
+	for i := range r.queue {
+		if !r.nearKey[i] && (i < 100 || i >= 160) {
+			maxQ = max(maxQ, r.queue[i])
+		}
+	}
+	t.Logf("estimate %.2f Mbit/s before the dip, %.2f at its end; 75%% of it again %.1f s after it; max queue %v",
+		before/1e6, r.est[139]/1e6, float64(back-140)/10, maxQ.Round(time.Millisecond))
+	if before < 0.3*0.24*10_000_000 {
+		t.Errorf("estimate %.2f Mbit/s before the dip; a busy receiver holds it down", before/1e6)
+	}
+	if back < 0 || back-140 > 100 {
+		t.Errorf("75%% of the level before the dip %d reports after the link recovered", back-140)
+	}
+	if maxQ > 30*time.Millisecond {
+		t.Errorf("queue %v", maxQ)
 	}
 }

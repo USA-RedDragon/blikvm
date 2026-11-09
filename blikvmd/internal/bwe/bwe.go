@@ -87,6 +87,7 @@ const (
 	ReasonDrain    = "holding while the queue drains"
 	ReasonProbe    = "probing"
 	ReasonLinkRate = "measured link rate"
+	ReasonRecover  = "recovering toward the rate carried before"
 	ReasonApproach = "probing near the last congestion"
 	ReasonCeiling  = "at the ceiling"
 	ReasonLinkCap  = "at 95% of the measured link rate"
@@ -103,6 +104,11 @@ type Controller struct {
 	mark     float64
 	reason   string
 	link     float64
+	linkAt   time.Time
+	// carried holds the rates sent in reports without a queue since the
+	// last cut: the link carried them, so a link rate reading below them
+	// is wrong. good holds them for recoverWindow across cuts.
+	carried, good []rateSample
 	// lastQueue is the queue delay of the previous report with delay, so
 	// a cut needs a queue in two reports in a row; one late report (the
 	// receiver was busy) looks like a large queue that is not there.
@@ -167,6 +173,24 @@ func (c *Controller) SetMax(bps int) {
 	}
 }
 
+// A link rate reading is dropped after linkExpiry without a new one, and
+// readings below distrust times a rate carried without a queue in the
+// last carriedWindow are not used: a reading made from small or late frames must not hold
+// the estimate down, and without a reading the estimate probes.
+const (
+	linkExpiry    = 2 * time.Second
+	carriedWindow = 5 * time.Second
+	distrust      = 0.5
+	// recoverWindow is how long the highest rate carried without a queue
+	// is remembered; below half of it, past the rate of the last cut, the
+	// estimate grows by recoverGrowth per second to get back to it.
+	recoverWindow = 60 * time.Second
+	recoverGrowth = 0.5
+	// markStale is how long after a cut its rate stops counting as the
+	// link's limit for the recovery growth.
+	markStale = 3 * time.Second
+)
+
 // Update applies one feedback report and returns the estimate. A cut with
 // a measured queue lowers the rate enough to drain that queue in about a
 // second, but not below half the measured link rate, so one bad report
@@ -178,7 +202,10 @@ func (c *Controller) Update(f Feedback) int {
 	}
 	c.last = f.Now
 	if c.cfg.UseLinkRate && f.LinkRate > 0 {
-		c.link = f.LinkRate
+		c.link, c.linkAt = f.LinkRate, f.Now
+	}
+	if c.link > 0 && f.Now.Sub(c.linkAt) > linkExpiry {
+		c.link = 0
 	}
 	target := c.cfg.QueueTarget
 	queue := time.Duration(0)
@@ -224,6 +251,7 @@ func (c *Controller) Update(f Feedback) int {
 			floor = max(floor, 0.5*f.Received)
 		}
 		c.mark = base
+		c.carried = c.carried[:0]
 		c.est = max(floor, base*factor)
 		c.lastDown = f.Now
 		c.reason = reason
@@ -233,8 +261,21 @@ func (c *Controller) Update(f Feedback) int {
 	if !f.Detector {
 		limit = min(limit, float64(c.cfg.Start))
 	}
+	if f.HasDelay && queue < target/2 && f.Sent > 0 {
+		c.carried = append(c.carried, rateSample{f.Now, f.Sent})
+		c.good = append(c.good, rateSample{f.Now, f.Sent})
+	}
+	carried, recent := 0.0, 0.0
+	c.carried = dropOlder(c.carried, f.Now, carriedWindow)
+	c.good = dropOlder(c.good, f.Now, recoverWindow)
+	for _, x := range c.carried {
+		carried = max(carried, x.r)
+	}
+	for _, x := range c.good {
+		recent = max(recent, x.r)
+	}
 	guarded := false
-	if c.link > 0 {
+	if c.link > 0 && c.link >= distrust*carried {
 		limit = max(min(limit, c.cfg.LinkCap*c.link), float64(c.cfg.Min))
 		if g := c.cfg.FrameShare * c.link; c.cfg.FrameShare > 0 && g < limit {
 			limit, guarded = max(g, float64(c.cfg.Min)), true
@@ -272,7 +313,11 @@ func (c *Controller) Update(f Feedback) int {
 	}
 	growth := c.cfg.FastGrowth
 	c.reason = ReasonProbe
+	stale := !c.lastDown.IsZero() && f.Now.Sub(c.lastDown) >= markStale
 	switch {
+	case c.est < 0.5*recent && stale:
+		growth = max(c.cfg.StartGrowth, recoverGrowth)
+		c.reason = ReasonRecover
 	case c.mark > 0 && c.est > 0.8*c.mark && c.est < 1.15*c.mark:
 		growth = c.cfg.SlowGrowth
 		c.reason = ReasonApproach
@@ -336,4 +381,12 @@ func FrameShare(transfer time.Duration, fps int) float64 {
 		return 0
 	}
 	return transfer.Seconds() * float64(fps)
+}
+
+func dropOlder(v []rateSample, now time.Time, window time.Duration) []rateSample {
+	cut := 0
+	for cut < len(v) && now.Sub(v[cut].t) > window {
+		cut++
+	}
+	return v[cut:]
 }
