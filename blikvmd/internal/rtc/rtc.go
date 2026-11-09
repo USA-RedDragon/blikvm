@@ -314,6 +314,17 @@ func (c *Session) Estimate() int {
 	return c.ctl.Estimate()
 }
 
+// Link returns the last link report of the session.
+func (c *Session) Link() (h264enc.LinkStats, bool) {
+	c.mu.Lock()
+	v := c.viewer
+	c.mu.Unlock()
+	if v == nil {
+		return h264enc.LinkStats{}, false
+	}
+	return v.Link()
+}
+
 // RequestKeyframe asks for an IDR frame.
 func (c *Session) RequestKeyframe() {
 	c.mu.Lock()

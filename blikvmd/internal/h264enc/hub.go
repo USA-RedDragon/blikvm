@@ -292,6 +292,16 @@ func (v *Viewer) SetLimit(bps int) {
 	v.h.mu.Unlock()
 }
 
+// Link returns the last link report of this viewer.
+func (v *Viewer) Link() (LinkStats, bool) {
+	v.h.mu.Lock()
+	defer v.h.mu.Unlock()
+	if v.link == nil {
+		return LinkStats{}, false
+	}
+	return *v.link, true
+}
+
 // Drops returns how often the viewer's queue overflowed.
 func (v *Viewer) Drops() uint64 {
 	v.h.mu.Lock()

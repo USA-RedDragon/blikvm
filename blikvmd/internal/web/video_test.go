@@ -260,6 +260,24 @@ func TestVideoWSWebCodecs(t *testing.T) {
 	if h["viewers"] != float64(1) || h["engine"] != "soft" {
 		t.Fatalf("status h264 %v", h)
 	}
+	now := time.Now().UnixMicro()
+	sendJSON(t, ctx, c, map[string]any{"t": "fb", "f": [][3]int64{{int64(seq), now, now + 500}}})
+	for {
+		typ, data, err := c.Read(ctx)
+		if err != nil {
+			t.Fatal("no stats message with the own link:", err)
+		}
+		var m map[string]any
+		if typ != websocket.MessageText || json.Unmarshal(data, &m) != nil || m["t"] != "stats" {
+			continue
+		}
+		if l, ok := m["link"].(map[string]any); ok {
+			if l["transport"] != "webcodecs" || l["preset"] != "high" {
+				t.Fatalf("own link %v", l)
+			}
+			break
+		}
+	}
 	c.Close(websocket.StatusNormalClosure, "")
 	select {
 	case <-s.gone:

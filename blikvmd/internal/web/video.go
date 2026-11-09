@@ -255,10 +255,28 @@ func (v *videoConn) housekeeping(r *http.Request, sess *auth.Session) {
 			hub = v.rtc.Hub()
 		}
 		v.mu.Unlock()
-		if v.send(map[string]any{"t": "stats", "h264": hub.Stats()}) != nil {
+		msg := map[string]any{"t": "stats", "h264": hub.Stats()}
+		if l, ok := v.link(); ok {
+			msg["link"] = l
+		}
+		if v.send(msg) != nil {
 			return
 		}
 	}
+}
+
+// link returns the link report of this connection's own stream.
+func (v *videoConn) link() (h264enc.LinkStats, bool) {
+	v.mu.Lock()
+	vw, sess := v.viewer, v.rtc
+	v.mu.Unlock()
+	if vw != nil {
+		return vw.Link()
+	}
+	if sess != nil {
+		return sess.Link()
+	}
+	return h264enc.LinkStats{}, false
 }
 
 func (v *videoConn) stop() {
