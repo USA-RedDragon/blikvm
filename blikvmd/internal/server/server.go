@@ -71,6 +71,27 @@ func pickFPS(info v4l2.Info, w, h, want int) (int, bool) {
 	return want, false
 }
 
+// daemon holds the parts of a running blikvmd. A nil part is disabled or
+// unavailable.
+type daemon struct {
+	c       config.Config
+	version string
+	log     *slog.Logger
+	sys     sysinfo.Reader
+
+	broker  *stream.Broker
+	vinfoMu sync.Mutex
+	vinfo   web.VideoInfo
+	enc     h264Setup
+	gadget  *gadget.Gadget
+	hid     *hid.Controller
+	msd     *msd.Store
+	atx     *atx.ATX
+
+	screen atomic.Pointer[screen.Screen]
+	web    atomic.Pointer[web.Server]
+}
+
 // Run serves the web UI with c until ctx ends or the HTTPS listener
 // fails. version is shown in the UI and the log.
 func Run(ctx context.Context, c config.Config, version string, logger *slog.Logger) error {
@@ -79,234 +100,284 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	d := &daemon{c: c, version: version, log: logger, sys: sysinfo.Reader{Root: "/"}}
 
-	sys := sysinfo.Reader{Root: "/"}
-	host, _ := os.Hostname()
-	certs, created, err := tlscert.Open(c.TLS.Cert, c.TLS.Key, filepath.Join(c.DataDir, "tls"), host, func() []string {
-		return waitIPv4s(ctx, certAddrWait, logger)
-	})
-	if err != nil {
-		return fmt.Errorf("tls: %w", err)
-	}
-	if certs.CustomError != nil {
-		logger.Error("tls", "err", certs.CustomError)
-	}
-	logger.Info("tls certificate", "source", certs.Info().Source, "self_signed_created", created, "sha256", tlscert.Fingerprint(certs.Current()))
-
-	var broker *stream.Broker
-	var vinfoMu sync.Mutex
-	vinfo := web.VideoInfo{Enabled: c.Video.Enabled, Device: c.Video.Device, Width: c.Video.Width, Height: c.Video.Height, FPS: c.Video.FPS}
-	if c.Video.Enabled {
-		open := func() (stream.Capturer, error) {
-			path := c.Video.Device
-			var info v4l2.Info
-			var err error
-			if path == "" {
-				info, err = v4l2.Find()
-			} else {
-				info, err = v4l2.Probe(path)
-			}
-			if err != nil {
-				return nil, err
-			}
-			want := c.Video.CaptureFPS
-			if want == 0 {
-				want = 1000
-			}
-			fps, ok := pickFPS(info, c.Video.Width, c.Video.Height, want)
-			if !ok {
-				logger.Warn("device does not list the configured size", "width", c.Video.Width, "height", c.Video.Height)
-			}
-			d, err := v4l2.Open(info.Path, c.Video.Width, c.Video.Height, fps, c.Video.Buffers)
-			if err != nil {
-				return nil, err
-			}
-			logger.Info("video opened", "device", info.Path, "card", info.Card, "width", d.Width, "height", d.Height, "capture_fps", d.FPS, "send_fps", c.Video.FPS)
-			vinfoMu.Lock()
-			vinfo.CaptureFPS = d.FPS
-			vinfoMu.Unlock()
-			return v4l2Capturer{d}, nil
-		}
-		broker = stream.NewBroker(open, c.Video.DropSameFrames, c.Video.IdleStop, logger.With("sub", "video"))
-		broker.SetMaxFPS(c.Video.FPS)
-	}
-
-	enc, err := setupH264(c, broker, logger)
-	hub, rtcSrv := enc.hub, enc.rtc
+	certs, err := d.openCerts(ctx)
 	if err != nil {
 		return err
 	}
-	if rtcSrv != nil {
-		defer rtcSrv.Close()
+	d.setupVideo()
+	if d.enc, err = setupH264(c, d.broker, logger); err != nil {
+		return err
+	}
+	if d.enc.rtc != nil {
+		defer d.enc.rtc.Close()
+	}
+	d.setupHID()
+	if d.gadget != nil {
+		defer d.gadget.Close()
+	}
+	d.setupMSD()
+	d.setupATX()
+	if d.atx != nil {
+		defer d.atx.Close()
 	}
 
-	var g *gadget.Gadget
-	var ctrl *hid.Controller
-	if c.HID.Enabled {
-		if os.Geteuid() == 0 {
-			g, err = gadget.Setup(system.GadgetOptions(c), logger.With("sub", "gadget"))
-		} else {
-			g, err = gadget.Attach(system.GadgetOptions(c), logger.With("sub", "gadget"))
-		}
-		if err != nil {
-			logger.Error("usb gadget setup failed; HID and mass storage are disabled", "err", err)
-			g = nil
-		} else {
-			defer g.Close()
-			var rel hid.ReportWriter
-			if g.RelMouse != nil {
-				rel = g.RelMouse
-			}
-			ctrl = hid.NewController(g.Keyboard, g.AbsMouse, rel, c.HID.PasteDelay)
-			g.Keyboard.OnOutput(func(b byte) { ctrl.SetLEDs(hid.ParseLEDs(b)) })
-			ctrl.SetWaker(g.Bus)
-			g.Bus.OnResume(func() { _ = ctrl.Resync() })
-			g.Bus.OnWakeFailed(func() { _ = ctrl.ReleaseAll() })
-		}
-	}
-
-	var store *msd.Store
-	if c.MSD.Enabled {
-		var lun msd.Lun
-		if g != nil && g.Lun != nil {
-			lun = g.Lun
-		}
-		store, err = msd.New(c.MSD.Dir, lun)
-		if err != nil {
-			logger.Error("mass storage unavailable", "err", err)
-			store = nil
-		}
-	}
-
-	var atxCtl *atx.ATX
-	if c.ATX.Mode != config.ATXDisabled {
-		lines := atx.OpenGPIO(atx.LineNames{Power: c.ATX.PowerLine, Reset: c.ATX.ResetLine, PowerLED: c.ATX.PowerLED, HDDLED: c.ATX.HDDLED},
-			c.ATX.Mode == config.ATXDryRun, logger.With("sub", "atx"))
-		atxCtl = atx.New(lines, atx.Timings{PowerShort: c.ATX.PowerShort, PowerLong: c.ATX.PowerLong, Reset: c.ATX.ResetPress},
-			c.ATX.Mode, logger.With("sub", "atx"))
-		defer atxCtl.Close()
-	}
-
-	usbState := func() string {
-		if g == nil {
-			return "unavailable"
-		}
-		return g.State()
-	}
-	var usbBus func() hid.BusStatus
-	if g != nil {
-		usbBus = g.Bus.Status
-	}
-
-	var scrRef atomic.Pointer[screen.Screen]
-	var srvRef atomic.Pointer[web.Server]
 	screenDone := make(chan struct{})
-	_, httpsPort, _ := net.SplitHostPort(c.Server.Listen)
-	address := func() (string, string) {
-		ips := sysinfo.IPv4s()
-		if len(ips) == 0 {
-			return "", ""
-		}
-		host := ips[0]
-		if httpsPort != "" && httpsPort != "443" {
-			host = net.JoinHostPort(host, httpsPort)
-		}
-		return ips[0], "https://" + host + "/"
-	}
-	// The panel powers up inside OpenFB (reset and sleep-out delays), so
-	// the screen starts in its own goroutine and does not hold up the
-	// listener.
-	startScreen := func() {
-		defer close(screenDone)
-		fb, err := screen.OpenFB(c.Screen.FB, c.Screen.Backlight)
-		if err != nil {
-			logger.Warn("front screen unavailable", "err", err)
-			return
-		}
-		fb.SetBrightness(c.Screen.Brightness)
-		defer fb.Close()
-		status := func() screen.Status {
-			in := sys.Read()
-			st := screen.Status{Title: c.Screen.Title, Hostname: in.Hostname, TempC: in.TempC, HasTemp: in.HasTemp,
-				Uptime: sysinfo.FormatUptime(in.Uptime), Load1: in.Load1, USB: usbState()}
-			if len(in.IPs) > 0 {
-				st.IP = in.IPs[0]
-			}
-			if in.MemTotal > 0 {
-				st.MemUsedPct = int(100 * (in.MemTotal - in.MemAvail) / in.MemTotal)
-			}
-			if broker != nil {
-				st.Viewers = broker.Viewers()
-			}
-			if hub != nil {
-				st.Viewers += hub.Viewers()
-			}
-			if enc.baseline != nil {
-				st.Viewers += enc.baseline.Viewers()
-			}
-			if atxCtl != nil {
-				a := atxCtl.State()
-				st.ATX, st.PowerLED = a.HasLEDs, a.PowerLED
-			}
-			return st
-		}
-		setup := func() (screen.SetupView, bool) {
-			srv := srvRef.Load()
-			if srv == nil {
-				return screen.SetupView{}, false
-			}
-			code, expires := srv.SetupState()
-			if code == "" {
-				return screen.SetupView{}, false
-			}
-			_, url := address()
-			return screen.SetupView{URL: url, Code: code, Left: max(0, time.Until(expires)), Life: web.SetupRotate}, true
-		}
-		reboot := func() error {
-			if c.Screen.RebootRequest != "" {
-				err := requestReboot(c.Screen.RebootRequest)
-				if !errors.Is(err, os.ErrNotExist) || len(c.Screen.RebootCommand) == 0 {
-					return err
-				}
-			}
-			cmd := exec.Command(c.Screen.RebootCommand[0], c.Screen.RebootCommand[1:]...)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				return fmt.Errorf("%v: %w: %s", c.Screen.RebootCommand, err, strings.TrimSpace(string(out)))
-			}
-			return nil
-		}
-		scr := screen.New(fb, screen.Source{Status: status, Setup: setup, Address: address}, screen.Options{
-			Rotation: c.Screen.Rotation, Interval: c.Screen.Interval, RebootMode: c.Screen.Reboot, Reboot: reboot,
-			Timeout: c.Screen.Timeout, StartOff: !c.Screen.StartOn,
-		}, logger.With("sub", "screen"))
-		scrRef.Store(scr)
-		btn := c.Screen.Input
-		if btn == "" {
-			btn, err = screen.FindButton()
-		}
-		if err != nil {
-			logger.Warn("front buttons unavailable", "err", err)
-		} else {
-			go func() {
-				if err := screen.WatchButtons(ctx, btn, scr.Key); err != nil {
-					logger.Warn("front buttons stopped", "err", err)
-				}
-			}()
-		}
-		scr.Run(ctx)
-	}
 	if c.Screen.Enabled {
-		go startScreen()
+		go func() {
+			defer close(screenDone)
+			d.runScreen(ctx)
+		}()
 	} else {
 		close(screenDone)
 	}
 
-	sessions := auth.NewSessions(c.Auth.SessionIdle, c.Auth.SessionMax)
-	if err := sessions.Persist(filepath.Join(c.DataDir, "sessions.yaml"), filepath.Join(c.DataDir, "sessions.json")); err != nil {
-		logger.Warn("could not load saved sessions; starting without them", "err", err)
-	}
+	sessions := d.openSessions(ctx)
 	defer sessions.Flush()
+	srv := web.New(d.webDeps(certs, sessions))
+	defer srv.Close()
+	d.web.Store(srv)
+	srv.SetupCode()
+	if scr := d.screen.Load(); scr != nil {
+		scr.Poke()
+	}
+
+	err = d.serveHTTP(ctx, srv, certs)
+	stop()
+	<-screenDone
+	return err
+}
+
+func (d *daemon) openCerts(ctx context.Context) (*tlscert.Store, error) {
+	host, _ := os.Hostname()
+	certs, created, err := tlscert.Open(d.c.TLS.Cert, d.c.TLS.Key, filepath.Join(d.c.DataDir, "tls"), host, func() []string {
+		return waitIPv4s(ctx, certAddrWait, d.log)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("tls: %w", err)
+	}
+	if certs.CustomError != nil {
+		d.log.Error("tls", "err", certs.CustomError)
+	}
+	d.log.Info("tls certificate", "source", certs.Info().Source, "self_signed_created", created, "sha256", tlscert.Fingerprint(certs.Current()))
+	return certs, nil
+}
+
+func (d *daemon) setupVideo() {
+	c := d.c.Video
+	d.vinfo = web.VideoInfo{Enabled: c.Enabled, Device: c.Device, Width: c.Width, Height: c.Height, FPS: c.FPS}
+	if !c.Enabled {
+		return
+	}
+	open := func() (stream.Capturer, error) {
+		var info v4l2.Info
+		var err error
+		if c.Device == "" {
+			info, err = v4l2.Find()
+		} else {
+			info, err = v4l2.Probe(c.Device)
+		}
+		if err != nil {
+			return nil, err
+		}
+		want := c.CaptureFPS
+		if want == 0 {
+			want = 1000
+		}
+		fps, ok := pickFPS(info, c.Width, c.Height, want)
+		if !ok {
+			d.log.Warn("device does not list the configured size", "width", c.Width, "height", c.Height)
+		}
+		dev, err := v4l2.Open(info.Path, c.Width, c.Height, fps, c.Buffers)
+		if err != nil {
+			return nil, err
+		}
+		d.log.Info("video opened", "device", info.Path, "card", info.Card, "width", dev.Width, "height", dev.Height, "capture_fps", dev.FPS, "send_fps", c.FPS)
+		d.vinfoMu.Lock()
+		d.vinfo.CaptureFPS = dev.FPS
+		d.vinfoMu.Unlock()
+		return v4l2Capturer{dev}, nil
+	}
+	d.broker = stream.NewBroker(open, c.DropSameFrames, c.IdleStop, d.log.With("sub", "video"))
+	d.broker.SetMaxFPS(c.FPS)
+}
+
+func (d *daemon) videoInfo() web.VideoInfo {
+	d.vinfoMu.Lock()
+	defer d.vinfoMu.Unlock()
+	return d.vinfo
+}
+
+func (d *daemon) setupHID() {
+	if !d.c.HID.Enabled {
+		return
+	}
+	var g *gadget.Gadget
+	var err error
+	if os.Geteuid() == 0 {
+		g, err = gadget.Setup(system.GadgetOptions(d.c), d.log.With("sub", "gadget"))
+	} else {
+		g, err = gadget.Attach(system.GadgetOptions(d.c), d.log.With("sub", "gadget"))
+	}
+	if err != nil {
+		d.log.Error("usb gadget setup failed; HID and mass storage are disabled", "err", err)
+		return
+	}
+	var rel hid.ReportWriter
+	if g.RelMouse != nil {
+		rel = g.RelMouse
+	}
+	ctrl := hid.NewController(g.Keyboard, g.AbsMouse, rel, d.c.HID.PasteDelay)
+	g.Keyboard.OnOutput(func(b byte) { ctrl.SetLEDs(hid.ParseLEDs(b)) })
+	ctrl.SetWaker(g.Bus)
+	g.Bus.OnResume(func() { _ = ctrl.Resync() })
+	g.Bus.OnWakeFailed(func() { _ = ctrl.ReleaseAll() })
+	d.gadget, d.hid = g, ctrl
+}
+
+func (d *daemon) setupMSD() {
+	if !d.c.MSD.Enabled {
+		return
+	}
+	var lun msd.Lun
+	if d.gadget != nil && d.gadget.Lun != nil {
+		lun = d.gadget.Lun
+	}
+	store, err := msd.New(d.c.MSD.Dir, lun)
+	if err != nil {
+		d.log.Error("mass storage unavailable", "err", err)
+		return
+	}
+	d.msd = store
+}
+
+func (d *daemon) setupATX() {
+	a := d.c.ATX
+	if a.Mode == config.ATXDisabled {
+		return
+	}
+	lines := atx.OpenGPIO(atx.LineNames{Power: a.PowerLine, Reset: a.ResetLine, PowerLED: a.PowerLED, HDDLED: a.HDDLED},
+		a.Mode == config.ATXDryRun, d.log.With("sub", "atx"))
+	d.atx = atx.New(lines, atx.Timings{PowerShort: a.PowerShort, PowerLong: a.PowerLong, Reset: a.ResetPress}, a.Mode, d.log.With("sub", "atx"))
+}
+
+func (d *daemon) usbState() string {
+	if d.gadget == nil {
+		return "unavailable"
+	}
+	return d.gadget.State()
+}
+
+// address returns the first IPv4 address and the URL of the web UI on it.
+func (d *daemon) address() (string, string) {
+	ips := sysinfo.IPv4s()
+	if len(ips) == 0 {
+		return "", ""
+	}
+	host := ips[0]
+	if _, port, _ := net.SplitHostPort(d.c.Server.Listen); port != "" && port != "443" {
+		host = net.JoinHostPort(host, port)
+	}
+	return ips[0], "https://" + host + "/"
+}
+
+func (d *daemon) screenStatus() screen.Status {
+	in := d.sys.Read()
+	st := screen.Status{Title: d.c.Screen.Title, Hostname: in.Hostname, TempC: in.TempC, HasTemp: in.HasTemp,
+		Uptime: sysinfo.FormatUptime(in.Uptime), Load1: in.Load1, USB: d.usbState()}
+	if len(in.IPs) > 0 {
+		st.IP = in.IPs[0]
+	}
+	if in.MemTotal > 0 {
+		st.MemUsedPct = int(100 * (in.MemTotal - in.MemAvail) / in.MemTotal) //nolint:gosec // a percentage, at most 100
+	}
+	if d.broker != nil {
+		st.Viewers = d.broker.Viewers()
+	}
+	if d.enc.hub != nil {
+		st.Viewers += d.enc.hub.Viewers()
+	}
+	if d.enc.baseline != nil {
+		st.Viewers += d.enc.baseline.Viewers()
+	}
+	if d.atx != nil {
+		a := d.atx.State()
+		st.ATX, st.PowerLED = a.HasLEDs, a.PowerLED
+	}
+	return st
+}
+
+func (d *daemon) setupView() (screen.SetupView, bool) {
+	srv := d.web.Load()
+	if srv == nil {
+		return screen.SetupView{}, false
+	}
+	code, expires := srv.SetupState()
+	if code == "" {
+		return screen.SetupView{}, false
+	}
+	_, url := d.address()
+	return screen.SetupView{URL: url, Code: code, Left: max(0, time.Until(expires)), Life: web.SetupRotate}, true
+}
+
+func (d *daemon) reboot() error {
+	sc := d.c.Screen
+	if sc.RebootRequest != "" {
+		err := requestReboot(sc.RebootRequest)
+		if !errors.Is(err, os.ErrNotExist) || len(sc.RebootCommand) == 0 {
+			return err
+		}
+	}
+	cmd := exec.Command(sc.RebootCommand[0], sc.RebootCommand[1:]...) //nolint:gosec // the command comes from the configuration
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %w: %s", sc.RebootCommand, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// runScreen runs the front screen until ctx ends. The panel powers up
+// inside OpenFB (reset and sleep-out delays), so it runs in its own
+// goroutine and does not hold up the listener.
+func (d *daemon) runScreen(ctx context.Context) {
+	sc := d.c.Screen
+	fb, err := screen.OpenFB(sc.FB, sc.Backlight)
+	if err != nil {
+		d.log.Warn("front screen unavailable", "err", err)
+		return
+	}
+	fb.SetBrightness(sc.Brightness)
+	defer fb.Close()
+	scr := screen.New(fb, screen.Source{Status: d.screenStatus, Setup: d.setupView, Address: d.address}, screen.Options{
+		Rotation: sc.Rotation, Interval: sc.Interval, RebootMode: sc.Reboot, Reboot: d.reboot,
+		Timeout: sc.Timeout, StartOff: !sc.StartOn,
+	}, d.log.With("sub", "screen"))
+	d.screen.Store(scr)
+	btn := sc.Input
+	if btn == "" {
+		btn, err = screen.FindButton()
+	}
+	if err != nil {
+		d.log.Warn("front buttons unavailable", "err", err)
+	} else {
+		go func() {
+			if err := screen.WatchButtons(ctx, btn, scr.Key); err != nil {
+				d.log.Warn("front buttons stopped", "err", err)
+			}
+		}()
+	}
+	scr.Run(ctx)
+}
+
+// openSessions loads the saved sessions and saves them every minute until
+// ctx ends. A file that cannot be read is logged; blikvmd then starts with
+// no sessions.
+func (d *daemon) openSessions(ctx context.Context) *auth.Sessions {
+	sessions := auth.NewSessions(d.c.Auth.SessionIdle, d.c.Auth.SessionMax)
+	if err := sessions.Persist(filepath.Join(d.c.DataDir, "sessions.yaml"), filepath.Join(d.c.DataDir, "sessions.json")); err != nil {
+		d.log.Warn("could not load saved sessions; starting without them", "err", err)
+	}
 	go func() {
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()
@@ -317,70 +388,78 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 			case <-t.C:
 				sessions.Sweep()
 				if err := sessions.Flush(); err != nil {
-					logger.Warn("could not save sessions", "err", err)
+					d.log.Warn("could not save sessions", "err", err)
 				}
 			}
 		}
 	}()
-	srv := web.New(web.Deps{
+	return sessions
+}
+
+func (d *daemon) webDeps(certs *tlscert.Store, sessions *auth.Sessions) web.Deps {
+	c := d.c
+	deps := web.Deps{
 		SetupChanged: func() {
-			if scr := scrRef.Load(); scr != nil {
+			if scr := d.screen.Load(); scr != nil {
 				scr.Poke()
 			}
 		},
-		Log: logger.With("sub", "web"), Helper: system.SettingsHelper(logger), TLS: certs, DataDir: c.DataDir,
+		Log: d.log.With("sub", "web"), Helper: system.SettingsHelper(d.log), TLS: certs, DataDir: c.DataDir,
 		SettingsFile: config.SettingsFile, Sessions: sessions,
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow, c.Auth.LoginLockout),
-		SessionMax: c.Auth.SessionMax, Video: broker, VideoInfo: func() web.VideoInfo { vinfoMu.Lock(); defer vinfoMu.Unlock(); return vinfo },
-		HID: ctrl, USBState: usbState, USBBus: usbBus, PasteLayout: c.HID.PasteLayout, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
-		H264: hub, H264Baseline: enc.baseline, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
+		SessionMax: c.Auth.SessionMax, Video: d.broker, VideoInfo: d.videoInfo,
+		HID: d.hid, USBState: d.usbState, PasteLayout: c.HID.PasteLayout, MSD: d.msd, ATX: d.atx, Sys: d.sys, Version: d.version,
+		H264: d.enc.hub, H264Baseline: d.enc.baseline, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
 		H264Profile: c.Video.H264.Profile, H264StartBitrate: c.Video.H264.StartRate * 1000,
-		H264FrameTransfer: c.Video.H264.FrameTransfer, RTC: rtcSrv,
-		Audio: setupAudio(c, logger),
-	})
-	defer srv.Close()
-	srvRef.Store(srv)
-	srv.SetupCode()
-	if scr := scrRef.Load(); scr != nil {
-		scr.Poke()
+		H264FrameTransfer: c.Video.H264.FrameTransfer, RTC: d.enc.rtc,
+		Audio: setupAudio(c, d.log),
 	}
+	if d.gadget != nil {
+		deps.USBBus = d.gadget.Bus.Status
+	}
+	return deps
+}
 
-	hs := newHTTPServer(c.Server.Listen, srv, certs.GetCertificate, logger)
+// serveHTTP serves srv on the HTTPS listener, and the redirect listener
+// if it is set, until ctx ends or the HTTPS listener fails.
+func (d *daemon) serveHTTP(ctx context.Context, srv *web.Server, certs *tlscert.Store) error {
+	c := d.c.Server
+	hs := newHTTPServer(c.Listen, srv, certs.GetCertificate, d.log)
 	var rs *http.Server
-	if c.Server.HTTPRedirect != "" {
-		rs = newRedirectServer(c.Server.HTTPRedirect, c.Server.Listen, logger)
+	if c.HTTPRedirect != "" {
+		rs = newRedirectServer(c.HTTPRedirect, c.Listen, d.log)
 		go func() {
-			logger.Info("redirecting plain HTTP to HTTPS", "addr", c.Server.HTTPRedirect)
+			d.log.Info("redirecting plain HTTP to HTTPS", "addr", c.HTTPRedirect)
 			if err := rs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				logger.Warn("HTTP redirect listener stopped", "err", err)
+				d.log.Warn("HTTP redirect listener stopped", "err", err)
 			}
 		}()
 	}
 	errc := make(chan error, 1)
 	go func() {
-		logger.Info("listening", "addr", c.Server.Listen, "version", version)
+		d.log.Info("listening", "addr", c.Listen, "version", d.version)
 		errc <- hs.ListenAndServeTLS("", "")
 	}()
+	var err error
 	select {
 	case <-ctx.Done():
-		logger.Info("shutting down")
+		d.log.Info("shutting down")
 	case err = <-errc:
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	_ = hs.Shutdown(sctx)
 	if rs != nil {
 		_ = rs.Shutdown(sctx)
 	}
 	cancel()
 	_ = hs.Close()
-	stop()
-	<-screenDone
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
 	return err
 }
 
+// presetRates returns each preset's ceiling in bit/s.
 func presetRates(h config.H264) map[string]int {
 	out := make(map[string]int, len(h.Presets))
 	for k := range h.Presets {

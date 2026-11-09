@@ -44,15 +44,16 @@ func TestServerSpeaksOnlyHTTP1(t *testing.T) {
 		t.Fatal(err)
 	}
 	hs := newHTTPServer("127.0.0.1:0", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, r.Proto)
+		_, _ = io.WriteString(w, r.Proto)
 	}), certs.GetCertificate, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	go hs.ServeTLS(ln, "", "")
+	go func() { _ = hs.ServeTLS(ln, "", "") }()
 	defer hs.Close()
-	conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2", "http/1.1"}})
+	conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h2", "http/1.1"}}) //nolint:gosec // the test certificate is self-signed
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,8 +61,12 @@ func TestServerSpeaksOnlyHTTP1(t *testing.T) {
 	if p := conn.ConnectionState().NegotiatedProtocol; p == "h2" {
 		t.Fatalf("server negotiated %q", p)
 	}
-	c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}}
-	resp, err := c.Get("https://" + ln.Addr().String() + "/")
+	c := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}} //nolint:gosec // the test certificate is self-signed
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+ln.Addr().String()+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
