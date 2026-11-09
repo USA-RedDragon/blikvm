@@ -1,0 +1,5 @@
+#!/bin/sh
+# ntpd starts without waiting for the lease. If it could not resolve its
+# servers yet, busybox ntpd tries again only after 4, 12, 28 s and so on,
+# so restart it now that DNS works.
+rc-service --ifstarted ntpd restart </dev/null >/dev/null 2>&1 &

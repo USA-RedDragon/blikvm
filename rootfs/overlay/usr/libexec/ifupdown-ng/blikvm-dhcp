@@ -2,14 +2,27 @@
 # DHCP with busybox udhcpc that asks for the last leased address (kept on
 # /data) and, unlike the stock dhcp executor, does not release the lease
 # on shutdown, so the server keeps the address for this client.
+#
+# udhcpc runs in the background, so the boot does not wait for a lease.
+# It starts when the link has carrier, or after 10 s: discover packets
+# sent before the link is up are lost, and udhcpc then waits for a retry.
 [ -n "$VERBOSE" ] && set -x
 
 pidfile="/run/udhcpc.$IFACE.pid"
 leasefile="/data/dhcp/$IFACE.ip"
 
+run() {
+	local i=0
+	while [ $i -lt 100 ] && [ "$(cat "/sys/class/net/$IFACE/carrier" 2>/dev/null)" != 1 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	exec ${MOCK} /sbin/udhcpc "$@"
+}
+
 case "$PHASE" in
 up)
-	set -- -b -p "$pidfile" -i "$IFACE" -x "hostname:$(hostname)"
+	set -- -b -S -p "$pidfile" -i "$IFACE" -x "hostname:$(hostname)"
 	if [ -r "$leasefile" ]; then
 		ip=$(head -n 1 "$leasefile")
 		case "$ip" in
@@ -17,7 +30,8 @@ up)
 		*) set -- "$@" -r "$ip" ;;
 		esac
 	fi
-	${MOCK} /sbin/udhcpc "$@"
+	run "$@" </dev/null >/dev/null 2>&1 &
+	echo $! >"$pidfile"
 	;;
 down)
 	[ -r "$pidfile" ] && ${MOCK} kill "$(cat "$pidfile")"
