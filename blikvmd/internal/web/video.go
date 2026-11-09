@@ -250,11 +250,17 @@ func (v *videoConn) housekeeping(r *http.Request, sess *auth.Session) {
 		}
 		hub := v.s.d.H264
 		v.mu.Lock()
-		if v.rtc != nil {
-			hub = v.rtc.Hub()
+		rs := v.rtc
+		if rs != nil {
+			hub = rs.Hub()
 		}
 		v.mu.Unlock()
 		msg := map[string]any{"t": "stats", "h264": hub.Stats()}
+		if rs != nil {
+			if ck, ok := rs.AudioClock(); ok {
+				msg["audio_clock"] = ck
+			}
+		}
 		if l, ok := v.link(); ok {
 			msg["link"] = l
 		}
