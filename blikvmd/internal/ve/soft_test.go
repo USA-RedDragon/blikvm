@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
+	"math"
 	"testing"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
@@ -152,5 +153,32 @@ func TestOpenDeviceNotSupported(t *testing.T) {
 	_, err := OpenDevice("/nonexistent/sun50i-ve")
 	if !errors.Is(err, ErrNotSupported) {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestFieldConversions(t *testing.T) {
+	if v, ok := toU32(7); !ok || v != 7 {
+		t.Errorf("toU32(7) = %d, %v", v, ok)
+	}
+	if _, ok := toU32(-1); ok {
+		t.Error("toU32(-1) fits")
+	}
+	if math.MaxInt > math.MaxUint32 {
+		big := uint64(math.MaxUint32) + 1
+		if _, ok := toU32(int(big)); ok {
+			t.Error("toU32(1<<32) fits")
+		}
+	}
+	if v, ok := toI32(-6); !ok || v != -6 {
+		t.Errorf("toI32(-6) = %d, %v", v, ok)
+	}
+	if math.MaxInt > math.MaxInt32 {
+		big := int64(math.MaxInt32) + 1
+		if _, ok := toI32(int(big)); ok {
+			t.Error("toI32(1<<31) fits")
+		}
+	}
+	if got := hwTime(math.MaxInt64 + 1); got != math.MaxInt64 {
+		t.Errorf("hwTime saturates at %d", got)
 	}
 }

@@ -3,6 +3,7 @@ package ve
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"syscall"
@@ -111,7 +112,13 @@ func (d *Device) Info() Info { return d.info }
 
 // Configure implements Engine.
 func (d *Device) Configure(c Config) (Layout, error) {
-	in := abiConfig{Width: uint32(c.Width), Height: uint32(c.Height), Flags: configEncode, NumSurfaces: uint32(c.Surfaces)}
+	w, okW := toU32(c.Width)
+	h, okH := toU32(c.Height)
+	n, okN := toU32(c.Surfaces)
+	if !okW || !okH || !okN {
+		return Layout{}, &Error{Op: opConfigure, Status: ErrInvalid, Err: errors.New("size or surface count out of range")}
+	}
+	in := abiConfig{Width: w, Height: h, Flags: configEncode, NumSurfaces: n}
 	if c.CABAC {
 		in.Flags |= configCABAC
 	}
@@ -131,10 +138,15 @@ func (d *Device) Decode(jpeg []byte, surface int) (DecodeResult, error) {
 	if len(jpeg) == 0 {
 		return DecodeResult{}, &Error{Op: opDecode, Status: ErrInvalid}
 	}
-	in := abiDecode{JPEG: uint64(uintptr(unsafe.Pointer(&jpeg[0]))), JPEGBytes: uint32(len(jpeg)), Surface: uint32(surface)}
+	size, okSize := toU32(len(jpeg))
+	surf, okSurf := toU32(surface)
+	if !okSize || !okSurf {
+		return DecodeResult{}, &Error{Op: opDecode, Status: ErrInvalid, Err: errors.New("JPEG size or surface out of range")}
+	}
+	in := abiDecode{JPEG: uint64(uintptr(unsafe.Pointer(&jpeg[0]))), JPEGBytes: size, Surface: surf}
 	err := d.ioctl(iocDecode, unsafe.Pointer(&in))
 	runtime.KeepAlive(jpeg)
-	r := DecodeResult{Width: int(in.Width), Height: int(in.Height), HWTime: time.Duration(in.HWTimeNs)}
+	r := DecodeResult{Width: int(in.Width), Height: int(in.Height), HWTime: hwTime(in.HWTimeNs)}
 	return r, statusErr(opDecode, err, in.Status, in.HWStatus)
 }
 
@@ -146,10 +158,18 @@ func (d *Device) Encode(r *EncodeRequest) (EncodeResult, error) {
 	if cap(r.Stream) < d.layout.StreamBytes || cap(r.Stream) == 0 {
 		return EncodeResult{}, &Error{Op: opEncode, Status: ErrInvalid, Err: errors.New("stream buffer too small")}
 	}
+	surface, okSurface := toU32(r.Surface)
+	qp, okQP := toU32(r.QP)
+	cabac, okCABAC := toU32(r.CABACInitIDC)
+	deblock, okDeblock := toU32(r.DeblockIDC)
+	alpha, okAlpha := toI32(r.Alpha)
+	beta, okBeta := toI32(r.Beta)
+	if !okSurface || !okQP || !okCABAC || !okDeblock || !okAlpha || !okBeta {
+		return EncodeResult{}, &Error{Op: opEncode, Status: ErrInvalid, Err: errors.New("request field out of range")}
+	}
 	in := abiEncode{
-		Surface: uint32(r.Surface), ReferencePass: r.ReferencePass, QP: uint32(r.QP),
-		CABACInitIDC: uint32(r.CABACInitIDC), DeblockIDC: uint32(r.DeblockIDC),
-		AlphaOffset: int32(r.Alpha), BetaOffset: int32(r.Beta), NumUnits: uint32(len(r.Units)),
+		Surface: surface, ReferencePass: r.ReferencePass, QP: qp, CABACInitIDC: cabac, DeblockIDC: deblock,
+		AlphaOffset: alpha, BetaOffset: beta, NumUnits: uint32(len(r.Units)), //nolint:gosec // validUnits keeps len(r.Units) in [1,MaxUnits]
 	}
 	if r.Key {
 		in.Flags |= encKey
@@ -159,13 +179,13 @@ func (d *Device) Encode(r *EncodeRequest) (EncodeResult, error) {
 	}
 	d.headers = d.headers[:0]
 	for i, u := range r.Units {
-		in.UnitBits[i] = uint32(u.Bits)
+		in.UnitBits[i] = uint32(u.Bits) //nolint:gosec // validUnits keeps u.Bits in [8,8*MaxUnitBytes]
 		d.headers = append(d.headers, u.Data[:(u.Bits+7)/8]...)
 	}
 	stream := r.Stream[:cap(r.Stream)]
 	in.Headers = uint64(uintptr(unsafe.Pointer(&d.headers[0])))
 	in.Stream = uint64(uintptr(unsafe.Pointer(&stream[0])))
-	in.StreamCapacity = uint32(len(stream))
+	in.StreamCapacity = uint32(min(uint64(len(stream)), math.MaxUint32)) //nolint:gosec // clamped to math.MaxUint32
 	err := d.ioctl(iocEncode, unsafe.Pointer(&in))
 	runtime.KeepAlive(d.headers)
 	runtime.KeepAlive(stream)
@@ -175,8 +195,33 @@ func (d *Device) Encode(r *EncodeRequest) (EncodeResult, error) {
 	if int(in.BytesUsed) > len(stream) {
 		return EncodeResult{}, &Error{Op: opEncode, Status: ErrEngineError, Err: errors.New("bytes_used beyond the buffer")}
 	}
-	return EncodeResult{PassID: in.PassID, Stream: stream[:in.BytesUsed], HWTime: time.Duration(in.HWTimeNs)}, nil
+	return EncodeResult{PassID: in.PassID, Stream: stream[:in.BytesUsed], HWTime: hwTime(in.HWTimeNs)}, nil
 }
 
 // Close ends the session.
 func (d *Device) Close() error { return d.f.Close() }
+
+// toU32 converts an int to a uint32 field and reports whether it fits.
+func toU32(v int) (uint32, bool) {
+	if v < 0 || uint64(v) > math.MaxUint32 {
+		return 0, false
+	}
+	return uint32(v), true
+}
+
+// toI32 converts an int to an int32 field and reports whether it fits.
+func toI32(v int) (int32, bool) {
+	if v < math.MinInt32 || v > math.MaxInt32 {
+		return 0, false
+	}
+	return int32(v), true
+}
+
+// hwTime converts the engine time in nanoseconds, saturating at the
+// largest Duration.
+func hwTime(ns uint64) time.Duration {
+	if ns > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return time.Duration(ns)
+}
