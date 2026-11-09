@@ -37,9 +37,12 @@ stop() {
 	default_stop
 }
 
+# A failed release must not fail the stop: then "restart" would not start
+# blikvmd again. blikvmd drives the button lines low when it starts anyway.
 stop_post() {
 	[ -x "$blikvmd" ] || return 0
-	"$blikvmd" atx-release
+	"$blikvmd" atx-release || ewarn "blikvmd atx-release failed; the ATX button lines may still be driven"
+	return 0
 }
 
 status() {
