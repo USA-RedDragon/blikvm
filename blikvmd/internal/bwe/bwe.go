@@ -211,50 +211,79 @@ func (c *Controller) Update(f Feedback) int {
 		queue = min(f.QueueDelay, c.lastQueue)
 		c.lastQueue = f.QueueDelay
 	}
-	severe := f.Backlog || (f.HasDelay && queue >= 4*target)
-	reason := ""
-	switch {
-	case f.Backlog:
-		reason = ReasonBacklog
-	case f.HasDelay && queue >= target:
-		reason = ReasonDelay
-	case f.Loss > 0.1:
-		reason = ReasonLoss
-	case f.Overuse:
-		reason = ReasonOveruse
-	}
-	if reason != "" {
-		gap := c.cfg.DecreaseGap
-		if severe {
-			gap /= 2
-		}
-		if !c.lastDown.IsZero() && f.Now.Sub(c.lastDown) < gap {
-			return int(c.est)
-		}
-		base := c.est
-		if f.Received > 0 {
-			base = min(base, f.Received)
-		} else if f.Sent > 0.5*c.est {
-			base = min(base, f.Sent)
-		}
-		factor := 0.85
-		switch {
-		case f.HasDelay:
-			factor = max(0.5, 0.9-queue.Seconds())
-		case severe:
-			factor = 0.7
-		}
-		floor := float64(c.cfg.Min)
-		if f.Received > 0 && f.HasDelay {
-			floor = max(floor, 0.5*f.Received)
-		}
-		c.mark = base
-		c.carried = c.carried[:0]
-		c.est = max(floor, base*factor)
-		c.lastDown = f.Now
-		c.reason = reason
+	if reason := congestion(f, queue, target); reason != "" {
+		c.decrease(f, queue, reason)
 		return int(c.est)
 	}
+	limit, guarded := c.limit(f, queue, target)
+	if c.est >= limit {
+		c.atLimit(f, limit, guarded)
+		return int(c.est)
+	}
+	if c.holds(f, queue, target) {
+		return int(c.est)
+	}
+	if c.cfg.UseLinkRate && f.LinkRate > 0 && c.est < c.cfg.LinkShare*f.LinkRate {
+		c.est = min(limit, c.cfg.LinkShare*f.LinkRate, 2*c.est)
+		c.reason = ReasonLinkRate
+		return int(c.est)
+	}
+	c.grow(f, limit, dt)
+	return int(c.est)
+}
+
+// congestion returns the reason to cut the estimate, or "".
+func congestion(f Feedback, queue, target time.Duration) string {
+	switch {
+	case f.Backlog:
+		return ReasonBacklog
+	case f.HasDelay && queue >= target:
+		return ReasonDelay
+	case f.Loss > 0.1:
+		return ReasonLoss
+	case f.Overuse:
+		return ReasonOveruse
+	}
+	return ""
+}
+
+// decrease cuts the estimate for reason unless the last cut is too recent.
+func (c *Controller) decrease(f Feedback, queue time.Duration, reason string) {
+	severe := f.Backlog || (f.HasDelay && queue >= 4*c.cfg.QueueTarget)
+	gap := c.cfg.DecreaseGap
+	if severe {
+		gap /= 2
+	}
+	if !c.lastDown.IsZero() && f.Now.Sub(c.lastDown) < gap {
+		return
+	}
+	base := c.est
+	if f.Received > 0 {
+		base = min(base, f.Received)
+	} else if f.Sent > 0.5*c.est {
+		base = min(base, f.Sent)
+	}
+	factor := 0.85
+	switch {
+	case f.HasDelay:
+		factor = max(0.5, 0.9-queue.Seconds())
+	case severe:
+		factor = 0.7
+	}
+	floor := float64(c.cfg.Min)
+	if f.Received > 0 && f.HasDelay {
+		floor = max(floor, 0.5*f.Received)
+	}
+	c.mark = base
+	c.carried = c.carried[:0]
+	c.est = max(floor, base*factor)
+	c.lastDown = f.Now
+	c.reason = reason
+}
+
+// limit records the rates carried without a queue and returns the
+// highest estimate allowed now, and whether the latency guard sets it.
+func (c *Controller) limit(f Feedback, queue, target time.Duration) (float64, bool) {
 	limit := float64(c.cfg.Max)
 	if !f.Detector {
 		limit = min(limit, float64(c.cfg.Start))
@@ -263,14 +292,11 @@ func (c *Controller) Update(f Feedback) int {
 		c.carried = append(c.carried, rateSample{f.Now, f.Sent})
 		c.good = append(c.good, rateSample{f.Now, f.Sent})
 	}
-	carried, recent := 0.0, 0.0
+	carried := 0.0
 	c.carried = dropOlder(c.carried, f.Now, carriedWindow)
 	c.good = dropOlder(c.good, f.Now, recoverWindow)
 	for _, x := range c.carried {
 		carried = max(carried, x.r)
-	}
-	for _, x := range c.good {
-		recent = max(recent, x.r)
 	}
 	guarded := false
 	if c.link > 0 && c.link >= distrust*carried {
@@ -279,35 +305,45 @@ func (c *Controller) Update(f Feedback) int {
 			limit, guarded = max(g, float64(c.cfg.Min)), true
 		}
 	}
-	if c.est >= limit {
-		c.est = limit
-		c.reason = ReasonCeiling
-		if c.link > 0 && limit < float64(c.cfg.Max) {
-			c.reason = ReasonLinkCap
-		}
-		if guarded {
-			c.reason = ReasonGuard
-		}
-		if !f.Detector && limit < float64(c.cfg.Max) {
-			c.reason = ReasonNoDelay
-		}
-		return int(c.est)
+	return limit, guarded
+}
+
+// atLimit sets the estimate to limit and says which bound set it.
+func (c *Controller) atLimit(f Feedback, limit float64, guarded bool) {
+	c.est = limit
+	c.reason = ReasonCeiling
+	if c.link > 0 && limit < float64(c.cfg.Max) {
+		c.reason = ReasonLinkCap
 	}
+	if guarded {
+		c.reason = ReasonGuard
+	}
+	if !f.Detector && limit < float64(c.cfg.Max) {
+		c.reason = ReasonNoDelay
+	}
+}
+
+// holds reports whether the estimate must hold: the queue drains, the
+// sender sends less than the estimate, or a cut is recent.
+func (c *Controller) holds(f Feedback, queue, target time.Duration) bool {
 	switch {
 	case f.Underuse || (f.HasDelay && queue > target/2):
 		c.reason = ReasonDrain
-		return int(c.est)
 	case f.Sent < 0.6*c.est:
 		c.reason = ReasonIdle
-		return int(c.est)
 	case !c.lastDown.IsZero() && f.Now.Sub(c.lastDown) < c.cfg.Hold:
 		c.reason = ReasonSettle
-		return int(c.est)
+	default:
+		return false
 	}
-	if c.cfg.UseLinkRate && f.LinkRate > 0 && c.est < c.cfg.LinkShare*f.LinkRate {
-		c.est = min(limit, c.cfg.LinkShare*f.LinkRate, 2*c.est)
-		c.reason = ReasonLinkRate
-		return int(c.est)
+	return true
+}
+
+// grow raises the estimate toward limit for dt seconds.
+func (c *Controller) grow(f Feedback, limit, dt float64) {
+	recent := 0.0
+	for _, x := range c.good {
+		recent = max(recent, x.r)
 	}
 	growth := c.cfg.FastGrowth
 	c.reason = ReasonProbe
@@ -323,7 +359,6 @@ func (c *Controller) Update(f Feedback) int {
 		growth = c.cfg.StartGrowth
 	}
 	c.est = min(limit, c.est*(1+growth*dt))
-	return int(c.est)
 }
 
 // DelayTracker turns one-way delay samples, whose clock offset is
