@@ -1,6 +1,6 @@
 module github.com/USA-RedDragon/blikvm/blikvmd
 
-go 1.27.2
+go 1.27.3
 
 require (
 	github.com/BurntSushi/toml v1.6.0
@@ -13,6 +13,7 @@ require (
 	github.com/pion/rtp v1.10.5
 	github.com/pion/sdp/v3 v3.0.20
 	github.com/pion/webrtc/v4 v4.2.22
+	github.com/thesyncim/gopus v0.2.3
 	github.com/warthog618/go-gpiocdev v0.10.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/image v0.47.0

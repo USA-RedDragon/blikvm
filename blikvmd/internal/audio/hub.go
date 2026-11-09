@@ -56,6 +56,10 @@ type Options struct {
 	Bitrate int
 	// MinBitrate is the lowest rate a listener can ask for.
 	MinBitrate int
+	// LowBitrate is the rate of the "low" preset.
+	LowBitrate int
+	// Complexity is the Opus encoder complexity, 0 to 10.
+	Complexity int
 	// IdleStop is how long the capture runs without listeners.
 	IdleStop time.Duration
 	// OpenRetry is the wait before opening the capture again.
@@ -79,6 +83,12 @@ func (o *Options) defaults() {
 	}
 	if o.MinBitrate <= 0 {
 		o.MinBitrate = 24_000
+	}
+	if o.LowBitrate <= 0 {
+		o.LowBitrate = 48_000
+	}
+	if o.Complexity < 0 || o.Complexity > 10 {
+		o.Complexity = 10
 	}
 	if o.IdleStop <= 0 {
 		o.IdleStop = 2 * time.Second
