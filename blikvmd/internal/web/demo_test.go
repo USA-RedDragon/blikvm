@@ -160,7 +160,9 @@ func (o originToHTTPS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // admin / demo-password. The audio is a quiet tone with a click at every
 // whole second, when the picture flashes white; with ?audiotest in the URL
 // the page records each click's capture-to-heard latency in
-// blikvmdAudio.clicks. BLIKVMD_UI_DEMO_PPM makes the fake audio clock run
+// blikvmdAudio.clicks. BLIKVMD_UI_DEMO_AUDIO_JITTER (for example "1ms")
+// adds random error to the fake audio's capture times, as a USB audio
+// driver's timestamps have. BLIKVMD_UI_DEMO_PPM makes the fake audio clock run
 // that many parts per million fast (or slow, if negative).
 // BLIKVMD_UI_DEMO_PICTURE=busy uses a 960x540
 // picture whose JPEG frames are large; /demo/still?on=1 and ?on=0 stop
@@ -202,6 +204,7 @@ func TestUIDemo(t *testing.T) {
 		Audio: audio.NewHub(func() (audio.Source, error) {
 			f := audio.NewFakeSource()
 			f.PPM, _ = strconv.ParseFloat(os.Getenv("BLIKVMD_UI_DEMO_PPM"), 64)
+			f.Jitter, _ = time.ParseDuration(os.Getenv("BLIKVMD_UI_DEMO_AUDIO_JITTER"))
 			return f, nil
 		}, audio.NewOpus, audio.Options{}, quiet),
 	})

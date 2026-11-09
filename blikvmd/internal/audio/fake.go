@@ -2,6 +2,7 @@ package audio
 
 import (
 	"math"
+	"math/rand/v2"
 	"sync/atomic"
 	"time"
 )
@@ -20,6 +21,9 @@ type FakeSource struct {
 	PPM float64
 	// Tone is the amplitude of the 440 Hz tone, 0 to 1.
 	Tone float64
+	// Jitter adds up to this much random error to the reported capture
+	// times, as a USB audio driver's period timestamps have.
+	Jitter time.Duration
 
 	start   time.Time
 	n       int64
@@ -64,6 +68,9 @@ func (f *FakeSource) Read(buf []int16) (int, time.Time, error) {
 		}
 	}
 	f.n += int64(k)
+	if f.Jitter > 0 {
+		at = at.Add(time.Duration(rand.Int64N(int64(2*f.Jitter))) - f.Jitter)
+	}
 	return k, at, nil
 }
 
