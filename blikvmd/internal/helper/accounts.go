@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,18 +18,25 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysconf"
 )
 
-// Passwords are checked with unix_chkpwd from linux-pam and set with busybox
-// chpasswd. The helper never hashes or compares a password itself.
+// Passwords are checked with unix_chkpwd from linux-pam and hashed with
+// busybox cryptpw. The helper never hashes or compares a password itself;
+// it only puts the hash that cryptpw prints into the shadow file. busybox
+// chpasswd cannot be used: it also rewrites /etc/passwd, which is on the
+// read-only root.
 const (
 	UnixChkpwd = "/usr/sbin/unix_chkpwd"
-	Chpasswd   = "/usr/sbin/chpasswd"
+	Cryptpw    = "/usr/bin/cryptpw"
 )
 
 // MinPassword and MaxPassword bound the admin password length in bytes.
+// unix_chkpwd reads at most 512 bytes (PAM_MAX_RESP_SIZE), so a longer
+// password could be set but never checked.
 const (
 	MinPassword = 8
-	MaxPassword = 1024
+	MaxPassword = 256
 )
+
+var sha512Crypt = regexp.MustCompile(`^\$6\$(rounds=[0-9]+\$)?[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{43,86}$`)
 
 // writeFile writes a file atomically. Ownership is set only in production;
 // tests run under a temporary root as an ordinary user.
@@ -57,8 +65,8 @@ func validUser(name string) bool {
 }
 
 // CheckPasswordText checks a new password: MinPassword to MaxPassword bytes,
-// no NUL (unix_chkpwd ends input at NUL) and no line break (chpasswd reads
-// one user:password line).
+// no NUL (unix_chkpwd ends input at NUL) and no line break (cryptpw reads
+// one line).
 func CheckPasswordText(pw string) error {
 	if len(pw) < MinPassword {
 		return fmt.Errorf("the password must have at least %d characters", MinPassword)
@@ -72,34 +80,50 @@ func CheckPasswordText(pw string) error {
 	return nil
 }
 
-// backoff limits password checks for all callers together: after a failed
-// check the next one must wait 1 s, doubling to 30 s for each failure in a
-// row. A success resets it. It never locks the account.
+// backoff limits wrong passwords for all callers together with a token
+// bucket: each wrong password takes a token, the bucket holds failBurst and
+// gets one back every failRefill. With no token left, checks wait. It never
+// locks the account: an attacker who wants to keep the owner out must
+// keep guessing faster than one guess every failRefill.
 type backoff struct {
-	mu   sync.Mutex
-	next time.Time
-	wait time.Duration
-	now  func() time.Time
+	mu     sync.Mutex
+	tokens float64
+	at     time.Time
+	now    func() time.Time
+}
+
+const (
+	failBurst  = 5
+	failRefill = 12 * time.Second
+)
+
+func (b *backoff) refill() {
+	now := b.now()
+	if b.at.IsZero() {
+		b.tokens, b.at = failBurst, now
+		return
+	}
+	b.tokens = min(failBurst, b.tokens+float64(now.Sub(b.at))/float64(failRefill))
+	b.at = now
 }
 
 func (b *backoff) allow() (time.Duration, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if d := b.next.Sub(b.now()); d > 0 {
-		return d, false
+	b.refill()
+	if b.tokens >= 1 {
+		return 0, true
 	}
-	return 0, true
+	return time.Duration((1 - b.tokens) * float64(failRefill)), false
 }
 
 func (b *backoff) record(ok bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if ok {
-		b.wait, b.next = 0, time.Time{}
-		return
+	b.refill()
+	if !ok {
+		b.tokens = max(0, b.tokens-1)
 	}
-	b.wait = min(max(time.Second, 2*b.wait), 30*time.Second)
-	b.next = b.now().Add(b.wait)
 }
 
 // limitedError carries the time to wait.
@@ -168,11 +192,11 @@ func (h *Helper) checkPassword(ctx context.Context, user, pw string) error {
 	if err != nil {
 		return err
 	}
+	h.chkMu.Lock()
+	defer h.chkMu.Unlock()
 	if wait, ok := h.limit.allow(); !ok {
 		return limitedError{wait}
 	}
-	h.chkMu.Lock()
-	defer h.chkMu.Unlock()
 	if user != admin || len(pw) == 0 || len(pw) > MaxPassword || strings.ContainsRune(pw, 0) {
 		h.limit.record(false)
 		return errWrongPassword
@@ -207,13 +231,43 @@ func (h *Helper) setPassword(ctx context.Context, pw string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := h.os.Run(ctx, []byte(u+":"+pw+"\n"), Chpasswd, "-c", "sha512"); err != nil {
-		return fmt.Errorf("chpasswd failed: %s", strings.SplitN(err.Error(), ":", 2)[0])
+	out, err := h.os.Run(ctx, []byte(pw), Cryptpw, "-m", "sha512")
+	if err != nil {
+		return errors.New("cryptpw failed")
 	}
-	if err := sysconf.SyncDir(h.paths.P(SystemDir)); err != nil {
-		h.log.Warn("sync", "err", err)
+	hash := strings.TrimSpace(string(out))
+	if !sha512Crypt.MatchString(hash) {
+		return errors.New("cryptpw printed something that is not a SHA-512 crypt hash")
+	}
+	if err := h.setShadowHash(u, hash); err != nil {
+		return err
 	}
 	return h.writeSudoers()
+}
+
+// setShadowHash puts hash into the password field of user in the shadow
+// file and sets the last-change day, keeping every other line as it is.
+func (h *Helper) setShadowHash(user, hash string) error {
+	target := h.paths.P(ShadowFile)
+	b, err := os.ReadFile(target)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	found := false
+	for i, l := range lines {
+		f := strings.Split(l, ":")
+		if len(f) == 9 && f[0] == user {
+			f[1] = hash
+			f[2] = strconv.FormatInt(h.now().Unix()/86400, 10)
+			lines[i] = strings.Join(f, ":")
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("user %s is not in %s", user, ShadowFile)
+	}
+	return h.writeFile(target, []byte(strings.Join(lines, "\n")+"\n"), 0o640, 0, lookupGroup(h.paths.P(EtcGroup), "shadow"))
 }
 
 // writeSudoers allows sudo without a password only while the admin

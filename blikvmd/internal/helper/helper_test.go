@@ -33,15 +33,19 @@ type exitErr int
 func (e exitErr) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 func (e exitErr) ExitCode() int { return int(e) }
 
-// fakeOS records commands. unix_chkpwd accepts the password in pw, and
-// chpasswd writes a fake hash into the shadow file.
+// fakeOS records commands. cryptpw "hashes" with SHA-256 and unix_chkpwd
+// compares against the hash in the shadow file, like the real tools.
 type fakeOS struct {
 	mu       sync.Mutex
 	root     string
 	cmds     []string
-	pw       string
 	hostname string
 	fail     map[string]error
+}
+
+func fakeHash(pw string) string {
+	s := sha256.Sum256([]byte(pw))
+	return "$6$saltsalt$" + hex.EncodeToString(s[:])
 }
 
 func (f *fakeOS) Run(_ context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
@@ -54,23 +58,16 @@ func (f *fakeOS) Run(_ context.Context, stdin []byte, name string, args ...strin
 	}
 	switch filepath.Base(name) {
 	case "unix_chkpwd":
-		if string(stdin) != f.pw+"\x00" || f.pw == "" {
-			return nil, exitErr(7)
-		}
-	case "chpasswd":
-		user, pw, _ := strings.Cut(strings.TrimSuffix(string(stdin), "\n"), ":")
-		p := filepath.Join(f.root, ShadowFile)
-		b, _ := os.ReadFile(p)
-		var out []string
-		for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-			if fl := strings.Split(l, ":"); fl[0] == user {
-				fl[1] = "$6$salt$" + hex.EncodeToString([]byte(pw))
-				l = strings.Join(fl, ":")
+		b, _ := os.ReadFile(filepath.Join(f.root, ShadowFile))
+		pw, ok := strings.CutSuffix(string(stdin), "\x00")
+		for _, l := range strings.Split(string(b), "\n") {
+			if fl := strings.Split(l, ":"); fl[0] == args[0] && ok && fl[1] == fakeHash(pw) {
+				return nil, nil
 			}
-			out = append(out, l)
 		}
-		f.pw = pw
-		return nil, os.WriteFile(p, []byte(strings.Join(out, "\n")+"\n"), 0o640)
+		return nil, exitErr(7)
+	case "cryptpw":
+		return []byte(fakeHash(string(stdin)) + "\n"), nil
 	}
 	return nil, nil
 }
@@ -212,8 +209,11 @@ func TestShadowAndAuth(t *testing.T) {
 	e.fails(OpSetInitial, SetInitialArgs{Password: "short"}, CodeInvalid)
 	e.fails(OpSetInitial, SetInitialArgs{Password: "good password\nadmin:x"}, CodeInvalid)
 	e.setPassword("correct horse")
-	if !e.os.took("chpasswd -c sha512") {
-		t.Fatal("chpasswd not run")
+	if !e.os.took("cryptpw -m sha512") || !strings.Contains(e.read(ShadowFile), "admin:"+fakeHash("correct horse")+":") {
+		t.Fatalf("password not set with cryptpw:\n%s", e.read(ShadowFile))
+	}
+	if st, _ := os.Stat(e.path(ShadowFile)); st.Mode().Perm() != 0o640 {
+		t.Errorf("shadow mode after a change %v", st.Mode())
 	}
 	if _, err := os.Stat(e.path(RunNoPasswd)); !errors.Is(err, os.ErrNotExist) {
 		t.Error("NOPASSWD rule kept after the password was set")
@@ -233,20 +233,23 @@ func TestShadowAndAuth(t *testing.T) {
 		t.Error("unix_chkpwd not used")
 	}
 	e.fails(OpVerify, VerifyArgs{User: "root", Password: "correct horse"}, CodeDenied)
+	for i := 0; i < failBurst-2; i++ {
+		e.fails(OpVerify, VerifyArgs{User: "admin", Password: "wrong"}, CodeDenied)
+	}
+	e.ok(OpVerify, VerifyArgs{User: "admin", Password: "correct horse"}, nil)
+	e.fails(OpVerify, VerifyArgs{User: "admin", Password: "wrong"}, CodeDenied)
 	r := e.fails(OpVerify, VerifyArgs{User: "admin", Password: "correct horse"}, CodeLimited)
 	if r.Retry < 1 {
 		t.Error("no retry_after")
 	}
-	e.clock = e.clock.Add(1100 * time.Millisecond)
+	e.clock = e.clock.Add(failRefill)
+	e.ok(OpVerify, VerifyArgs{User: "admin", Password: "correct horse"}, nil)
 	e.fails(OpVerify, VerifyArgs{User: "admin", Password: "wrong"}, CodeDenied)
-	e.clock = e.clock.Add(1100 * time.Millisecond)
 	e.fails(OpVerify, VerifyArgs{User: "admin", Password: "correct horse"}, CodeLimited)
-	e.clock = e.clock.Add(time.Second)
-	e.ok(OpVerify, VerifyArgs{User: "admin", Password: "correct horse"}, nil)
-	e.ok(OpVerify, VerifyArgs{User: "admin", Password: "correct horse"}, nil)
+	e.clock = e.clock.Add(time.Hour)
 
 	e.fails(OpChangePassword, ChangePasswordArgs{Password: Password{Current: "nope"}, New: "new password 1"}, CodeDenied)
-	e.clock = e.clock.Add(time.Minute)
+	e.fails(OpChangePassword, ChangePasswordArgs{Password: Password{Current: "correct horse"}, New: strings.Repeat("x", MaxPassword+1)}, CodeInvalid)
 	e.ok(OpChangePassword, ChangePasswordArgs{Password: Password{Current: "correct horse"}, New: "new password 1"}, &v)
 	if v.Cred == st.Cred {
 		t.Error("cred unchanged after a password change")
@@ -720,5 +723,27 @@ func TestRunDirStaysOpen(t *testing.T) {
 	}
 	if st, _ := os.Stat(e.path(RunSudoersDir)); st.Mode().Perm() != 0o750 {
 		t.Fatalf("sudoers dir mode %v", st.Mode())
+	}
+}
+
+func TestBackoffParallel(t *testing.T) {
+	e := newEnv(t)
+	e.setPassword("correct horse")
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	codes := map[string]int{}
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, _ := e.h.Handle(context.Background(), Request{Op: OpVerify, Args: json.RawMessage(`{"user":"admin","password":"wrong"}`)}, nil)
+			mu.Lock()
+			codes[r.Code]++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if codes[CodeDenied] != failBurst || codes[CodeLimited] != 50-failBurst {
+		t.Fatalf("parallel wrong passwords: %v", codes)
 	}
 }

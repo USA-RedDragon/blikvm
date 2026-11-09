@@ -51,7 +51,7 @@ All commands take `-config <path>` (default `/etc/blikvmd/config.toml`). `serve`
 
 ### First-run setup
 
-The web password is the Linux password of the admin account (user `admin` by default, `/etc/blikvm/admin-user`). blikvmd cannot read `/etc/shadow`; the root settings helper checks the password with `unix_chkpwd` and sets it with `chpasswd` (see the rootfs README). Login accepts only the admin user.
+The web password is the Linux password of the admin account (user `admin` by default, `/etc/blikvm/admin-user`). blikvmd cannot read `/etc/shadow`; the root settings helper checks the password with `unix_chkpwd` and hashes new ones with `cryptpw` (see the rootfs README). Login accepts only the admin user.
 
 While the admin password is locked, the web UI shows a setup page instead of the login page, and every other API call returns 503. blikvmd creates a 5-character setup code in memory at start, shows it on the front screen and logs it at WARN level. The code is never sent over HTTP and never written to disk. It is replaced every 3 minutes (the previous code still works for 30 seconds) and after 5 wrong codes. Enter it on the setup page with the admin user name and a password of at least 8 characters; the helper sets it only while the account has no password, and the setup endpoint returns 404 from then on.
 

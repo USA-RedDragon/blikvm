@@ -46,7 +46,7 @@ RUN adduser -S -D -H -h /dev/null -s /sbin/nologin klogd \
     && for s in blikvm-clock hostname sysctl localmount syslog klogd networking blikvm-data blikvm-system blikvm-hostkeys; do rc-update add $s boot; done \
     && for s in sshd ntpd blikvm-reboot blikvm-helper blikvmd-prepare blikvmd blikvm-wifi blikvm-boot-ok; do rc-update add $s default; done \
     && for s in killprocs mount-ro; do rc-update add $s shutdown; done \
-    && test -x /usr/sbin/unix_chkpwd && test -x /usr/sbin/iw && test -x /usr/sbin/chpasswd \
+    && test -x /usr/sbin/unix_chkpwd && test -x /usr/sbin/iw && test -x /usr/bin/cryptpw \
     && mv /etc/shadow /etc/shadow.image \
     && rm -f /etc/shadow- \
     && ln -s /data/system/shadow /etc/shadow
