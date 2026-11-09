@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/session"
 	"github.com/coder/websocket"
 )
 
@@ -82,7 +82,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 // wsPush sends the status every second and LED changes, pings the
 // browser, and ends the connection when the login session ends.
-func (s *Server) wsPush(ctx context.Context, c *websocket.Conn, send func(context.Context, any) error, r *http.Request, sess *auth.Session) {
+func (s *Server) wsPush(ctx context.Context, c *websocket.Conn, send func(context.Context, any) error, r *http.Request, sess *session.Session) {
 	var leds <-chan hid.LEDs
 	if s.d.HID != nil {
 		ch, unsub := s.d.HID.SubscribeLEDs()

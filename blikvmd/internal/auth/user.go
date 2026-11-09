@@ -1,4 +1,5 @@
-// Package auth implements sessions, setup codes and login rate limiting. Passwords are the system's: the root helper checks them.
+// Package auth checks user names and setup codes and limits login
+// attempts. Passwords are the system's: the root helper checks them.
 package auth
 
 // ValidUser reports whether name can be used as a user name.

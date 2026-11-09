@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/bwe"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/session"
 	"github.com/coder/websocket"
 	"github.com/pion/webrtc/v4"
 )
@@ -223,14 +223,14 @@ func (s *Server) handleVideoWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) sessionStillValid(ctx context.Context, r *http.Request, sess *auth.Session) bool {
+func (s *Server) sessionStillValid(ctx context.Context, r *http.Request, sess *session.Session) bool {
 	cur, ok := s.d.Sessions.Get(cookieValue(r))
 	return ok && cur == sess && s.credValid(ctx, sess)
 }
 
 // housekeeping sends statistics every second and ends the connection when
 // the login session ends, also for a viewer that never sends anything.
-func (v *videoConn) housekeeping(ctx context.Context, r *http.Request, sess *auth.Session) {
+func (v *videoConn) housekeeping(ctx context.Context, r *http.Request, sess *session.Session) {
 	defer v.cancel()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()

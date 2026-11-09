@@ -26,6 +26,7 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/session"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysinfo"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/tlscert"
@@ -76,7 +77,7 @@ type Deps struct {
 	TLS          *tlscert.Store
 	DataDir      string
 	SettingsFile string
-	Sessions     *auth.Sessions
+	Sessions     *session.Store
 	Limiter      *auth.Limiter
 	SessionMax   time.Duration
 	Video        *stream.Broker
@@ -314,8 +315,8 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
-func sessionFrom(r *http.Request) *auth.Session {
-	sess, _ := r.Context().Value(ctxKey{}).(*auth.Session)
+func sessionFrom(r *http.Request) *session.Session {
+	sess, _ := r.Context().Value(ctxKey{}).(*session.Session)
 	return sess
 }
 
@@ -342,7 +343,7 @@ func (s *Server) authed(next http.Handler) http.Handler {
 
 // credValid reports whether the user still has the password the session
 // logged in with, so a password change ends old sessions.
-func (s *Server) credValid(ctx context.Context, sess *auth.Session) bool {
+func (s *Server) credValid(ctx context.Context, sess *session.Session) bool {
 	st, err := s.authState(ctx)
 	return err == nil && st.HasPassword && sess.User == st.User && sess.CredMatches(st.Cred)
 }
@@ -505,7 +506,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 // endWithSession calls end when the login session of r stops being valid,
 // for example after a logout or a password change.
-func (s *Server) endWithSession(ctx context.Context, end context.CancelFunc, r *http.Request, sess *auth.Session) {
+func (s *Server) endWithSession(ctx context.Context, end context.CancelFunc, r *http.Request, sess *session.Session) {
 	tick := time.NewTicker(s.recheck)
 	defer tick.Stop()
 	for {

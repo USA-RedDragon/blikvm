@@ -1,4 +1,5 @@
-package auth
+// Package session keeps login sessions in memory and in a file.
+package session
 
 import (
 	"crypto/rand"
@@ -24,8 +25,8 @@ func (sess *Session) CredMatches(cred string) bool {
 	return cred != "" && subtle.ConstantTimeCompare(h[:], sess.cred[:]) == 1
 }
 
-// Sessions keeps sessions in memory, and in a file after Persist.
-type Sessions struct {
+// Store keeps sessions in memory, and in a file after Persist.
+type Store struct {
 	idle, max time.Duration
 	now       func() time.Time
 
@@ -37,14 +38,14 @@ type Sessions struct {
 
 // changedLocked marks the store changed and saves it. Save errors leave
 // it dirty for the next Flush.
-func (s *Sessions) changedLocked() {
+func (s *Store) changedLocked() {
 	s.dirty = true
 	_ = s.saveLocked()
 }
 
-// NewSessions returns a store with the given idle and absolute lifetimes.
-func NewSessions(idle, maxAge time.Duration) *Sessions {
-	return &Sessions{idle: idle, max: maxAge, now: time.Now, m: map[[32]byte]*Session{}}
+// New returns a store with the given idle and absolute lifetimes.
+func New(idle, maxAge time.Duration) *Store {
+	return &Store{idle: idle, max: maxAge, now: time.Now, m: map[[32]byte]*Session{}}
 }
 
 func randToken() string {
@@ -59,7 +60,7 @@ func key(token string) [32]byte { return sha256.Sum256([]byte(token)) }
 
 // Create starts a session bound to the user's current credential and
 // returns its secret token.
-func (s *Sessions) Create(user, cred string) (string, *Session) {
+func (s *Store) Create(user, cred string) (string, *Session) {
 	tok := randToken()
 	now := s.now()
 	sess := &Session{User: user, Created: now, seen: now, cred: sha256.Sum256([]byte(cred))}
@@ -81,12 +82,12 @@ func (sess *Session) onClock(now time.Time) {
 	sess.seen = now.Add(sess.seen.Sub(now))
 }
 
-func (s *Sessions) expired(sess *Session, now time.Time) bool {
+func (s *Store) expired(sess *Session, now time.Time) bool {
 	return now.Sub(sess.seen) > s.idle || now.Sub(sess.Created) > s.max
 }
 
 // Get returns the live session for token and refreshes its idle timer.
-func (s *Sessions) Get(token string) (*Session, bool) {
+func (s *Store) Get(token string) (*Session, bool) {
 	if token == "" {
 		return nil, false
 	}
@@ -109,7 +110,7 @@ func (s *Sessions) Get(token string) (*Session, bool) {
 }
 
 // Delete ends the session for token.
-func (s *Sessions) Delete(token string) {
+func (s *Store) Delete(token string) {
 	s.mu.Lock()
 	if _, ok := s.m[key(token)]; ok {
 		delete(s.m, key(token))
@@ -119,7 +120,7 @@ func (s *Sessions) Delete(token string) {
 }
 
 // DeleteUser ends every session of user.
-func (s *Sessions) DeleteUser(user string) {
+func (s *Store) DeleteUser(user string) {
 	s.mu.Lock()
 	for k, v := range s.m {
 		if v.User == user {
@@ -134,7 +135,7 @@ func (s *Sessions) DeleteUser(user string) {
 }
 
 // Sweep removes expired sessions.
-func (s *Sessions) Sweep() {
+func (s *Store) Sweep() {
 	now := s.now()
 	s.mu.Lock()
 	for k, v := range s.m {
@@ -150,7 +151,7 @@ func (s *Sessions) Sweep() {
 }
 
 // Len returns the number of stored sessions.
-func (s *Sessions) Len() int {
+func (s *Store) Len() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.m)

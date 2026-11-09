@@ -23,6 +23,7 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/helper"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/session"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
 	"github.com/coder/websocket"
 )
@@ -95,7 +96,7 @@ func newEnv(t *testing.T, withPassword bool) *env {
 	e.setups = make(chan struct{}, 100)
 	s := New(Deps{
 		SetupChanged: func() { e.setups <- struct{}{} },
-		Log:          quiet(), Helper: e.h, DataDir: dir, Sessions: auth.NewSessions(time.Hour, time.Hour),
+		Log:          quiet(), Helper: e.h, DataDir: dir, Sessions: session.New(time.Hour, time.Hour),
 		Limiter: auth.NewLimiter(3, time.Minute, time.Minute), SessionMax: time.Hour,
 		Video:     stream.NewBroker(func() (stream.Capturer, error) { return fakeCap{}, nil }, 0, 50*time.Millisecond, quiet()),
 		VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 1920, Height: 1080, FPS: 30} },

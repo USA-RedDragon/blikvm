@@ -20,6 +20,7 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/session"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/tlscert"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve"
@@ -197,7 +198,7 @@ func TestUIDemo(t *testing.T) {
 	}
 	defer r.Close()
 	s := New(Deps{
-		Log: quiet(), Helper: newFakeHelper("demo-password"), TLS: certs, DataDir: dir, Sessions: auth.NewSessions(time.Hour, time.Hour),
+		Log: quiet(), Helper: newFakeHelper("demo-password"), TLS: certs, DataDir: dir, Sessions: session.New(time.Hour, time.Hour),
 		Limiter: auth.NewLimiter(100, time.Minute, time.Minute), SessionMax: time.Hour,
 		Video: broker, VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: w, Height: h, FPS: 30} },
 		Version: "demo", H264: hub, RTC: r, H264Preset: "default", H264Profile: "main", H264StartBitrate: 20_000_000,

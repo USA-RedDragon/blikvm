@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/audio"
-	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/session"
 	"github.com/coder/websocket"
 )
 
@@ -148,7 +148,7 @@ func (s *Server) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 
 // housekeeping sends statistics every second while started and ends the
 // connection when the login session ends.
-func (a *audioConn) housekeeping(ctx context.Context, r *http.Request, sess *auth.Session) {
+func (a *audioConn) housekeeping(ctx context.Context, r *http.Request, sess *session.Session) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for n := 1; ; n++ {

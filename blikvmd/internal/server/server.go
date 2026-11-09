@@ -31,6 +31,7 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/screen"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/session"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysinfo"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/system"
@@ -375,8 +376,8 @@ func (d *daemon) runScreen(ctx context.Context) {
 // openSessions loads the saved sessions and saves them every minute until
 // ctx ends. A file that cannot be read is logged; blikvmd then starts with
 // no sessions.
-func (d *daemon) openSessions(ctx context.Context) *auth.Sessions {
-	sessions := auth.NewSessions(d.c.Auth.SessionIdle, d.c.Auth.SessionMax)
+func (d *daemon) openSessions(ctx context.Context) *session.Store {
+	sessions := session.New(d.c.Auth.SessionIdle, d.c.Auth.SessionMax)
 	if err := sessions.Persist(filepath.Join(d.c.DataDir, "sessions.yaml"), filepath.Join(d.c.DataDir, "sessions.json")); err != nil {
 		d.log.Warn("could not load saved sessions; starting without them", "err", err)
 	}
@@ -398,7 +399,7 @@ func (d *daemon) openSessions(ctx context.Context) *auth.Sessions {
 	return sessions
 }
 
-func (d *daemon) webDeps(ctx context.Context, certs *tlscert.Store, sessions *auth.Sessions) web.Deps {
+func (d *daemon) webDeps(ctx context.Context, certs *tlscert.Store, sessions *session.Store) web.Deps {
 	c := d.c
 	deps := web.Deps{
 		SetupChanged: func() {

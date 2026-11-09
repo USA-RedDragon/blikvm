@@ -1,4 +1,4 @@
-package auth
+package session
 
 import (
 	"encoding/hex"
@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysconf"
 	"github.com/goccy/go-yaml"
 )
@@ -27,7 +28,7 @@ type storedSession struct {
 // exist, the JSON file of earlier builds (legacy, if not empty) is read
 // once and removed. On an error the store starts empty and still saves
 // to path.
-func (s *Sessions) Persist(path, legacy string) error {
+func (s *Store) Persist(path, legacy string) error {
 	s.mu.Lock()
 	s.path = path
 	s.mu.Unlock()
@@ -66,7 +67,7 @@ func readSessions(path string, dec func([]byte, any) error) (map[string]storedSe
 	return stored, nil
 }
 
-func (s *Sessions) load(stored map[string]storedSession) {
+func (s *Store) load(stored map[string]storedSession) {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -80,7 +81,7 @@ func (s *Sessions) load(stored map[string]storedSession) {
 		}
 		sess := &Session{User: v.User, Created: v.Created, seen: v.Seen, cred: cb}
 		sess.onClock(now)
-		if !ValidUser(sess.User) || s.expired(sess, now) {
+		if !auth.ValidUser(sess.User) || s.expired(sess, now) {
 			continue
 		}
 		s.m[kb] = sess
@@ -88,7 +89,7 @@ func (s *Sessions) load(stored map[string]storedSession) {
 }
 
 // Flush saves the store if anything changed since the last save.
-func (s *Sessions) Flush() error {
+func (s *Store) Flush() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.dirty {
@@ -97,7 +98,7 @@ func (s *Sessions) Flush() error {
 	return s.saveLocked()
 }
 
-func (s *Sessions) saveLocked() error {
+func (s *Store) saveLocked() error {
 	if s.path == "" {
 		return nil
 	}
