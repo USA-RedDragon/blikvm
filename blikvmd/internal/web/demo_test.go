@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/audio"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
@@ -22,7 +23,8 @@ import (
 )
 
 // demoCap captures a 320x180 test picture with a moving box and a clock
-// bar, 30 times a second.
+// bar, 30 times a second. The frame captured in the first 40 ms of each
+// wall clock second is white, at the same time as the fake audio's click.
 type demoCap struct{ start time.Time }
 
 func (d *demoCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
@@ -44,6 +46,11 @@ func (d *demoCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
 	}
 	for x := 0; x < int(ms/10)%320; x++ {
 		img.Y[170*img.YStride+x] = 16
+	}
+	if now.Nanosecond() < int(40*time.Millisecond) {
+		for i := range img.Y {
+			img.Y[i] = 235
+		}
 	}
 	var b bytes.Buffer
 	_ = jpeg.Encode(&b, img, &jpeg.Options{Quality: 80})
@@ -86,7 +93,10 @@ func (o originToHTTPS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //
 // then open http://127.0.0.1:8443/ (a loopback origin is a secure context
 // for WebCodecs, and the Secure session cookie works there) and log in as
-// admin / demo-password.
+// admin / demo-password. The audio is a quiet tone with a click at every
+// whole second, when the picture flashes white; with ?audiotest in the URL
+// the page records each click's capture-to-heard latency in
+// blikvmdAudio.clicks.
 func TestUIDemo(t *testing.T) {
 	addr := os.Getenv("BLIKVMD_UI_DEMO")
 	if addr == "" {
@@ -100,7 +110,7 @@ func TestUIDemo(t *testing.T) {
 	broker := stream.NewBroker(func() (stream.Capturer, error) { return &demoCap{start: time.Now()}, nil }, 30, 3*time.Second, quiet)
 	hub := h264enc.NewHub(h264enc.BrokerSource(broker), func() (ve.Engine, error) { return ve.NewSoft(), nil },
 		h264enc.Options{Entropy: h264.CABAC, MaxBitrate: 50_000_000}, quiet)
-	r, err := rtc.New(rtc.Config{Loopback: true, Log: quiet, MaxBitrate: 50_000_000})
+	r, err := rtc.New(rtc.Config{Loopback: true, Log: quiet, MaxBitrate: 50_000_000, Audio: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +123,7 @@ func TestUIDemo(t *testing.T) {
 		H264Presets: map[string]int{"default": 50_000_000, "low": 8_000_000, "high": 20_000_000}, H264FrameTransfer: 8 * time.Millisecond,
 		HID: hid.NewController(&rec{}, &rec{}, nil, 0), USBState: func() string { return "configured" },
 		USBBus: demoBus, PasteLayout: "de",
+		Audio: audio.NewHub(func() (audio.Source, error) { return audio.NewFakeSource(), nil }, audio.NewOpus, audio.Options{}, quiet),
 	})
 	defer s.Close()
 	t.Logf("serving the UI demo on http://%s/ (admin / demo-password)", addr)

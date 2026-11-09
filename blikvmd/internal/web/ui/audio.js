@@ -1,0 +1,384 @@
+"use strict";
+
+// HDMI audio. Off by default; the button turns it on (a click is needed
+// anyway before a browser plays sound). In WebRTC mode the audio comes on
+// the peer connection's Opus track; otherwise on /api/audio/ws, decoded
+// with WebCodecs AudioDecoder (raw PCM where the browser has none) and
+// played by an AudioWorklet that keeps the buffer at a target delay.
+//
+// The target delay is the capture-to-heard latency the page aims for:
+// enough for the network jitter of the last 10 s, and never less than the
+// video's capture-to-display latency, so the sound does not lead the
+// picture. The video is never delayed for the sound.
+
+const AUDIO_HDR = 24;
+const AUDIO_MIN_TARGET = 30;
+const AUDIO_MAX_TARGET = 400;
+const audioTest = new URLSearchParams(location.search).has("audiotest");
+
+const blikvmdAudio = {
+  on: false,
+  ctx: null,
+  gain: null,
+  player: null,
+  ws: null,
+  dec: null,
+  format: "",
+  transport: "",
+  rtc: null,
+  target: 120,
+  delays: [],
+  stats: null,
+  server: null,
+  packets: 0,
+  gaps: 0,
+  errors: 0,
+  clicks: [],
+  rtcLatency: null,
+  error: "",
+
+  volume() {
+    const v = Number(load("audio-volume"));
+    return Number.isFinite(v) && load("audio-volume") !== null ? Math.min(1, Math.max(0, v)) : 0.8;
+  },
+
+  async ensureContext() {
+    if (this.ctx) {
+      if (this.ctx.state === "suspended") await this.ctx.resume();
+      return;
+    }
+    const ctx = new AudioContext({ latencyHint: "interactive", sampleRate: 48000 });
+    await ctx.audioWorklet.addModule("audio-worklet.js");
+    this.gain = ctx.createGain();
+    this.gain.gain.value = this.volume();
+    this.gain.connect(ctx.destination);
+    this.ctx = ctx;
+    if (ctx.state === "suspended") await ctx.resume();
+  },
+
+  async toggle() {
+    if (this.on) { this.stop(); return; }
+    this.on = true;
+    this.error = "";
+    this.render();
+    try {
+      await this.ensureContext();
+      this.connect();
+    } catch (e) {
+      this.error = e.message || String(e);
+      this.stop();
+    }
+  },
+
+  stop() {
+    this.on = false;
+    this.disconnect();
+    if (this.ctx && this.ctx.state === "running") this.ctx.suspend().catch(() => {});
+    this.render();
+  },
+
+  // connect picks the transport: the WebRTC track when the WebRTC session
+  // has one, else the audio socket.
+  connect() {
+    if (!this.on) return;
+    const want = this.rtc && this.rtc.track ? "webrtc" : "ws";
+    if (this.transport === want) return;
+    this.disconnect();
+    this.transport = want;
+    if (want === "webrtc") this.startRTC(); else this.startWS();
+    this.render();
+  },
+
+  disconnect() {
+    if (this.transport === "ws") this.stopWS();
+    if (this.transport === "webrtc") this.stopRTC();
+    this.transport = "";
+    this.delays = [];
+  },
+
+  preset() { return wantPreset() === "low" ? "low" : ""; },
+
+  /* Audio socket */
+
+  startWS() {
+    const sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/audio/ws?csrf=" + encodeURIComponent(csrf));
+    sock.binaryType = "arraybuffer";
+    this.ws = sock;
+    this.player = new AudioWorkletNode(this.ctx, "blikvmd-player", { numberOfInputs: 0, outputChannelCount: [2] });
+    this.player.connect(this.gain);
+    this.player.port.onmessage = (e) => this.fromWorklet(e.data);
+    sock.onmessage = (ev) => {
+      if (typeof ev.data !== "string") { this.packet(ev.data, performance.now()); return; }
+      let m;
+      try { m = JSON.parse(ev.data); } catch (_) { return; }
+      if (m.t === "hello") this.hello(m, sock);
+      if (m.t === "stats") this.server = m;
+      if (m.t === "error") { this.error = m.error; this.render(); }
+    };
+    sock.onclose = () => {
+      if (this.ws !== sock) return;
+      this.stopWS();
+      this.transport = "";
+      if (this.on) setTimeout(() => this.connect(), 1000);
+    };
+  },
+
+  async hello(m, sock) {
+    let format = "pcm";
+    if (m.formats.includes("opus") && typeof AudioDecoder !== "undefined") {
+      try {
+        const s = await AudioDecoder.isConfigSupported({ codec: "opus", sampleRate: m.rate, numberOfChannels: m.channels });
+        if (s.supported) format = "opus";
+      } catch (_) { /* no Opus decoder */ }
+    }
+    if (format === "opus") {
+      this.dec = new AudioDecoder({
+        output: (ad) => this.decoded(ad),
+        error: (e) => { this.errors++; this.error = e.message; this.dec = null; },
+      });
+      this.dec.configure({ codec: "opus", sampleRate: m.rate, numberOfChannels: m.channels });
+    }
+    this.format = format;
+    sock.send(JSON.stringify({ t: "start", format, preset: this.preset() }));
+    this.render();
+  },
+
+  stopWS() {
+    if (this.ws) {
+      this.ws.onmessage = this.ws.onclose = null;
+      try { this.ws.close(); } catch (_) { /* closed */ }
+      this.ws = null;
+    }
+    if (this.dec) { try { this.dec.close(); } catch (_) { /* closed */ } this.dec = null; }
+    if (this.player) { this.player.disconnect(); this.player = null; }
+  },
+
+  packet(buf, now) {
+    if (buf.byteLength < AUDIO_HDR) return;
+    const d = new DataView(buf);
+    const gap = d.getUint8(1) & 1;
+    const capUs = Number(d.getBigInt64(8));
+    this.packets++;
+    if (gap) this.gaps++;
+    if (clock.offset !== null) {
+      this.delays.push({ at: now, ms: performance.timeOrigin + now + clock.offset - capUs / 1000 });
+      while (this.delays.length && this.delays[0].at < now - 10000) this.delays.shift();
+    }
+    const data = new Uint8Array(buf, AUDIO_HDR);
+    if (this.format === "opus") {
+      if (!this.dec) return;
+      this.dec.decode(new EncodedAudioChunk({ type: "key", timestamp: capUs, data }));
+      return;
+    }
+    const s = new Int16Array(buf.slice(AUDIO_HDR));
+    const n = s.length / 2;
+    const l = new Float32Array(n);
+    const r = new Float32Array(n);
+    for (let i = 0; i < n; i++) { l[i] = s[2 * i] / 32768; r[i] = s[2 * i + 1] / 32768; }
+    this.schedule(l, r, capUs / 1000);
+  },
+
+  decoded(ad) {
+    const n = ad.numberOfFrames;
+    const l = new Float32Array(n);
+    const r = new Float32Array(n);
+    ad.copyTo(l, { planeIndex: 0, format: "f32-planar" });
+    ad.copyTo(r, { planeIndex: ad.numberOfChannels > 1 ? 1 : 0, format: "f32-planar" });
+    const capMs = ad.timestamp / 1000;
+    ad.close();
+    this.schedule(l, r, capMs);
+  },
+
+  // serverToCtx maps server clock milliseconds to the AudioContext time at
+  // which a sample rendered then is heard.
+  serverToCtx(ms) {
+    const ts = this.ctx.getOutputTimestamp();
+    if (!ts.performanceTime) return this.ctx.currentTime + (this.ctx.outputLatency || this.ctx.baseLatency || 0) + 0.02;
+    const perf = ms - clock.offset - performance.timeOrigin;
+    return ts.contextTime + (perf - ts.performanceTime) / 1000;
+  },
+
+  ctxToServer(t) {
+    const ts = this.ctx.getOutputTimestamp();
+    return performance.timeOrigin + ts.performanceTime + (t - ts.contextTime) * 1000 + clock.offset;
+  },
+
+  schedule(l, r, capMs) {
+    if (!this.player || clock.offset === null) return;
+    const at = this.serverToCtx(capMs + this.target);
+    this.player.port.postMessage({ l, r, at }, [l.buffer, r.buffer]);
+  },
+
+  fromWorklet(m) {
+    if (m.stats) { this.stats = m; return; }
+    if (m.click !== undefined) this.click(this.ctxToServer(m.click));
+  },
+
+  // click records the capture-to-heard latency of a test click: the fake
+  // source in the tests and the UI demo clicks at every whole second.
+  click(serverMs) {
+    if (!audioTest) return;
+    const cap = Math.round(serverMs / 1000) * 1000;
+    this.clicks.push({ at: performance.now(), ms: serverMs - cap, video: latencyMedian(), transport: this.transport, target: this.target });
+    if (this.clicks.length > 600) this.clicks.shift();
+  },
+
+  // outputMs is the time from rendering a sample to hearing it: the
+  // AudioContext's output latency plus one render quantum.
+  outputMs() {
+    if (!this.ctx) return 0;
+    return ((this.ctx.outputLatency || 0) + (this.ctx.baseLatency || 0)) * 1000 + 128 / 48;
+  },
+
+  // retarget sets the target delay from the jitter and the video latency.
+  retarget() {
+    if (!this.on) return;
+    const v = latencyMedian();
+    if (this.transport === "ws" && this.delays.length > 20) {
+      const s = this.delays.map((x) => x.ms).sort((a, b) => a - b);
+      const p95 = s[Math.floor(s.length * 0.95)];
+      const out = this.outputMs();
+      let t = Math.max(AUDIO_MIN_TARGET + out, p95 + 5 + out);
+      if (v !== null) t = Math.max(t, v);
+      t = Math.min(AUDIO_MAX_TARGET, t);
+      if (Math.abs(t - this.target) > 3) this.target = t;
+    }
+    if (this.transport === "webrtc") this.rtcRetarget(v);
+  },
+
+  /* WebRTC */
+
+  // rtcOffer adds a receive-only audio transceiver to a WebRTC session
+  // offer, from webrtcSource in app.js.
+  rtcOffer(pc) {
+    this.rtc = { pc, track: null, receiver: null, sock: null, el: null, src: null, tap: null };
+    pc.addTransceiver("audio", { direction: "recvonly" });
+  },
+
+  // stereoSDP asks for stereo Opus (RFC 7587); browsers decode mono
+  // otherwise.
+  stereoSDP(sdp) {
+    const pts = [...sdp.matchAll(/a=rtpmap:(\d+) opus\/48000\/2/gi)].map((m) => m[1]);
+    for (const pt of pts) {
+      sdp = sdp.replace(new RegExp(`(a=fmtp:${pt} [^\\r\\n]*)`), (line) => (/stereo=1/.test(line) ? line : `${line};stereo=1;sprop-stereo=1`));
+    }
+    return sdp;
+  },
+
+  rtcTrack(ev, sock) {
+    if (!this.rtc) return;
+    this.rtc.track = ev.track;
+    this.rtc.receiver = ev.receiver;
+    this.rtc.sock = sock;
+    this.connect();
+  },
+
+  rtcClosed() {
+    const was = this.transport === "webrtc";
+    if (was) this.disconnect();
+    this.rtc = null;
+    if (was && this.on) this.connect();
+  },
+
+  startRTC() {
+    const r = this.rtc;
+    sendJSON(r.sock, { t: "audio", on: true, preset: this.preset() });
+    const stream = new MediaStream([r.track]);
+    // Chrome only pulls a remote stream into Web Audio while a media
+    // element plays it.
+    r.el = new Audio();
+    r.el.muted = true;
+    r.el.srcObject = stream;
+    r.el.play().catch(() => {});
+    r.src = this.ctx.createMediaStreamSource(stream);
+    r.tap = new AudioWorkletNode(this.ctx, "blikvmd-tap", { outputChannelCount: [2] });
+    r.tap.port.onmessage = (e) => this.fromWorklet(e.data);
+    r.src.connect(r.tap);
+    r.tap.connect(this.gain);
+    if ("jitterBufferTarget" in r.receiver) r.receiver.jitterBufferTarget = 0;
+    this.format = "opus";
+  },
+
+  stopRTC() {
+    const r = this.rtc;
+    if (!r) return;
+    sendJSON(r.sock, { t: "audio", on: false });
+    if (r.src) r.src.disconnect();
+    if (r.tap) r.tap.disconnect();
+    if (r.el) { r.el.srcObject = null; }
+    r.src = r.tap = r.el = null;
+  },
+
+  // rtcRetarget estimates the WebRTC audio latency from the playout time
+  // of the newest RTP timestamp and raises the jitter buffer target so the
+  // sound does not lead the picture.
+  rtcRetarget(v) {
+    const r = this.rtc;
+    if (!r || !r.receiver || clock.offset === null) return;
+    const src = r.receiver.getSynchronizationSources ? r.receiver.getSynchronizationSources()[0] : null;
+    if (!src || src.rtpTimestamp === undefined) return;
+    const now = performance.timeOrigin + performance.now() + clock.offset;
+    const ticks = Math.floor(now * 48);
+    let diff = (((ticks - src.rtpTimestamp) % 4294967296) + 4294967296) % 4294967296;
+    if (diff > 2147483648) diff -= 4294967296;
+    const capMs = (ticks - diff) / 48;
+    const out = (this.ctx.outputLatency || 0) * 1000 + (this.ctx.baseLatency || 0) * 1000;
+    const lat = src.timestamp + clock.offset - capMs + out;
+    this.rtcLatency = lat;
+    if (!("jitterBufferTarget" in r.receiver) || v === null) return;
+    const cur = r.receiver.jitterBufferTarget || 0;
+    const want = Math.max(0, Math.min(AUDIO_MAX_TARGET, cur + v - lat));
+    if (Math.abs(want - cur) > 5) r.receiver.jitterBufferTarget = want;
+    this.target = lat - cur + want;
+  },
+
+  /* UI */
+
+  render() {
+    const b = $("btn-audio");
+    if (!b) return;
+    b.textContent = this.on ? "Audio on" : "Audio off";
+    b.classList.toggle("active", this.on);
+    b.title = this.error ? `Audio: ${this.error}` : this.on ? "Turn the host's HDMI audio off" : "Hear the host's HDMI audio";
+    $("audio-volume").hidden = !this.on;
+  },
+
+  debugSection() {
+    if (!this.on) return null;
+    const st = this.stats || {};
+    const srv = (this.server && this.server.audio) || (status && status.audio) || {};
+    const rows = [
+      ["transport", `${this.transport || "?"} (${this.format || "?"})`],
+      ["target capture to heard", `${fmtF(this.target)} ms`, "total"],
+    ];
+    if (this.transport === "ws") {
+      rows.push(
+        ["off schedule", `${fmtF((st.err || 0) * 1000)} ms`],
+        ["buffered", `${fmtF((st.queued || 0) * 1000)} ms`],
+        ["clock drift", `${fmtF(((st.ratioAvg || 1) - 1) * 1e6, 0)} ppm`],
+        ["underruns, resyncs", `${st.underruns || 0}, ${st.resyncs || 0}`],
+        ["packets, gaps", `${this.packets}, ${this.gaps}`],
+      );
+    } else if (this.rtcLatency !== null) {
+      rows.push(["estimated capture to heard", `${fmtF(this.rtcLatency)} ms`]);
+    }
+    rows.push(
+      ["bit rate", srv.sent_rate ? `${(srv.sent_rate / 1000).toFixed(0)} kbit/s (target ${(srv.bitrate / 1000).toFixed(0)})` : "?"],
+      ["capture to encoded", `${fmtF(srv.read_ms)} ms`],
+      ["encode", `${fmtF(srv.encode_ms, 2)} ms`],
+    );
+    if (srv.gaps) rows.push(["capture overruns", String(srv.gaps)]);
+    if (this.error) rows.push([`error: ${this.error}`, "", "note"]);
+    return ["Audio", rows];
+  },
+};
+
+$("btn-audio").addEventListener("click", () => blikvmdAudio.toggle());
+$("audio-volume").value = String(Math.round(blikvmdAudio.volume() * 100));
+$("audio-volume").addEventListener("input", (e) => {
+  const v = Number(e.target.value) / 100;
+  store("audio-volume", String(v));
+  if (blikvmdAudio.gain) blikvmdAudio.gain.gain.value = v;
+});
+setInterval(() => blikvmdAudio.retarget(), 1000);
+blikvmdAudio.render();

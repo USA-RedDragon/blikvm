@@ -440,17 +440,25 @@ const webrtcSource = {
             const c = { t: "candidate", candidate: e.candidate.toJSON() };
             if (offered) sendJSON(sock, c); else early.push(c);
           };
-          await pc.setLocalDescription(await pc.createOffer());
+          const audio = m.audio && typeof blikvmdAudio !== "undefined";
+          if (audio) blikvmdAudio.rtcOffer(pc);
+          const offer = await pc.createOffer();
+          if (audio) offer.sdp = blikvmdAudio.stereoSDP(offer.sdp);
+          await pc.setLocalDescription(offer);
           sendJSON(sock, { t: "offer", sdp: pc.localDescription.sdp, preset: wantPreset() || m.preset });
           offered = true;
           for (const c of early.splice(0)) sendJSON(sock, c);
         }
-        if (m.t === "answer") await pc.setRemoteDescription({ type: "answer", sdp: m.sdp });
+        if (m.t === "answer") {
+          const sdp = typeof blikvmdAudio !== "undefined" ? blikvmdAudio.stereoSDP(m.sdp) : m.sdp;
+          await pc.setRemoteDescription({ type: "answer", sdp });
+        }
         if (m.t === "closed") handlers.fail(new Error(m.error || "The WebRTC session ended."));
       },
       binary() {},
       close() {
         if (cb && rtcVideo.cancelVideoFrameCallback) rtcVideo.cancelVideoFrameCallback(cb);
+        if (typeof blikvmdAudio !== "undefined") blikvmdAudio.rtcClosed();
         pc.close();
         rtcVideo.srcObject = null;
         rtcVideo.hidden = true;
@@ -458,6 +466,10 @@ const webrtcSource = {
       },
     };
     pc.ontrack = (e) => {
+      if (e.track.kind === "audio") {
+        if (typeof blikvmdAudio !== "undefined") blikvmdAudio.rtcTrack(e, h264.sock);
+        return;
+      }
       lowDelay(e.receiver);
       rtcVideo.srcObject = e.streams[0] || new MediaStream([e.track]);
       rtcVideo.hidden = false;
@@ -712,6 +724,8 @@ function debugSections(br, l) {
   lat.push(["network round trip", clock.rtt !== null ? `${Math.round(clock.rtt)} ms` : "?"]);
   if (!br && l) lat.push(["no new frames; showing the last values", "", "note"]);
   out.push(["Latency (median over 1 s)", lat]);
+  const a = typeof blikvmdAudio !== "undefined" ? blikvmdAudio.debugSection() : null;
+  if (a) out.push(a);
   const v = (status && status.video) || {};
   const st = v.stats || {};
   if (st.running) {

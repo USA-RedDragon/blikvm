@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="settings.css">
 <script src="app.js" defer></script>
 <script src="settings.js" defer></script>
+<script src="audio.js" defer></script>
 </head>
 <body>
 <section id="setup" class="login" hidden>
@@ -55,6 +56,8 @@
       <option value="webrtc">H.264 (WebRTC)</option>
     </select>
     <select id="video-preset" title="Highest H.264 bit rate; the rate follows the link up to it" hidden></select>
+    <button id="btn-audio" title="Hear the host's HDMI audio">Audio off</button>
+    <input id="audio-volume" type="range" min="0" max="100" title="Volume" hidden>
     <button id="btn-cad" title="Send Ctrl+Alt+Delete">Ctrl+Alt+Del</button>
     <button id="btn-release" title="Release all keys and buttons">Release keys</button>
     <button id="btn-rel" title="Use the relative mouse (pointer lock)" hidden>Relative mouse</button>
