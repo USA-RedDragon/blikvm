@@ -365,7 +365,7 @@ def put_card_key():
 
 
 def setup_code():
-    rc, out = sudo("logread | grep -F 'msg=\"setup required' | grep -v COMMAND= | tail -n 1")
+    rc, out = sudo("logread | grep -F 'setup required' | grep -F code= | grep -v COMMAND= | tail -n 1")
     m = re.search(r"code=([A-Z0-9]+)", out)
     return m.group(1) if m else ""
 
@@ -959,8 +959,8 @@ def settings_checks(q):
     check("the box is unreachable on the old address after the change", rc != 0, out.strip())
     time.sleep(35)
     wait_ssh(timeout=120)
-    rc, out = sudo("cat /data/system/settings.json; ls /data/system; ip -4 addr show dev eth0; logread | grep 'not confirmed in time'")
-    check("the unconfirmed change reverted to DHCP by itself", '"mode": "dhcp"' in out and "network-pending.json" not in out
+    rc, out = sudo("cat /data/system/settings.yaml; ls /data/system; ip -4 addr show dev eth0; logread | grep 'not confirmed in time'")
+    check("the unconfirmed change reverted to DHCP by itself", "mode: dhcp" in out and "network-pending" not in out
           and "10.0.2.15/24" in out and "not confirmed in time" in out, out.strip().replace("\n", "; ")[-400:])
 
     log("network: a confirmed static change persists")
@@ -979,7 +979,7 @@ def settings_checks(q):
     rc, out = sudo("hostname; ip -4 addr show dev eth0; cat /etc/resolv.conf; ps -o args | grep '[n]tpd'; ls /data/system; ps -o args | grep -q '^/sbin/udhcpc .*-i eth0' || echo no-udhcpc")
     check("the static setup is live: host name, address, DNS, NTP, no DHCP client",
           out.startswith("kvmtest") and "10.0.2.15/24" in out and "nameserver 10.0.2.3" in out and "-p 10.0.2.2" in out
-          and "network-pending.json" not in out and "no-udhcpc" in out, out.strip().replace("\n", "; "))
+          and "network-pending" not in out and "no-udhcpc" in out, out.strip().replace("\n", "; "))
     rc, out = sudo("sudo -n true 2>&1; true")
     check("sudo prints no host name warnings after a host name change", "resolve" not in out, out.strip())
     reboot(q)
@@ -1015,6 +1015,90 @@ def settings_checks(q):
         check("web login with the new password works", Web().login(new_pw)[0] == 200, "")
         rc, out = sudo("id -u")
         check("sudo takes the new password", out.strip() == "0", out.strip())
+
+
+def reboot_to_a(q):
+    reboot(q)
+    boot_slot(q, "A")
+    q.expect(r"blikvm-slot: slot A confirmed")
+    wait_ssh()
+    wait_web()
+
+
+def put_file(path, text, mode="600", owner="root:root"):
+    sudo(f"cat > {path}.tmp && chown {owner} {path}.tmp && chmod {mode} {path}.tmp && mv {path}.tmp {path}", data=text.encode())
+
+
+def settings_file_checks(q):
+    log("settings files: YAML, the conversion of JSON files at boot, strict keys, the override file")
+    rc, out = ssh("ls -a /etc/blikvmd 2>&1; find / -xdev \\( -name '*.toml' -o -name 'config.example*' \\) 2>/dev/null; echo end")
+    check("the image has no config.toml and no /etc/blikvmd", "No such file" in out and out.strip().endswith("end")
+          and ".toml" not in out, out.strip().replace("\n", "; "))
+    rc, out = sudo("stat -c '%n %U:%G %a' /data/system/settings.yaml /data/system/secrets.yaml; ls /data/system; head -n 1 /data/system/settings.yaml")
+    check("settings and secrets are stored as YAML (settings root:blikvmd 640, secrets root 600), no JSON files",
+          "/data/system/settings.yaml root:blikvmd 640" in out and "/data/system/secrets.yaml root:root 600" in out
+          and ".json" not in out and "version: 1" in out, out.strip().replace("\n", "; "))
+
+    w = Web()
+    w.login(PASSWORD)
+    settings = settings_get(w)["settings"]
+    settings["device"]["screen_brightness"] = 42
+    put_file("/data/system/settings.json", json.dumps(settings), "640", "root:blikvmd")
+    put_file("/data/system/secrets.json", json.dumps({"wifi_passphrase": "converted secret 42"}))
+    sudo("rm /data/system/settings.yaml /data/system/secrets.yaml")
+    mark = q.mark()
+    reboot_to_a(q)
+    rc, out = sudo("ls /data/system; stat -c '%n %U:%G %a' /data/system/settings.yaml /data/system/secrets.yaml; "
+                   "grep -c 'screen_brightness: 42' /data/system/settings.yaml; grep -c 'converted secret 42' /data/system/secrets.yaml")
+    serial = q.buf[mark:]
+    check("JSON settings and secrets are converted to YAML at boot and the JSON files removed",
+          ".json" not in out.split("/data/system/settings.yaml root")[0] and "/data/system/settings.yaml root:blikvmd 640" in out
+          and "/data/system/secrets.yaml root:root 600" in out and out.split()[-2:] == ["1", "1"]
+          and "converted a JSON settings file to YAML" in serial, out.strip().replace("\n", "; "))
+    w = Web()
+    w.login(PASSWORD)
+    check("the converted settings are in effect", settings_get(w)["settings"]["device"].get("screen_brightness") == 42, "")
+    good = sudo("cat /data/system/settings.yaml")[1]
+
+    put_file("/data/system/settings.yaml", good.replace("device:\n", "device:\n  bogus_key: 1\n", 1), "640", "root:blikvmd")
+    mark = q.mark()
+    reboot_to_a(q)
+    serial = q.buf[mark:]
+    rc, out = sudo("logread | grep blikvmd | grep -F 'ignoring the saved device and advanced settings'; rc-service blikvmd status; hostname")
+    check("an unknown key in settings.yaml is logged by name at boot and by blikvmd, and the box boots with the defaults",
+          re.search(r"settings are unreadable, using the defaults.*bogus_key", serial) and "bogus_key" in out and "started" in out
+          and out.strip().endswith("blikvm"), out.strip().replace("\n", "; ")[-400:])
+    w = Web()
+    w.login(PASSWORD)
+    j = settings_get(w)
+    check("the Settings page reports the unknown key", any("bogus_key" in e for e in j.get("errors") or []), str(j.get("errors")))
+    put_file("/data/system/settings.yaml", good, "640", "root:blikvmd")
+
+    rc, out = sudo("logread | grep -E 'blikvmd|blikvm-helper|blikvm-system' | grep -c \"$(printf '\\033')\" ; "
+                   "for p in $(pidof blikvmd); do tr '\\0' '\\n' < /proc/$p/environ | grep -qx NO_COLOR=1 && echo nocolor || echo color; done",
+                   check_rc=False)
+    lines = out.split()
+    boot_lines = [l for l in serial.splitlines() if "settings are unreadable" in l]
+    check("blikvmd logs (syslog and the boot console) have no ANSI escape codes and its processes run with NO_COLOR=1",
+          lines[:1] == ["0"] and len(lines) >= 3 and set(lines[1:]) == {"nocolor"} and boot_lines and not any("\x1b" in l for l in boot_lines),
+          out.strip().replace("\n", "; "))
+
+    put_file("/data/system/blikvmd-override.yaml", 'server:\n  http-redirect: ""\n', "644")
+    rc, out = sudo("rc-service blikvmd restart", check_rc=False)
+    check("rc-service restarts blikvmd although atx-release fails without ATX lines", rc == 0 and "failed to stop" not in out, out.strip()[-300:])
+    wait_web()
+    rc, out = sudo("netstat -tlnp | grep blikvmd", check_rc=False)
+    check("the override file turns the HTTP redirect off", ":80 " not in out and ":443 " in out, out.strip().replace("\n", "; "))
+    put_file("/data/system/blikvmd-override.yaml", "video:\n  fsp: 20\n", "644")
+    sudo("rc-service blikvmd restart", check_rc=False)
+    time.sleep(6)
+    rc, out = sudo("logread | grep blikvmd | grep -v COMMAND= | grep -F 'unknown field' | tail -n 1")
+    check("an unknown key in the override file stops blikvmd with the key named",
+          "blikvmd-override.yaml" in out and "fsp" in out, out.strip())
+    sudo("rm /data/system/blikvmd-override.yaml; rc-service blikvmd restart", check_rc=False)
+    wait_web()
+    rc, out = sudo("netstat -tlnp | grep blikvmd")
+    check("without the override file blikvmd listens on 80 and 443 again", ":80 " in out and ":443 " in out, out.strip().replace("\n", "; "))
 
 
 def update_to_b(q, key):
@@ -1135,7 +1219,7 @@ def factory_reset(q, key):
     wait_ssh()
     rc, out = ssh("sudo -n sh -c 'ls /data /data/system; cat /data/persist-test 2>/dev/null; grep ^admin: /etc/shadow; grep -c ^ssh- /data/ssh/authorized_keys/admin; hostname; logread | grep -c \"setup required\"'", check_rc=False)
     check("after the reset: no settings, no data, admin locked, only the card key, sudo without password, setup code shown",
-          "settings.json" not in out and "persist" not in out and "admin:*:" in out and "\n1\n" in out
+          "settings.yaml" not in out and "persist" not in out and "admin:*:" in out and "\n1\n" in out
           and "\nblikvm\n" in out and rc == 0, out.strip().replace("\n", "; "))
     st, j = Web().req("POST", "/api/setup", {"code": setup_code(), "user": "admin", "password": WEB_PASSWORD, "confirm": WEB_PASSWORD})
     check("setup works again after the reset", st == 201, f"{st} {j}")
@@ -1242,6 +1326,7 @@ def main():
         reboot_via_helper(q)
         key = second_boot(q, key)
         settings_checks(q)
+        settings_file_checks(q)
         update_to_b(q, key)
         broken_a(q)
         unhealthy_a(q)
