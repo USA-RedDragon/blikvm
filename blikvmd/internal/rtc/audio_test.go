@@ -94,7 +94,14 @@ func TestWebRTCAudio(t *testing.T) {
 	src := &source{subs: make(chan *sub, 4)}
 	hub := h264enc.NewHub(src.open, func() (ve.Engine, error) { return ve.NewSoft(), nil },
 		h264enc.Options{Entropy: h264.CABAC, Queue: 64}, quiet)
-	ahub := audio.NewHub(func() (audio.Source, error) { return audio.NewFakeSource(), nil }, audio.NewOpus,
+	// The capture times jitter by 1 ms and the sample clock runs 746 ppm
+	// fast, as on the board; the RTP timestamps must still step by exactly
+	// one packet's samples.
+	ahub := audio.NewHub(func() (audio.Source, error) {
+		f := audio.NewFakeSource()
+		f.Jitter, f.PPM = time.Millisecond, 746
+		return f, nil
+	}, audio.NewOpus,
 		audio.Options{IdleStop: 50 * time.Millisecond}, quiet)
 	srv, err := New(Config{Loopback: true, Log: quiet, Audio: true})
 	if err != nil {
@@ -146,6 +153,9 @@ func TestWebRTCAudio(t *testing.T) {
 		}
 		last = p
 	}
+	if ck, ok := sess.AudioClock(); !ok || int32(ck.RTP-last.Timestamp) < -48000 || int32(ck.RTP-last.Timestamp) > 48000 {
+		t.Fatalf("audio clock %+v, last timestamp %d", ck, last.Timestamp)
+	}
 	if id := <-c.streams; id != audioStreamID {
 		t.Fatalf("audio stream id %q", id)
 	}
@@ -183,5 +193,38 @@ func TestWebRTCAudioOff(t *testing.T) {
 func TestOffersAudio(t *testing.T) {
 	if !offersAudio("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n") || offersAudio("m=audio 0 UDP/TLS/RTP/SAVPF 111\r\n") || offersAudio("m=video 9 x\r\n") {
 		t.Fatal("offersAudio")
+	}
+}
+
+func TestRTPClock(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	var r rtpClock
+	pk := func(seq uint64, ms float64, gap bool) *audio.Packet {
+		return &audio.Packet{Seq: seq, Samples: 480, Gap: gap, Capture: t0.Add(time.Duration(ms * float64(time.Millisecond)))}
+	}
+	ts0, m := r.next(pk(1, 0, false))
+	if !m || ts0 != AudioRTPTimestamp(t0) {
+		t.Fatal("first packet")
+	}
+	// Jittered capture times do not move the timestamps.
+	for i, ms := range []float64{10.4, 19.3, 30.9, 39.6} {
+		ts, m := r.next(pk(uint64(i+2), ms, false))
+		if m || ts != ts0+uint32(480*(i+1)) {
+			t.Fatalf("packet %d: ts %d marker %v", i+2, ts-ts0, m)
+		}
+	}
+	// A lost packet advances them by its samples.
+	if ts, m := r.next(pk(7, 60, true)); !m || ts != ts0+480*6 {
+		t.Fatalf("after a gap: ts %d marker %v", ts-ts0, m)
+	}
+	// A new capture run starts from its capture time.
+	if ts, m := r.next(pk(1, 5000, false)); !m || ts != AudioRTPTimestamp(t0.Add(5*time.Second)) {
+		t.Fatalf("new run: ts %d marker %v", ts-ts0, m)
+	}
+	// Drift beyond rtpResync starts again from the capture time.
+	r2 := rtpClock{}
+	r2.next(pk(1, 0, false))
+	if ts, m := r2.next(pk(2, 3010, false)); !m || ts != AudioRTPTimestamp(t0.Add(3010*time.Millisecond)) {
+		t.Fatalf("drift: ts %d marker %v", ts-ts0, m)
 	}
 }

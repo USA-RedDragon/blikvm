@@ -29,6 +29,17 @@ type audioState struct {
 	stop     chan struct{}
 	done     chan struct{}
 	window   []audioSample
+	clock    AudioClock
+}
+
+// AudioClock maps the audio track's RTP timestamps to capture times: the
+// packet with timestamp RTP was captured at Capture. The RTP timestamps
+// count samples, so they drift slowly against the capture times; the page
+// reads this mapping (in the video socket's stats) to know the capture
+// time of what it plays.
+type AudioClock struct {
+	RTP       uint32 `json:"rtp"`
+	CaptureUs int64  `json:"capture_us"`
 }
 
 type audioSample struct {
@@ -132,7 +143,7 @@ func (c *Session) stopAudio() {
 func (c *Session) sendAudio(l *audio.Listener, stop, done chan struct{}) {
 	defer close(done)
 	seq := uint16(randutil.NewMathRandomGenerator().Intn(1 << 16))
-	first := true
+	var ts rtpClock
 	for {
 		var p *audio.Packet
 		select {
@@ -142,21 +153,62 @@ func (c *Session) sendAudio(l *audio.Listener, stop, done chan struct{}) {
 			return
 		case p = <-l.C():
 		}
-		pkt := &rtp.Packet{Header: rtp.Header{Version: 2, Marker: first || p.Gap, SequenceNumber: seq, Timestamp: AudioRTPTimestamp(p.Capture)}, Payload: p.Data}
+		stamp, jump := ts.next(p)
+		pkt := &rtp.Packet{Header: rtp.Header{Version: 2, Marker: jump, SequenceNumber: seq, Timestamp: stamp}, Payload: p.Data}
 		seq++
-		first = false
 		if err := c.audio.track.WriteRTP(pkt); err != nil {
 			c.s.log.Debug("webrtc audio write", "err", err)
 			continue
 		}
 		now := time.Now()
 		c.audio.mu.Lock()
+		c.audio.clock = AudioClock{RTP: stamp, CaptureUs: p.Capture.UnixMicro()}
 		c.audio.window = append(c.audio.window, audioSample{now, len(p.Data) + 60})
 		for len(c.audio.window) > 1 && now.Sub(c.audio.window[0].t) > time.Second {
 			c.audio.window = c.audio.window[1:]
 		}
 		c.audio.mu.Unlock()
 	}
+}
+
+// rtpClock gives each packet its RTP timestamp. The timestamps advance by
+// exactly the samples sent, as RFC 3550 asks: a receiver's jitter buffer
+// takes any other step for lost or overlapping audio, and stretches or
+// conceals to cover it, which sounds like crackling. Capture times jitter
+// by the driver's timestamp granularity and drift against the sample
+// clock, so the timestamps are not derived from them packet by packet;
+// they start from the capture time and follow lost packets (sequence
+// gaps). A new capture run, or a drift of more than rtpResync from the
+// capture time, starts them again from the capture time, with the marker
+// bit set.
+type rtpClock struct {
+	started bool
+	ts      uint32
+	seq     uint64
+	samples int
+}
+
+const rtpResync = 2 * time.Second
+
+func (r *rtpClock) next(p *audio.Packet) (uint32, bool) {
+	want := AudioRTPTimestamp(p.Capture)
+	if r.started && p.Seq > r.seq {
+		ts := r.ts + uint32(p.Seq-r.seq)*uint32(r.samples)
+		if d := time.Duration(int32(want-ts)) * time.Second / 48000; d < rtpResync && d > -rtpResync {
+			r.ts, r.seq, r.samples = ts, p.Seq, p.Samples
+			return ts, p.Gap
+		}
+	}
+	r.started, r.ts, r.seq, r.samples = true, want, p.Seq, p.Samples
+	return want, true
+}
+
+// AudioClock returns the newest RTP timestamp of the audio track and its
+// capture time, or false before the first packet.
+func (c *Session) AudioClock() (AudioClock, bool) {
+	c.audio.mu.Lock()
+	defer c.audio.mu.Unlock()
+	return c.audio.clock, c.audio.clock.CaptureUs != 0
 }
 
 // audioRate is the audio's share of the link in bit/s over the last
