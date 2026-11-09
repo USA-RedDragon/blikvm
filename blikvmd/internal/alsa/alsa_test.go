@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -268,6 +269,17 @@ func TestRefused(t *testing.T) {
 	f := newFake(t)
 	if _, err := open(f, Config{Channels: 1}); err == nil {
 		t.Fatal("mono capture accepted")
+	}
+	if !f.closed {
+		t.Fatal("device not closed after a failed setup")
+	}
+}
+
+func TestConfigOutOfRange(t *testing.T) {
+	f := newFake(t)
+	_, err := open(f, Config{BufferFrames: 1<<32 + 4800})
+	if err == nil || !strings.Contains(err.Error(), "buffer 4294972096 out of range") {
+		t.Fatalf("err %v, want a range error instead of a buffer of 4800 frames", err)
 	}
 	if !f.closed {
 		t.Fatal("device not closed after a failed setup")

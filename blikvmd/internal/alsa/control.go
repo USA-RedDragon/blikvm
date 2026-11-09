@@ -84,7 +84,7 @@ func enableCaptureSwitches(d device) ([]string, error) {
 		return nil, nil
 	}
 	ids := make([]elemID, l.Count)
-	l = elemList{Space: uint32(len(ids)), Pids: unsafe.Pointer(&ids[0])}
+	l = elemList{Space: l.Count, Pids: unsafe.Pointer(&ids[0])}
 	if err := d.ioctl(ctlElemList, unsafe.Pointer(&l)); err != nil {
 		return nil, fmt.Errorf("list controls: %w", err)
 	}

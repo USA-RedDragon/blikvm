@@ -8,6 +8,7 @@ package alsa
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -162,7 +163,7 @@ func (d fdDevice) ioctl(req uintptr, arg unsafe.Pointer) error {
 }
 
 func (d fdDevice) wait(timeout time.Duration) error {
-	fds := []unix.PollFd{{Fd: int32(d), Events: unix.POLLIN}}
+	fds := []unix.PollFd{{Fd: int32(d), Events: unix.POLLIN}} //nolint:gosec // file descriptors fit in int32
 	_, err := unix.Poll(fds, int(timeout/time.Millisecond))
 	if errors.Is(err, unix.EINTR) {
 		return nil
@@ -297,46 +298,62 @@ func (c *Capture) refine(p *hwParams) error {
 // access, format, channels and rate, then take the period and buffer
 // sizes nearest to the configured ones that the device allows.
 func (c *Capture) setup() error {
-	var ver int32
+	var ver uint32
 	if err := c.dev.ioctl(pcmPVersion, unsafe.Pointer(&ver)); err != nil {
 		return fmt.Errorf("protocol version: %w", err)
+	}
+	channels, err := u32("channels", c.cfg.Channels)
+	if err != nil {
+		return err
+	}
+	rate, err := u32("rate", c.cfg.Rate)
+	if err != nil {
+		return err
+	}
+	wantPeriod, err := u32("period", c.cfg.PeriodFrames)
+	if err != nil {
+		return err
+	}
+	wantBuffer, err := u32("buffer", c.cfg.BufferFrames)
+	if err != nil {
+		return err
 	}
 	p := anyParams()
 	p.setMask(paramAccess, accessRWInterleaved)
 	p.setMask(paramFormat, formatS16LE)
 	p.setMask(paramSubformat, subformatStd)
-	p.setInt(paramChannels, uint32(c.cfg.Channels))
-	p.setInt(paramRate, uint32(c.cfg.Rate))
+	p.setInt(paramChannels, channels)
+	p.setInt(paramRate, rate)
 	if err := c.refine(p); err != nil {
 		return fmt.Errorf("%d channel S16_LE %d Hz capture not supported: %w", c.cfg.Channels, c.cfg.Rate, err)
 	}
-	if err := c.nearest(p, paramPeriodSize, uint32(c.cfg.PeriodFrames)); err != nil {
+	if err := c.nearest(p, paramPeriodSize, wantPeriod); err != nil {
 		return fmt.Errorf("period size: %w", err)
 	}
-	if err := c.nearest(p, paramBufferSize, uint32(c.cfg.BufferFrames)); err != nil {
+	if err := c.nearest(p, paramBufferSize, wantBuffer); err != nil {
 		return fmt.Errorf("buffer size: %w", err)
 	}
 	p.Rmask = ^uint32(0)
 	if err := c.dev.ioctl(pcmHWParams, unsafe.Pointer(p)); err != nil {
 		return fmt.Errorf("hw params: %w", err)
 	}
-	c.period = int(p.iv(paramPeriodSize).Min)
-	c.buffer = int(p.iv(paramBufferSize).Min)
-	if c.period <= 0 || c.buffer < c.period {
+	period, buffer := p.iv(paramPeriodSize).Min, p.iv(paramBufferSize).Min
+	c.period, c.buffer = int(period), int(buffer)
+	if period == 0 || buffer < period {
 		return fmt.Errorf("device chose period %d and buffer %d frames", c.period, c.buffer)
 	}
-	c.boundary = uint64(c.buffer)
-	for c.boundary*2 <= uint64(1<<63-1)-uint64(c.buffer) {
+	c.boundary = uint64(buffer)
+	for c.boundary*2 <= uint64(1<<63-1)-uint64(buffer) {
 		c.boundary *= 2
 	}
 	sw := swParams{
 		TstampMode:     tstampEnable,
 		PeriodStep:     1,
-		AvailMin:       uint64(c.period),
+		AvailMin:       uint64(period),
 		StartThreshold: 1,
-		StopThreshold:  uint64(c.buffer),
+		StopThreshold:  uint64(buffer),
 		Boundary:       c.boundary,
-		Proto:          uint32(ver),
+		Proto:          ver,
 		TstampType:     tstampTypeMonotonic,
 	}
 	if err := c.dev.ioctl(pcmSWParams, unsafe.Pointer(&sw)); err != nil {
@@ -346,6 +363,13 @@ func (c *Capture) setup() error {
 		return fmt.Errorf("prepare: %w", err)
 	}
 	return nil
+}
+
+func u32(name string, v int) (uint32, error) {
+	if v < 0 || int64(v) > math.MaxUint32 {
+		return 0, fmt.Errorf("%s %d out of range", name, v)
+	}
+	return uint32(v), nil
 }
 
 // nearest narrows param to the allowed value closest to want: first the
@@ -397,7 +421,7 @@ func (c *Capture) Read(buf []int16) (int, time.Time, error) {
 		if c.closed.Load() {
 			return 0, time.Time{}, ErrClosed
 		}
-		x := xferi{Buf: unsafe.Pointer(&buf[0]), Frames: uint64(frames)}
+		x := xferi{Buf: unsafe.Pointer(&buf[0]), Frames: uint64(frames)} //nolint:gosec // frames is len(buf)/ch, so not negative
 		err := c.dev.ioctl(pcmReadIFrms, unsafe.Pointer(&x))
 		if errors.Is(err, unix.EAGAIN) {
 			if waitStart.IsZero() {
@@ -419,7 +443,7 @@ func (c *Capture) Read(buf []int16) (int, time.Time, error) {
 			return 0, time.Time{}, c.fault("status", err)
 		}
 		left := (st.HwPtr + c.boundary - st.ApplPtr) % c.boundary
-		at := c.wall(st.Tstamp).Add(-time.Duration(float64(left+uint64(n)) / float64(c.cfg.Rate) * float64(time.Second)))
+		at := c.wall(st.Tstamp).Add(-time.Duration(float64(left+uint64(n)) / float64(c.cfg.Rate) * float64(time.Second))) //nolint:gosec // a successful READI_FRAMES reports the frames read, never negative
 		return n, at, nil
 	}
 }
