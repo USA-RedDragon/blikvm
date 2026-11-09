@@ -7,6 +7,7 @@
   --accent: #3d7bd9;
   --on: #3fb950;
   --danger: #d1453b;
+  --shadow: rgba(0, 0, 0, 0.45);
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -82,20 +83,46 @@ textarea { width: 100%; font-family: ui-monospace, monospace; resize: vertical; 
 }
 .brand { font-weight: 600; flex: none; }
 .chips {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  gap: 6px;
-  overflow: hidden;
-  white-space: nowrap;
-}
-.actions {
   flex: 0 1 auto;
   display: flex;
   flex-wrap: wrap;
+  gap: 4px 6px;
+  white-space: nowrap;
+}
+.actions {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
   justify-content: flex-end;
   gap: 6px;
+  overflow: hidden;
+  padding: 3px;
+  margin: -3px;
 }
+.actions > * { flex: none; white-space: nowrap; }
+.more { position: relative; flex: none; }
+#btn-more { padding-inline: 8px; }
+#btn-more svg { display: block; margin: 1.8px 0; fill: currentColor; }
+.more-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 1;
+  min-width: 13em;
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px var(--shadow);
+}
+.more-menu > * { width: 100%; text-align: left; white-space: nowrap; }
+.more-menu > #audio-volume { padding-inline: 0; }
 .chip {
   flex: none;
   font-variant-numeric: tabular-nums;
@@ -199,10 +226,6 @@ dialog {
   max-width: 420px;
 }
 dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
-@media (max-width: 900px) {
-  .bar { flex-wrap: wrap; }
-  .chips { order: 3; flex-basis: 100%; }
-}
 @media (max-width: 700px) {
   .panel { position: absolute; right: 0; top: 0; bottom: 0; max-width: 100vw; width: 100vw; z-index: 1; }
 }

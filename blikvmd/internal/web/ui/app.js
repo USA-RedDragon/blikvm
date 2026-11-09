@@ -1756,6 +1756,209 @@ $("setup-form").addEventListener("submit", async (e) => {
   }
 });
 
+/* Top bar overflow */
+
+const bar = document.querySelector(".bar");
+const barActions = bar.querySelector(".actions");
+const moreBox = $("more");
+const moreBtn = $("btn-more");
+const moreMenu = $("more-menu");
+const barOrder = [...barActions.children];
+
+/**
+ * barItems lists the top bar controls, the one kept in the bar longest
+ * first. The elements of one entry move together. The controls that do not
+ * fit move, from the end of the list, into the More menu.
+ */
+const barItems = (() => {
+  const groups = [
+    ["#video-mode"],
+    ["#btn-audio", "#audio-volume"],
+    ["#btn-cad"],
+    ['[data-panel="paste"]'],
+    ['[data-panel="media"]'],
+    ['[data-panel="power"]'],
+    ["#btn-full"],
+    ["#btn-release"],
+    ["#btn-rel"],
+    ['[data-panel="info"]'],
+    ["#settings-open"],
+    ["#btn-logout"],
+  ].map((sels) => sels.map((s) => barActions.querySelector(s)).filter(Boolean)).filter((g) => g.length);
+  const listed = new Set(groups.flat());
+  for (const el of barOrder) if (!listed.has(el)) groups.push([el]);
+  return groups;
+})();
+
+// barItemWidth holds the bar width of each item in the menu, measured when it
+// left the bar; null means unknown, so the next layout tries it in the bar.
+const barItemWidth = barItems.map(() => null);
+let barInCount = barItems.length;
+let barLayoutQueued = false;
+
+function shownWidth(els, gap) {
+  let w = 0;
+  let n = 0;
+  for (const el of els) {
+    const r = el.getBoundingClientRect().width;
+    if (r > 0) { w += r; n++; }
+  }
+  return n ? w + gap * (n - 1) : 0;
+}
+
+function actionsRoom() {
+  const cs = getComputedStyle(barActions);
+  return barActions.getBoundingClientRect().width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+}
+
+function moveBarItem(i, toBar) {
+  const parent = toBar ? barActions : moreMenu;
+  for (const el of barItems[i]) {
+    if (el.parentElement === parent) continue;
+    const at = barOrder.indexOf(el);
+    const before = [...parent.children].find((c) => barOrder.indexOf(c) > at) || null;
+    parent.insertBefore(el, before);
+  }
+}
+
+function menuHasShown(from) {
+  return barItems.slice(from).some((g) => g.some((el) => !el.hidden));
+}
+
+function syncMore() {
+  const show = menuHasShown(barInCount);
+  if (!show) closeMore(false);
+  moreBox.hidden = !show;
+}
+
+function layoutBar() {
+  barLayoutQueued = false;
+  if (!barActions.getClientRects().length) return;
+  const focused = document.activeElement;
+  const gap = parseFloat(getComputedStyle(barActions).columnGap) || 0;
+  const overfull = () => shownWidth(barActions.children, gap) > actionsRoom() + 0.5;
+  syncMore();
+  while (barInCount > 0 && overfull()) {
+    const i = --barInCount;
+    barItemWidth[i] = shownWidth(barItems[i], gap);
+    moveBarItem(i, false);
+    syncMore();
+  }
+  while (barInCount < barItems.length) {
+    const i = barInCount;
+    const known = barItemWidth[i];
+    if (known) {
+      const used = shownWidth(barActions.children, gap);
+      let free = actionsRoom() - used - (used > 0 ? gap : 0);
+      if (!moreBox.hidden && !menuHasShown(i + 1)) {
+        free += moreBox.getBoundingClientRect().width + (parseFloat(getComputedStyle(bar).columnGap) || 0);
+      }
+      if (known > free + 0.5) break;
+    }
+    barInCount++;
+    moveBarItem(i, true);
+    syncMore();
+    if (overfull()) {
+      barInCount--;
+      barItemWidth[i] = shownWidth(barItems[i], gap);
+      moveBarItem(i, false);
+      syncMore();
+      break;
+    }
+  }
+  if (focused && focused !== document.activeElement && focused.isConnected && focused.getClientRects().length) {
+    focused.focus({ preventScroll: true });
+  }
+}
+
+function queueBarLayout() {
+  if (barLayoutQueued) return;
+  barLayoutQueued = true;
+  requestAnimationFrame(layoutBar);
+}
+
+new ResizeObserver(queueBarLayout).observe(bar);
+new ResizeObserver(queueBarLayout).observe(bar.querySelector(".chips"));
+barItems.forEach((g, i) => {
+  const mo = new MutationObserver(() => {
+    barItemWidth[i] = null;
+    queueBarLayout();
+  });
+  for (const el of g) mo.observe(el, { attributes: true, attributeFilter: ["hidden"], childList: true, characterData: true, subtree: true });
+});
+if (document.fonts) document.fonts.ready.then(queueBarLayout);
+
+function moreControls() {
+  return [...moreMenu.querySelectorAll("button, select, input")].filter((el) => !el.disabled && el.getClientRects().length);
+}
+
+function openMore(focus) {
+  moreMenu.hidden = false;
+  moreBtn.setAttribute("aria-expanded", "true");
+  moreBtn.classList.add("active");
+  const list = moreControls();
+  if (list.length) (focus === "last" ? list[list.length - 1] : list[0]).focus();
+}
+
+function closeMore(refocus) {
+  if (moreMenu.hidden) return;
+  const inside = moreMenu.contains(document.activeElement);
+  moreMenu.hidden = true;
+  moreBtn.setAttribute("aria-expanded", "false");
+  moreBtn.classList.remove("active");
+  if (refocus || inside) moreBtn.focus();
+}
+
+moreBtn.addEventListener("click", () => {
+  if (moreMenu.hidden) openMore("first");
+  else closeMore(false);
+});
+
+moreBtn.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    openMore(e.key === "ArrowUp" ? "last" : "first");
+  } else if (e.key === "Escape" && !moreMenu.hidden) {
+    e.preventDefault();
+    closeMore(true);
+  }
+});
+
+moreMenu.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    closeMore(true);
+    return;
+  }
+  // Selects and sliders use the arrow keys for their own value.
+  if (e.target.matches("select, input")) return;
+  const list = moreControls();
+  const i = list.indexOf(e.target);
+  let next = null;
+  if (e.key === "ArrowDown") next = list[(i + 1) % list.length];
+  else if (e.key === "ArrowUp") next = list[(i - 1 + list.length) % list.length];
+  else if (e.key === "Home") next = list[0];
+  else if (e.key === "End") next = list[list.length - 1];
+  if (next) {
+    e.preventDefault();
+    next.focus();
+  }
+});
+
+moreMenu.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (b && b.id !== "btn-audio") closeMore(false);
+});
+
+moreBox.addEventListener("focusout", (e) => {
+  if (e.relatedTarget && !moreBox.contains(e.relatedTarget)) closeMore(false);
+});
+
+document.addEventListener("pointerdown", (e) => {
+  if (!moreMenu.hidden && !moreBox.contains(e.target)) closeMore(false);
+}, true);
+
 /* Start */
 
 (async () => {
