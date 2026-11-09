@@ -616,3 +616,17 @@ func TestTwoHubsShareTheEngine(t *testing.T) {
 		}
 	}
 }
+
+func TestOddSizeDoesNotOpenTheEngine(t *testing.T) {
+	r := newRig(Options{OpenRetry: 10 * time.Millisecond})
+	v, _ := r.hub.Join(0)
+	defer v.Close()
+	for i := 0; i < 5; i++ {
+		r.send(t, h264test.JPEG(t, 63, 48, i), false)
+		time.Sleep(15 * time.Millisecond)
+	}
+	waitStats(t, r.hub, func(s Stats) bool { return s.Error != "" })
+	if n := r.op.opens.Load(); n != 0 {
+		t.Fatalf("the engine was opened %d times for a size it cannot code", n)
+	}
+}

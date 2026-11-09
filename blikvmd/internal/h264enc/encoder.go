@@ -78,6 +78,13 @@ func (e *encoder) setup(w, h int) bool {
 	}
 	e.close()
 	e.retryAt = time.Now().Add(e.h.opt.OpenRetry)
+	// A size the encoder cannot code fails before the engine is opened, so
+	// a capture at such a size does not open the engine at every retry.
+	size := h264.Params{Width: w, Height: h, FPS: e.h.opt.FPS, Entropy: h264.CAVLC}
+	if err := size.Validate(); err != nil {
+		e.h.setErr(err)
+		return false
+	}
 	eng, err := e.h.open()
 	if err != nil {
 		e.h.setErr(fmt.Errorf("open video engine: %w", err))
