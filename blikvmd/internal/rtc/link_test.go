@@ -63,6 +63,9 @@ func reachAt(ss []sample, from time.Duration, frac float64) time.Duration {
 // measures the queue ahead of each frame from the arrival of its first
 // packet against its RTP timestamp, relative to the smallest such delay.
 func TestWebRTCLink(t *testing.T) {
+	if raceEnabled {
+		t.Skip("real-time test; the race detector distorts the timing")
+	}
 	if testing.Short() {
 		t.Skip("40 s real-time test")
 	}

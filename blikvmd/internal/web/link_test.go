@@ -67,6 +67,9 @@ func reachAt(ss []linkSample, from time.Duration, frac float64) time.Duration {
 // arrival feedback every 100 ms and measures the queue ahead of each frame
 // itself (header delay above the smallest header delay seen).
 func TestWebSocketLink(t *testing.T) {
+	if raceEnabled {
+		t.Skip("real-time test; the race detector distorts the timing")
+	}
 	if testing.Short() {
 		t.Skip("40 s real-time test")
 	}
@@ -146,6 +149,9 @@ func TestWebSocketLink(t *testing.T) {
 // not the link, may set how fast a frame arrives; this shows how low the
 // measured link rate comes out and where the estimate settles.
 func TestWebSocketLinkLongRTT(t *testing.T) {
+	if raceEnabled {
+		t.Skip("real-time test; the race detector distorts the timing")
+	}
 	if testing.Short() {
 		t.Skip("20 s real-time test")
 	}
