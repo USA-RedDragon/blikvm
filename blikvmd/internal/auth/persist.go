@@ -16,7 +16,6 @@ import (
 // The session file holds the SHA-256 of each token, never the token.
 type storedSession struct {
 	User    string    `json:"user" yaml:"user"`
-	CSRF    string    `json:"csrf" yaml:"csrf"`
 	Created time.Time `json:"created" yaml:"created"`
 	Seen    time.Time `json:"seen" yaml:"seen"`
 	Cred    string    `json:"cred" yaml:"cred"`
@@ -79,9 +78,9 @@ func (s *Sessions) load(stored map[string]storedSession) {
 		if n, err := hex.Decode(cb[:], []byte(v.Cred)); err != nil || n != 32 {
 			continue
 		}
-		sess := &Session{User: v.User, CSRF: v.CSRF, Created: v.Created, seen: v.Seen, cred: cb}
+		sess := &Session{User: v.User, Created: v.Created, seen: v.Seen, cred: cb}
 		sess.onClock(now)
-		if !ValidUser(sess.User) || sess.CSRF == "" || s.expired(sess, now) {
+		if !ValidUser(sess.User) || s.expired(sess, now) {
 			continue
 		}
 		s.m[kb] = sess
@@ -104,7 +103,7 @@ func (s *Sessions) saveLocked() error {
 	}
 	out := make(map[string]storedSession, len(s.m))
 	for k, v := range s.m {
-		out[hex.EncodeToString(k[:])] = storedSession{User: v.User, CSRF: v.CSRF, Created: v.Created, Seen: v.seen, Cred: hex.EncodeToString(v.cred[:])}
+		out[hex.EncodeToString(k[:])] = storedSession{User: v.User, Created: v.Created, Seen: v.seen, Cred: hex.EncodeToString(v.cred[:])}
 	}
 	b, err := yaml.Marshal(out)
 	if err != nil {

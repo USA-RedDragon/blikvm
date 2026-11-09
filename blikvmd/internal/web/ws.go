@@ -26,10 +26,6 @@ type wsIn struct {
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	sess := sessionFrom(r)
-	if !sameOrigin(r) || !sess.CheckCSRF(r.URL.Query().Get(keyCSRF)) {
-		writeErr(w, http.StatusForbidden, "CSRF check failed")
-		return
-	}
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return

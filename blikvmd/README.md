@@ -187,20 +187,20 @@ With `hid.remote-wakeup` (the default) the configuration descriptor has the remo
 
 ## HTTP endpoints
 
-All endpoints are HTTPS. Everything under `/api/` except `/api/login` needs a session cookie. Requests that change state also need the `X-CSRF-Token` header with the token from the login or session response.
+All endpoints are HTTPS. Everything under `/api/` except `/api/login` needs a session cookie. blikvmd refuses cross-origin requests that change state (Go's `http.CrossOriginProtection`: it checks `Sec-Fetch-Site`, or `Origin` against `Host` in older browsers), and WebSocket upgrades whose `Origin` is not the server's host. The session cookie is `SameSite=Strict`.
 
 | Method and path | Purpose |
 | --- | --- |
 | `GET /` | Web UI (static, embedded) |
-| `POST /api/login` | `{"user","password"}`. Sets the session cookie, returns `{"user","csrf"}` |
+| `POST /api/login` | `{"user","password"}`. Sets the session cookie, returns `{"user"}` |
 | `POST /api/logout` | Ends the session |
-| `GET /api/session` | Returns `{"user","csrf","version"}` |
+| `GET /api/session` | Returns `{"user","version"}` |
 | `GET /api/status` | Device, video, USB, LED, media and ATX state |
 | `GET /api/stream.mjpeg` | `multipart/x-mixed-replace` MJPEG stream |
 | `GET /api/snapshot.jpg` | One JPEG frame |
-| `GET /api/ws?csrf=<token>` | WebSocket for keyboard and mouse input. Sends status every second and LED changes at once |
-| `GET /api/video/ws?csrf=<token>` | WebSocket for H.264 video (WebCodecs) and WebRTC signaling. See [H.264 video](#h264-video) |
-| `GET /api/audio/ws?csrf=<token>` | WebSocket for audio. See [Audio](#audio) |
+| `GET /api/ws` | WebSocket for keyboard and mouse input. Sends status every second and LED changes at once |
+| `GET /api/video/ws` | WebSocket for H.264 video (WebCodecs) and WebRTC signaling. See [H.264 video](#h264-video) |
+| `GET /api/audio/ws` | WebSocket for audio. See [Audio](#audio) |
 | `GET /api/hid/layouts` | `{"default","layouts":[{"id","name"}]}`, the target layouts for paste |
 | `POST /api/hid/paste` | `{"text","layout","skip_unsupported"}`. Types the text in the background. See [Paste](#paste) |
 | `POST /api/hid/paste/cancel` | Stops a running paste |
@@ -219,7 +219,7 @@ All endpoints are HTTPS. Everything under `/api/` except `/api/login` needs a se
 | `PUT /api/settings/device` | `{"device":{screen_timeout,screen_brightness,screen_on,relative_mouse,vendor_id,product_id,atx}}`; restarts blikvmd |
 | `PUT /api/settings/ssh` | `{"ssh":{disabled,password_login},"current_password"}` |
 | `POST /api/settings/ssh/keys`, `.../keys/remove` | `{"key"}` or `{"fingerprint"}`, with `current_password` |
-| `POST /api/settings/password` | `{"current_password","new_password","confirm"}`; returns a new CSRF token, other sessions end |
+| `POST /api/settings/password` | `{"current_password","new_password","confirm"}`; sets a new session cookie, other sessions end |
 | `PUT /api/settings/tls`, `POST /api/settings/tls/reset` | `{"cert","key","current_password"}` (PEM), or back to self-signed |
 | `PUT /api/system/update` | Body: the update tar; `X-Current-Password` (base64); installs into the spare slot and reboots |
 | `GET /api/system/update` | Install state |
@@ -277,7 +277,7 @@ A viewer that cannot keep up loses frames up to the next IDR frame; the capture 
 
 ### WebSocket protocol
 
-Connect to `/api/video/ws?csrf=<token>` with the session cookie. The checks are the same as for `/api/ws`: a valid session, the CSRF token, and a same-origin request. The socket closes when the session ends. Text messages are JSON objects with a type `t`.
+Connect to `/api/video/ws` with the session cookie. The checks are the same as for `/api/ws`: a valid session and a same-origin request. The socket closes when the session ends. Text messages are JSON objects with a type `t`.
 
 From the browser:
 
@@ -343,7 +343,7 @@ The debug overlay (the button in the Info panel, kept in local storage, or `?deb
 
 ### WebRTC
 
-The WebRTC session lives as long as the WebSocket that made it, so only a logged in user with the CSRF token can open one. blikvmd answers a receive-only video offer with one H.264 track (`packetization-mode=1`; the profile is chosen per browser, see below). Only host candidates are gathered (no STUN or TURN), mDNS is not used, and container and VPN interfaces are left out; a browser that hides its own address behind an mDNS name still connects, because blikvmd learns the peer address from the connectivity checks. Set `video.webrtc.udp-port` (or the WebRTC UDP port in Settings > Advanced) to use one fixed UDP port for all sessions, for example for a firewall rule.
+The WebRTC session lives as long as the WebSocket that made it, so only a logged in user on the same origin can open one. blikvmd answers a receive-only video offer with one H.264 track (`packetization-mode=1`; the profile is chosen per browser, see below). Only host candidates are gathered (no STUN or TURN), mDNS is not used, and container and VPN interfaces are left out; a browser that hides its own address behind an mDNS name still connects, because blikvmd learns the peer address from the connectivity checks. Set `video.webrtc.udp-port` (or the WebRTC UDP port in Settings > Advanced) to use one fixed UDP port for all sessions, for example for a firewall rule.
 
 PLI and FIR from the browser ask for an IDR frame. NACK retransmission is on. The RTP timestamp of a frame is its capture time in the server clock at 90 kHz (modulo 2^32), so a browser can read the capture time from `requestVideoFrameCallback` metadata (`rtpTimestamp`) for the latency readout. Link adaptation uses transport-wide congestion control feedback (`transport-cc`, which browsers send every 50 to 100 ms): blikvmd records when each packet left and reads when it arrived, which gives the standing queue, the loss and the link rate inside frames, the same signals as the WebSocket path. GCC is not used: on unpaced frame bursts its delay detector raises false alarms, and it does not see a queue that is full and no longer grows.
 
@@ -373,7 +373,7 @@ Playback: an AudioWorklet plays the packets on a schedule, each at its capture t
 
 The button in the top bar turns audio on (it starts off on every page load; browsers need a click before they play sound), and the slider sets the volume (kept in local storage). The debug overlay shows the transport, the target, the schedule error, the buffer, the drift, underruns, the bit rate and the encode time.
 
-Audio WebSocket protocol: connect to `/api/audio/ws?csrf=<token>`; the checks are the same as for `/api/ws`. Text messages are JSON with a type `t`.
+Audio WebSocket protocol: connect to `/api/audio/ws`; the checks are the same as for `/api/ws`. Text messages are JSON with a type `t`.
 
 | From the browser | Meaning |
 | --- | --- |

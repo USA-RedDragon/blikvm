@@ -1,6 +1,6 @@
 "use strict";
 
-// Settings page. It uses api(), csrf, $ and confirmDialog() from app.js.
+// Settings page. It uses api(), loggedIn, $ and confirmDialog() from app.js.
 // Every value from the server is shown with textContent or as an input
 // value, never as HTML.
 
@@ -199,7 +199,7 @@
   }
 
   async function refreshPending() {
-    if (!csrf) return;
+    if (!loggedIn) return;
     try {
       const d = await api("GET", "/api/settings");
       if (!data || !page.hidden) data = d;
@@ -325,8 +325,7 @@
 
   async function changePassword() {
     try {
-      const d = await api("POST", "/api/settings/password", { current_password: val("s-pw-cur"), new_password: val("s-pw-new"), confirm: val("s-pw-new2") });
-      csrf = d.csrf;
+      await api("POST", "/api/settings/password", { current_password: val("s-pw-cur"), new_password: val("s-pw-new"), confirm: val("s-pw-new2") });
       for (const id of ["s-pw-cur", "s-pw-new", "s-pw-new2"]) $(id).value = "";
       setMsg("s-pw-msg", "Password changed. Other sessions are logged out.");
     } catch (e) {
@@ -535,7 +534,6 @@
     setMsg("s-upd-msg", "Uploading...");
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", "/api/system/update");
-    xhr.setRequestHeader("X-CSRF-Token", csrf);
     xhr.setRequestHeader("X-Current-Password", utf8b64(val("s-upd-pw")));
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) prog.value = e.loaded / e.total; };
     xhr.onload = () => {
@@ -601,8 +599,8 @@
     }
   }
 
-  setInterval(() => { if (csrf && !$("app").hidden) refreshPending(); }, 15000);
+  setInterval(() => { if (loggedIn && !$("app").hidden) refreshPending(); }, 15000);
   const firstCheck = setInterval(() => {
-    if (csrf && !$("app").hidden) { clearInterval(firstCheck); refreshPending(); }
+    if (loggedIn && !$("app").hidden) { clearInterval(firstCheck); refreshPending(); }
   }, 1000);
 })();

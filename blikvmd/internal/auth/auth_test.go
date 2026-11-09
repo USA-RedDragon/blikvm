@@ -18,7 +18,7 @@ func TestSessions(t *testing.T) {
 	s := NewSessions(time.Hour, 3*time.Hour)
 	s.now = func() time.Time { return now }
 	tok, sess := s.Create("admin", "h")
-	if len(tok) < 40 || sess.CSRF == "" || sess.CSRF == tok {
+	if len(tok) < 40 {
 		t.Fatal("weak tokens")
 	}
 	if got, ok := s.Get(tok); !ok || got != sess {
@@ -68,18 +68,11 @@ func TestSessions(t *testing.T) {
 	}
 }
 
-func TestCSRF(t *testing.T) {
+func TestCredBinding(t *testing.T) {
 	s := NewSessions(time.Hour, time.Hour)
 	_, a := s.Create("x", "h")
-	_, b := s.Create("x", "h")
 	if !a.CredMatches("h") || a.CredMatches("other") || a.CredMatches("") {
 		t.Fatal("cred binding")
-	}
-	if !a.CheckCSRF(a.CSRF) {
-		t.Fatal("own token rejected")
-	}
-	if a.CheckCSRF(b.CSRF) || a.CheckCSRF("") || a.CheckCSRF(a.CSRF[:10]) {
-		t.Fatal("foreign token accepted")
 	}
 }
 
@@ -166,7 +159,7 @@ func TestSessionsPersist(t *testing.T) {
 	if err := a.Persist(p, ""); err != nil {
 		t.Fatal(err)
 	}
-	tok, sess := a.Create("admin", "hash1")
+	tok, _ := a.Create("admin", "hash1")
 	old, _ := a.Create("admin", "hash1")
 	gone, _ := a.Create("ops", "hash2")
 	a.Delete(gone)
@@ -190,7 +183,7 @@ func TestSessionsPersist(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, ok := b.Get(tok)
-	if !ok || got.User != "admin" || got.CSRF != sess.CSRF || !got.CredMatches("hash1") || got.CredMatches("hash2") {
+	if !ok || got.User != "admin" || !got.CredMatches("hash1") || got.CredMatches("hash2") {
 		t.Fatalf("restored session %+v %v", got, ok)
 	}
 	if _, ok := b.Get(old); ok {

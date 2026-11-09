@@ -10,7 +10,7 @@ import (
 func TestStalledUploadIsCut(t *testing.T) {
 	e := newEnv(t, true)
 	e.s.uploadIdle = 200 * time.Millisecond
-	csrf := e.login(t)
+	e.login(t)
 	pr, pw := io.Pipe()
 	defer pw.Close()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, e.srv.URL+"/api/msd/images/slow.iso", pr)
@@ -18,7 +18,6 @@ func TestStalledUploadIsCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.ContentLength = 1 << 20
-	req.Header.Set("X-CSRF-Token", csrf)
 	go func() {
 		if resp, err := e.c.Do(req); err == nil {
 			resp.Body.Close()

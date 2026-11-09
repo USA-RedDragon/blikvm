@@ -195,7 +195,8 @@ func TestWebSocketLinkLongRTT(t *testing.T) {
 // gives the link rate at each time (5 ms delay); the first value must
 // match the shape already applied.
 func runLinkClient(t *testing.T, v *videoEnv, length time.Duration, schedule func(time.Duration) int) []linkSample {
-	c, ctx := v.dial(t, v.login(t))
+	v.login(t)
+	c, ctx := v.dial(t)
 	next(t, ctx, c)
 	sendJSON(t, ctx, c, map[string]any{"t": "webcodecs"})
 	s := v.sub(t)

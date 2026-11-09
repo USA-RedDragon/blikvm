@@ -44,14 +44,15 @@ func newAudioEnv(t *testing.T) (*env, *audio.Hub) {
 
 func TestAudioWebSocket(t *testing.T) {
 	e, hub := newAudioEnv(t)
-	csrf := e.login(t)
+	e.login(t)
 	u, _ := url.Parse(e.srv.URL)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, _, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/audio/ws?csrf=wrong", &websocket.DialOptions{HTTPClient: e.c}); err == nil {
-		t.Fatal("wrong CSRF token accepted")
+	foreign := &websocket.DialOptions{HTTPClient: e.c, HTTPHeader: http.Header{"Origin": {"https://evil.example"}}}
+	if _, _, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/audio/ws", foreign); err == nil {
+		t.Fatal("foreign origin accepted")
 	}
-	c, _, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/audio/ws?csrf="+url.QueryEscape(csrf), &websocket.DialOptions{HTTPClient: e.c})
+	c, _, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/audio/ws", &websocket.DialOptions{HTTPClient: e.c})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +121,8 @@ func TestAudioWebSocket(t *testing.T) {
 
 func TestAudioDisabled(t *testing.T) {
 	e := newEnv(t, true)
-	csrf := e.login(t)
-	resp, _ := e.do(t, "GET", "/api/audio/ws?csrf="+url.QueryEscape(csrf), "", nil, nil)
+	e.login(t)
+	resp, _ := e.do(t, "GET", "/api/audio/ws", nil, nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
@@ -130,8 +131,8 @@ func TestAudioDisabled(t *testing.T) {
 func TestVideoSocketAudioNeedsWebRTC(t *testing.T) {
 	v := newVideoEnv(t)
 	v.s.d.Audio = audio.NewHub(func() (audio.Source, error) { return audio.NewFakeSource(), nil }, nil, audio.Options{}, quiet())
-	csrf := v.login(t)
-	c, ctx := v.dial(t, csrf)
+	v.login(t)
+	c, ctx := v.dial(t)
 	m, _ := next(t, ctx, c)
 	if m["t"] != "hello" || m["audio"] != true {
 		t.Fatalf("hello %v", m)

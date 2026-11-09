@@ -79,12 +79,12 @@ func newVideoEnvWith(t *testing.T, open h264enc.Opener, opt h264enc.Options) *vi
 	return v
 }
 
-func (v *videoEnv) dial(t *testing.T, csrf string) (*websocket.Conn, context.Context) {
+func (v *videoEnv) dial(t *testing.T) (*websocket.Conn, context.Context) {
 	t.Helper()
 	u, _ := url.Parse(v.srv.URL)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
-	c, _, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws?csrf="+url.QueryEscape(csrf), &websocket.DialOptions{HTTPClient: v.c})
+	c, _, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws", &websocket.DialOptions{HTTPClient: v.c})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,23 +149,20 @@ func TestVideoWSAuth(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	opts := &websocket.DialOptions{HTTPClient: v.c}
-	if _, resp, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws?csrf=x", opts); err == nil || resp.StatusCode != http.StatusUnauthorized {
+	if _, resp, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws", opts); err == nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("no login accepted: %v", err)
 	}
-	csrf := v.login(t)
-	if _, resp, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws?csrf=bad", opts); err == nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("bad csrf accepted: %v", err)
-	}
+	v.login(t)
 	opts.HTTPHeader = http.Header{"Origin": {"https://evil.example"}}
-	if _, _, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws?csrf="+url.QueryEscape(csrf), opts); err == nil {
-		t.Fatal("foreign origin accepted")
+	if _, resp, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws", opts); err == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("foreign origin accepted: %v", err)
 	}
-	c, ctx2 := v.dial(t, csrf)
+	c, ctx2 := v.dial(t)
 	m, _ := next(t, ctx2, c)
 	if m["t"] != "hello" || m["preset"] != "default" || m["webrtc"] != true || m["header_len"] != float64(VideoHeaderLen) {
 		t.Fatalf("hello %v", m)
 	}
-	v.do(t, "POST", "/api/logout", csrf, nil, nil)
+	v.do(t, "POST", "/api/logout", nil, nil)
 	sendJSON(t, ctx2, c, map[string]any{"t": "ping", "id": 1})
 	if _, _, err := c.Read(ctx2); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		for {
@@ -195,7 +192,8 @@ func picture(t *testing.T, img []byte) h264test.Frame {
 
 func TestVideoWSWebCodecs(t *testing.T) {
 	v := newVideoEnv(t)
-	c, ctx := v.dial(t, v.login(t))
+	v.login(t)
+	c, ctx := v.dial(t)
 	next(t, ctx, c)
 	sendJSON(t, ctx, c, map[string]any{"t": "webcodecs", "preset": "nope"})
 	if m, _ := next(t, ctx, c); m["t"] != "error" {
@@ -233,7 +231,7 @@ func TestVideoWSWebCodecs(t *testing.T) {
 			t.Fatalf("picture %d differs", i)
 		}
 	}
-	_, st := v.do(t, "GET", "/api/status", "", nil, nil)
+	_, st := v.do(t, "GET", "/api/status", nil, nil)
 	vs, _ := st["video"].(map[string]any)
 	h, ok := vs["h264"].(map[string]any)
 	if !ok || h["viewers"] != float64(1) || h["engine"] != "soft" {
@@ -316,7 +314,8 @@ func waitOwnLink(t *testing.T, ctx context.Context, c *websocket.Conn) {
 
 func TestVideoWSWebRTC(t *testing.T) {
 	v := newVideoEnv(t)
-	c, ctx := v.dial(t, v.login(t))
+	v.login(t)
+	c, ctx := v.dial(t)
 	next(t, ctx, c)
 	me := &webrtc.MediaEngine{}
 	if err := me.RegisterCodec(webrtc.RTPCodecParameters{

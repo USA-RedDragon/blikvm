@@ -12,7 +12,6 @@ import (
 // Session is a logged in browser.
 type Session struct {
 	User    string
-	CSRF    string
 	Created time.Time
 	seen    time.Time
 	cred    [32]byte
@@ -63,7 +62,7 @@ func key(token string) [32]byte { return sha256.Sum256([]byte(token)) }
 func (s *Sessions) Create(user, cred string) (string, *Session) {
 	tok := randToken()
 	now := s.now()
-	sess := &Session{User: user, CSRF: randToken(), Created: now, seen: now, cred: sha256.Sum256([]byte(cred))}
+	sess := &Session{User: user, Created: now, seen: now, cred: sha256.Sum256([]byte(cred))}
 	s.mu.Lock()
 	s.m[key(tok)] = sess
 	s.changedLocked()
@@ -155,9 +154,4 @@ func (s *Sessions) Len() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.m)
-}
-
-// CheckCSRF reports whether token matches the session's CSRF token.
-func (sess *Session) CheckCSRF(token string) bool {
-	return token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(sess.CSRF)) == 1
 }

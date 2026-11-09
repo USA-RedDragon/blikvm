@@ -108,10 +108,6 @@ func (s *Server) serveSetupMode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r) {
-		writeErr(w, http.StatusForbidden, "cross-origin request refused")
-		return
-	}
 	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		writeErr(w, http.StatusUnsupportedMediaType, "JSON required")
 		return

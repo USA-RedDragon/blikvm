@@ -14,7 +14,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-// Audio WebSocket protocol, GET /api/audio/ws?csrf=<token>.
+// Audio WebSocket protocol, GET /api/audio/ws.
 //
 // Text messages are JSON objects with a type "t". Each audio packet from
 // the server is one binary message: an AudioHeaderLen-byte header, then
@@ -104,10 +104,6 @@ func (s *Server) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess := sessionFrom(r)
-	if !sameOrigin(r) || !sess.CheckCSRF(r.URL.Query().Get(keyCSRF)) {
-		writeErr(w, http.StatusForbidden, "CSRF check failed")
-		return
-	}
 	setSendBuffer(r.Context().Value(connKey{}), audioSendBuffer)
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {

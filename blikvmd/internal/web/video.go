@@ -17,7 +17,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// H.264 video WebSocket protocol, GET /api/video/ws?csrf=<token>.
+// H.264 video WebSocket protocol, GET /api/video/ws.
 //
 // Text messages are JSON objects with a type "t". Each frame from the
 // server is two binary messages: a VideoHeaderLen-byte header, then the
@@ -174,10 +174,6 @@ func (s *Server) handleVideoWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess := sessionFrom(r)
-	if !sameOrigin(r) || !sess.CheckCSRF(r.URL.Query().Get(keyCSRF)) {
-		writeErr(w, http.StatusForbidden, "CSRF check failed")
-		return
-	}
 	setSendBuffer(r.Context().Value(connKey{}), StreamSendBuffer)
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {

@@ -213,7 +213,6 @@ class Web:
 
     def __init__(self):
         self.cookie = ""
-        self.csrf = ""
         self.ctx = ssl.create_default_context()
         self.ctx.check_hostname = False
         self.ctx.verify_mode = ssl.CERT_NONE
@@ -223,8 +222,6 @@ class Web:
         h = {"Host": "127.0.0.1"}
         if self.cookie:
             h["Cookie"] = self.cookie
-        if method != "GET" and self.csrf:
-            h["X-CSRF-Token"] = self.csrf
         data = raw
         if body is not None:
             data = json.dumps(body).encode()
@@ -251,10 +248,7 @@ class Web:
         return r.status, j
 
     def login(self, password):
-        st, j = self.req("POST", "/api/login", {"user": "admin", "password": password})
-        if st == 200:
-            self.csrf = j["csrf"]
-        return st, j
+        return self.req("POST", "/api/login", {"user": "admin", "password": password})
 
 
 def wait_web(timeout=300):
@@ -871,10 +865,8 @@ def settings_checks(q):
     j = settings_get(w)
     check("GET /api/settings shows the defaults and the keys", j["settings"]["network"]["mode"] == "dhcp" and len(j["ssh_keys"]) >= 2 and j["admin_user"] == "admin",
           json.dumps(j)[:300])
-    bare = Web()
-    bare.cookie = w.cookie
-    st, _ = bare.req("PUT", "/api/settings/region", {"region": "DE"})
-    check("settings refuse a request without the CSRF token", st == 403, str(st))
+    st, _ = w.req("PUT", "/api/settings/region", {"region": "DE"}, headers={"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"})
+    check("settings refuse a cross-site request", st == 403, str(st))
     st, _ = Web().req("GET", "/api/settings")
     check("settings refuse a request without a session", st == 401, str(st))
 
@@ -1014,7 +1006,7 @@ def settings_checks(q):
     check("changing the password needs the current one", st == 403, str(st))
     time.sleep(1.2)
     st, j = w.req("POST", "/api/settings/password", {"current_password": PASSWORD, "new_password": new_pw, "confirm": new_pw})
-    check("the password change is accepted", st == 200 and j.get("csrf"), f"{st} {j}")
+    check("the password change is accepted", st == 200 and j.get("user") == "admin", f"{st} {j}")
     if st == 200:
         old_pw, PASSWORD = PASSWORD, new_pw
         time.sleep(1.2)

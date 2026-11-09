@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,7 +41,6 @@ const CookieName = "__Host-blikvmd"
 // JSON keys, message types and values that several handlers share.
 const (
 	keyError           = "error"
-	keyCSRF            = "csrf"
 	keyUser            = "user"
 	keyAudio           = "audio"
 	keyPreset          = "preset"
@@ -154,6 +152,8 @@ type Server struct {
 	recheck time.Duration
 	// uploadIdle is how long an upload may send nothing before it is cut.
 	uploadIdle time.Duration
+	// cop refuses cross-origin requests with unsafe methods.
+	cop *http.CrossOriginProtection
 }
 
 type ctxKey struct{}
@@ -195,7 +195,7 @@ func setSendBuffer(c any, n int) bool {
 // New builds the server.
 func New(d Deps) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{d: d, mux: http.NewServeMux(), ctx: ctx, cancel: cancel}
+	s := &Server{d: d, mux: http.NewServeMux(), ctx: ctx, cancel: cancel, cop: http.NewCrossOriginProtection()}
 	s.now = time.Now
 	s.recheck = 5 * time.Second
 	s.uploadIdle = time.Minute
@@ -216,7 +216,7 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /", files)
 
 	s.mux.HandleFunc("POST /api/login", s.handleLogin)
-	s.mux.Handle("POST /api/logout", s.authed(s.csrf(http.HandlerFunc(s.handleLogout))))
+	s.mux.Handle("POST /api/logout", s.authed(http.HandlerFunc(s.handleLogout)))
 	s.mux.Handle("GET /api/session", s.authed(http.HandlerFunc(s.handleSession)))
 	s.mux.Handle("GET /api/status", s.authed(http.HandlerFunc(s.handleStatus)))
 	s.mux.Handle("GET /api/stream.mjpeg", s.authed(http.HandlerFunc(s.handleStream)))
@@ -224,16 +224,16 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /api/ws", s.authed(http.HandlerFunc(s.handleWS)))
 	s.mux.Handle("GET /api/video/ws", s.authed(http.HandlerFunc(s.handleVideoWS)))
 	s.mux.Handle("GET /api/audio/ws", s.authed(http.HandlerFunc(s.handleAudioWS)))
-	s.mux.Handle("POST /api/atx/{action}", s.authed(s.csrf(http.HandlerFunc(s.handleATX))))
+	s.mux.Handle("POST /api/atx/{action}", s.authed(http.HandlerFunc(s.handleATX)))
 	s.mux.Handle("GET /api/msd", s.authed(http.HandlerFunc(s.handleMSDList)))
-	s.mux.Handle("PUT /api/msd/images/{name}", s.authed(s.csrf(http.HandlerFunc(s.handleMSDUpload))))
-	s.mux.Handle("DELETE /api/msd/images/{name}", s.authed(s.csrf(http.HandlerFunc(s.handleMSDDelete))))
-	s.mux.Handle("POST /api/msd/attach", s.authed(s.csrf(http.HandlerFunc(s.handleMSDAttach))))
-	s.mux.Handle("POST /api/msd/eject", s.authed(s.csrf(http.HandlerFunc(s.handleMSDEject))))
+	s.mux.Handle("PUT /api/msd/images/{name}", s.authed(http.HandlerFunc(s.handleMSDUpload)))
+	s.mux.Handle("DELETE /api/msd/images/{name}", s.authed(http.HandlerFunc(s.handleMSDDelete)))
+	s.mux.Handle("POST /api/msd/attach", s.authed(http.HandlerFunc(s.handleMSDAttach)))
+	s.mux.Handle("POST /api/msd/eject", s.authed(http.HandlerFunc(s.handleMSDEject)))
 	s.mux.Handle("GET /api/hid/layouts", s.authed(http.HandlerFunc(s.handleLayouts)))
-	s.mux.Handle("POST /api/hid/paste", s.authed(s.csrf(http.HandlerFunc(s.handlePaste))))
-	s.mux.Handle("POST /api/hid/paste/cancel", s.authed(s.csrf(http.HandlerFunc(s.handlePasteCancel))))
-	s.mux.Handle("POST /api/hid/release", s.authed(s.csrf(http.HandlerFunc(s.handleRelease))))
+	s.mux.Handle("POST /api/hid/paste", s.authed(http.HandlerFunc(s.handlePaste)))
+	s.mux.Handle("POST /api/hid/paste/cancel", s.authed(http.HandlerFunc(s.handlePasteCancel)))
+	s.mux.Handle("POST /api/hid/release", s.authed(http.HandlerFunc(s.handleRelease)))
 	s.settingsRoutes()
 }
 
@@ -252,6 +252,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		h.Set("Cache-Control", "no-store")
+	}
+	if err := s.cop.Check(r); err != nil {
+		writeErr(w, http.StatusForbidden, "cross-origin request refused")
+		return
 	}
 	st, err := s.authState(r.Context())
 	if err != nil {
@@ -343,36 +347,7 @@ func (s *Server) credValid(ctx context.Context, sess *auth.Session) bool {
 	return err == nil && st.HasPassword && sess.User == st.User && sess.CredMatches(st.Cred)
 }
 
-// sameOrigin rejects requests that a browser marks as cross-site.
-func sameOrigin(r *http.Request) bool {
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-		return false
-	}
-	if o := r.Header.Get("Origin"); o != "" {
-		u, err := url.Parse(o)
-		if err != nil || u.Scheme != "https" || u.Host != r.Host {
-			return false
-		}
-	}
-	return true
-}
-
-func (s *Server) csrf(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sess := sessionFrom(r)
-		if sess == nil || !sameOrigin(r) || !sess.CheckCSRF(r.Header.Get("X-CSRF-Token")) {
-			writeErr(w, http.StatusForbidden, "CSRF check failed")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r) {
-		writeErr(w, http.StatusForbidden, "cross-origin login refused")
-		return
-	}
 	ip := clientIP(r)
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
 	var req struct {
@@ -406,7 +381,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 	})
 	s.d.Log.Info("login", "ip", ip, "user", req.User)
-	writeJSON(w, http.StatusOK, map[string]string{keyUser: sess.User, keyCSRF: sess.CSRF})
+	writeJSON(w, http.StatusOK, map[string]string{keyUser: sess.User})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -419,7 +394,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	sess := sessionFrom(r)
-	writeJSON(w, http.StatusOK, map[string]string{keyUser: sess.User, keyCSRF: sess.CSRF, "version": s.d.Version})
+	writeJSON(w, http.StatusOK, map[string]string{keyUser: sess.User, "version": s.d.Version})
 }
 
 // Status is the full device status.

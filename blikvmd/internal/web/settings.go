@@ -21,7 +21,7 @@ const MaxUpdate = 700 << 20
 
 func (s *Server) settingsRoutes() {
 	a := func(h http.HandlerFunc) http.Handler { return s.authed(h) }
-	ac := func(h http.HandlerFunc) http.Handler { return s.authed(s.csrf(h)) }
+	ac := func(h http.HandlerFunc) http.Handler { return s.authed(h) }
 	s.mux.Handle("GET /api/settings", a(s.handleSettingsGet))
 	s.mux.Handle("PUT /api/settings/network", ac(s.handleNetworkSet))
 	s.mux.Handle("POST /api/settings/network/confirm", ac(s.handleNetworkConfirm))
@@ -248,7 +248,7 @@ func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 	})
 	s.d.Log.Warn("password changed; other sessions end", "user", sess.User, "ip", clientIP(r))
-	writeJSON(w, http.StatusOK, map[string]string{keyUser: ns.User, keyCSRF: ns.CSRF})
+	writeJSON(w, http.StatusOK, map[string]string{keyUser: ns.User})
 }
 
 func (s *Server) tlsOr404(w http.ResponseWriter) bool {

@@ -16,7 +16,8 @@ import (
 // client received, not the bytes since the previous message.
 func TestVideoWSLinkSentRate(t *testing.T) {
 	v := newVideoEnv(t)
-	c, ctx := v.dial(t, v.login(t))
+	v.login(t)
+	c, ctx := v.dial(t)
 	next(t, ctx, c)
 	sendJSON(t, ctx, c, map[string]any{"t": "webcodecs", "preset": "high"})
 	if m, _ := next(t, ctx, c); m["t"] != "started" {

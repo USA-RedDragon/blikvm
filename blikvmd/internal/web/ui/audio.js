@@ -133,7 +133,7 @@ const blikvmdAudio = {
   /* Audio socket */
 
   startWS() {
-    const sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/audio/ws?csrf=" + encodeURIComponent(csrf));
+    const sock = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/audio/ws");
     sock.binaryType = "arraybuffer";
     this.ws = sock;
     this.player = new AudioWorkletNode(this.ctx, "blikvmd-player", { numberOfInputs: 0, outputChannelCount: [2] });

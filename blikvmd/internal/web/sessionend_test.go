@@ -14,7 +14,7 @@ import (
 func TestStreamEndsAfterLogout(t *testing.T) {
 	e := newEnv(t, true)
 	e.s.recheck = 50 * time.Millisecond
-	csrf := e.login(t)
+	e.login(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.srv.URL+"/api/stream.mjpeg", nil)
@@ -27,7 +27,7 @@ func TestStreamEndsAfterLogout(t *testing.T) {
 	if _, err := io.ReadAtLeast(resp.Body, buf, 40); err != nil {
 		t.Fatal(err)
 	}
-	e.do(t, "POST", "/api/logout", csrf, nil, nil)
+	e.do(t, "POST", "/api/logout", nil, nil)
 	done := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(io.Discard, resp.Body)
@@ -46,11 +46,11 @@ func TestStreamEndsAfterLogout(t *testing.T) {
 func TestStatusSocketEndsAfterLogout(t *testing.T) {
 	e := newEnv(t, true)
 	e.s.recheck = 50 * time.Millisecond
-	csrf := e.login(t)
+	e.login(t)
 	u, _ := url.Parse(e.srv.URL)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, _, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/ws?csrf="+url.QueryEscape(csrf), &websocket.DialOptions{HTTPClient: e.c})
+	c, _, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/ws", &websocket.DialOptions{HTTPClient: e.c})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestStatusSocketEndsAfterLogout(t *testing.T) {
 	if _, _, err := c.Read(ctx); err != nil {
 		t.Fatal(err)
 	}
-	e.do(t, "POST", "/api/logout", csrf, nil, nil)
+	e.do(t, "POST", "/api/logout", nil, nil)
 	rctx, rcancel := context.WithTimeout(ctx, 3*time.Second)
 	defer rcancel()
 	for {

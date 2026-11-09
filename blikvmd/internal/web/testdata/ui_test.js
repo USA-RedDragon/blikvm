@@ -174,7 +174,7 @@ test("a pending network change opens Settings once, not at every refresh", async
     return e;
   };
   const ev = load({ fetch, document, setInterval: (f, d) => { intervals.push([f, d]); return 1; } });
-  ev("csrf = 'x'; $('app').hidden = false;");
+  ev("loggedIn = true; $('app').hidden = false;");
   const refresh = intervals.filter(([, d]) => d === 15000).pop()[0];
   const settle = async () => { for (let i = 0; i < 10; i++) await tick(); };
   refresh();

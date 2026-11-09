@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-let csrf = "";
+let loggedIn = false;
 let ws = null;
 let wsRetry = 0;
 let status = null;
@@ -9,7 +9,6 @@ let relMode = false;
 
 async function api(method, path, body) {
   const opt = { method, headers: {}, credentials: "same-origin" };
-  if (method !== "GET") opt.headers["X-CSRF-Token"] = csrf;
   if (body !== undefined) {
     opt.headers["Content-Type"] = "application/json";
     opt.body = JSON.stringify(body);
@@ -64,7 +63,7 @@ $("login-form").addEventListener("submit", async (e) => {
   $("login-error").textContent = "";
   try {
     const d = await api("POST", "/api/login", { user: $("login-user").value, password: $("login-pass").value });
-    csrf = d.csrf;
+    loggedIn = true;
     showApp();
   } catch (err) {
     $("login-error").textContent = err.message;
@@ -73,7 +72,7 @@ $("login-form").addEventListener("submit", async (e) => {
 
 $("btn-logout").addEventListener("click", async () => {
   try { await api("POST", "/api/logout"); } catch (_) { /* ignore */ }
-  csrf = "";
+  loggedIn = false;
   showLogin();
 });
 
@@ -221,7 +220,7 @@ function store(k, v) { try { localStorage.setItem(k, v); } catch (_) { /* no sto
 function load(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
 
 function videoWSURL() {
-  return (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/video/ws?csrf=" + encodeURIComponent(csrf);
+  return (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/video/ws";
 }
 
 function wantPreset() { return load("h264-preset") || ""; }
@@ -1196,7 +1195,7 @@ function setConnState(up) {
 function connectWS() {
   if (ws) return;
   clearTimeout(wsTimer);
-  const u = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/ws?csrf=" + encodeURIComponent(csrf);
+  const u = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/ws";
   const sock = new WebSocket(u);
   ws = sock;
   wsLast = performance.now();
@@ -1236,8 +1235,7 @@ function scheduleWS() {
   clearTimeout(wsTimer);
   wsTimer = setTimeout(async () => {
     try {
-      const s = await api("GET", "/api/session");
-      csrf = s.csrf;
+      await api("GET", "/api/session");
       connectWS();
     } catch (_) {
       if (!$("app").hidden && !ws) scheduleWS();
@@ -1714,7 +1712,6 @@ $("media-upload").addEventListener("click", () => {
   const name = f.name.replace(/[^A-Za-z0-9._+-]/g, "_").replace(/^[^A-Za-z0-9]+/, "").slice(0, 200) || "image.img";
   const xhr = new XMLHttpRequest();
   xhr.open("PUT", "/api/msd/images/" + encodeURIComponent(name));
-  xhr.setRequestHeader("X-CSRF-Token", csrf);
   const prog = $("media-progress");
   prog.hidden = false;
   prog.value = 0;
@@ -2002,8 +1999,8 @@ document.addEventListener("pointerdown", (e) => {
     if (await checkSetup()) return;
   } catch (_) { /* fall through to login */ }
   try {
-    const s = await api("GET", "/api/session");
-    csrf = s.csrf;
+    await api("GET", "/api/session");
+    loggedIn = true;
     showApp();
   } catch (_) {
     showLogin();
