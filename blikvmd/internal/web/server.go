@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -132,6 +133,8 @@ type Server struct {
 	// recheck is how often a long-lived MJPEG or status connection checks
 	// that its login session is still valid.
 	recheck time.Duration
+	// uploadIdle is how long an upload may send nothing before it is cut.
+	uploadIdle time.Duration
 }
 
 type ctxKey struct{}
@@ -176,6 +179,7 @@ func New(d Deps) *Server {
 	s := &Server{d: d, mux: http.NewServeMux(), ctx: ctx, cancel: cancel}
 	s.now = time.Now
 	s.recheck = 5 * time.Second
+	s.uploadIdle = time.Minute
 	s.setupIP = d.SetupLimiter
 	if s.setupIP == nil {
 		s.setupIP = auth.NewLimiter(5, 5*time.Minute, time.Minute)
@@ -601,7 +605,7 @@ func (s *Server) handleMSDUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	n, err := s.d.MSD.Upload(name, r.Body, r.ContentLength)
+	n, err := s.d.MSD.Upload(name, s.idleBody(w, r), r.ContentLength)
 	if err != nil {
 		s.d.Log.Warn("upload failed", "name", name, "bytes", n, "err", err)
 		msdErr(w, err)
@@ -609,6 +613,24 @@ func (s *Server) handleMSDUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	s.d.Log.Info("image uploaded", "name", name, "bytes", n, "user", sessionFrom(r).User)
 	writeJSON(w, http.StatusCreated, map[string]any{"name": name, "size": n})
+}
+
+// idleBody returns the request body with a read deadline that moves
+// forward with every read, so a client that stops sending in the middle of
+// an upload frees it after uploadIdle instead of holding it forever.
+func (s *Server) idleBody(w http.ResponseWriter, r *http.Request) io.Reader {
+	return &idleReader{r: r.Body, rc: http.NewResponseController(w), idle: s.uploadIdle}
+}
+
+type idleReader struct {
+	r    io.Reader
+	rc   *http.ResponseController
+	idle time.Duration
+}
+
+func (i *idleReader) Read(p []byte) (int, error) {
+	_ = i.rc.SetReadDeadline(time.Now().Add(i.idle))
+	return i.r.Read(p)
 }
 
 func (s *Server) handleMSDDelete(w http.ResponseWriter, r *http.Request) {
