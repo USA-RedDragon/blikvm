@@ -145,11 +145,11 @@ func TestVideoWSAuth(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	opts := &websocket.DialOptions{HTTPClient: v.c}
-	if _, resp, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws?csrf=x", opts); err == nil || resp.StatusCode != 401 {
+	if _, resp, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws?csrf=x", opts); err == nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("no login accepted: %v", err)
 	}
 	csrf := v.login(t)
-	if _, resp, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws?csrf=bad", opts); err == nil || resp.StatusCode != 403 {
+	if _, resp, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/video/ws?csrf=bad", opts); err == nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("bad csrf accepted: %v", err)
 	}
 	opts.HTTPHeader = http.Header{"Origin": {"https://evil.example"}}

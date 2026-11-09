@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/binary"
+	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
@@ -121,7 +122,7 @@ func TestAudioDisabled(t *testing.T) {
 	e := newEnv(t, true)
 	csrf := e.login(t)
 	resp, _ := e.do(t, "GET", "/api/audio/ws?csrf="+url.QueryEscape(csrf), "", nil, nil)
-	if resp.StatusCode != 404 {
+	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }

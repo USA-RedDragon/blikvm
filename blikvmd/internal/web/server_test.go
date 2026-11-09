@@ -145,7 +145,7 @@ func (e *env) do(t *testing.T, method, path, csrf string, body any, hdr map[stri
 func (e *env) login(t *testing.T) string {
 	t.Helper()
 	resp, m := e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "hunter22"}, nil)
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login: %d %v", resp.StatusCode, m)
 	}
 	return m["csrf"].(string)
@@ -154,7 +154,7 @@ func (e *env) login(t *testing.T) string {
 func TestSetupModeServesOnlySetup(t *testing.T) {
 	e := newEnv(t, false)
 	for _, p := range []string{"/", "/app.js"} {
-		if resp, _ := e.do(t, "GET", p, "", nil, nil); resp.StatusCode != 200 {
+		if resp, _ := e.do(t, "GET", p, "", nil, nil); resp.StatusCode != http.StatusOK {
 			t.Errorf("%s: %d", p, resp.StatusCode)
 		}
 	}
@@ -170,7 +170,7 @@ func TestSetupModeServesOnlySetup(t *testing.T) {
 	resp, m := e.do(t, "GET", "/api/setup", "", nil, nil)
 	code := e.s.SetupCode()
 	raw, _ := json.Marshal(m)
-	if resp.StatusCode != 200 || m["required"] != true || code == "" || strings.Contains(string(raw), code) {
+	if resp.StatusCode != http.StatusOK || m["required"] != true || code == "" || strings.Contains(string(raw), code) {
 		t.Fatalf("setup info %d %s (code %q)", resp.StatusCode, raw, code)
 	}
 }
@@ -233,12 +233,12 @@ func TestSetupSuccess(t *testing.T) {
 	}
 	for _, m := range []string{"GET", "POST"} {
 		resp, _ := e.do(t, m, "/api/setup", "", setupReq(code, "otherpass1"), map[string]string{"Content-Type": "application/json"})
-		if resp.StatusCode != 404 {
+		if resp.StatusCode != http.StatusNotFound {
 			t.Errorf("%s /api/setup after setup: %d", m, resp.StatusCode)
 		}
 	}
 	resp, _ := e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "longenough1"}, nil)
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login after setup: %d", resp.StatusCode)
 	}
 }
@@ -336,7 +336,7 @@ func TestSetupPerIPLimit(t *testing.T) {
 func TestStaticAndHeaders(t *testing.T) {
 	e := newEnv(t, true)
 	resp, _ := e.do(t, "GET", "/", "", nil, nil)
-	if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Type"), "text/html") {
 		t.Fatalf("index: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
 	for _, h := range []string{"Content-Security-Policy", "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy"} {
@@ -345,7 +345,7 @@ func TestStaticAndHeaders(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"/app.js", "/app.css"} {
-		if resp, _ := e.do(t, "GET", p, "", nil, nil); resp.StatusCode != 200 {
+		if resp, _ := e.do(t, "GET", p, "", nil, nil); resp.StatusCode != http.StatusOK {
 			t.Errorf("%s: %d", p, resp.StatusCode)
 		}
 	}
@@ -354,20 +354,20 @@ func TestStaticAndHeaders(t *testing.T) {
 func TestLoginAndCookie(t *testing.T) {
 	e := newEnv(t, true)
 	for _, p := range []string{"/api/status", "/api/session", "/api/snapshot.jpg", "/api/stream.mjpeg", "/api/msd"} {
-		if resp, _ := e.do(t, "GET", p, "", nil, nil); resp.StatusCode != 401 {
+		if resp, _ := e.do(t, "GET", p, "", nil, nil); resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("%s without login: %d", p, resp.StatusCode)
 		}
 	}
 	resp, _ := e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "wrong"}, nil)
-	if resp.StatusCode != 401 {
+	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("wrong password: %d", resp.StatusCode)
 	}
 	resp, _ = e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "hunter22"}, map[string]string{"Origin": "https://evil.example"})
-	if resp.StatusCode != 403 {
+	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-origin login: %d", resp.StatusCode)
 	}
 	resp, m := e.do(t, "POST", "/api/login", "", map[string]string{"user": "admin", "password": "hunter22"}, nil)
-	if resp.StatusCode != 200 || m["csrf"] == "" {
+	if resp.StatusCode != http.StatusOK || m["csrf"] == "" {
 		t.Fatalf("login: %d %v", resp.StatusCode, m)
 	}
 	var ck *http.Cookie
@@ -380,17 +380,17 @@ func TestLoginAndCookie(t *testing.T) {
 		t.Fatalf("cookie %+v", ck)
 	}
 	resp, s := e.do(t, "GET", "/api/session", "", nil, nil)
-	if resp.StatusCode != 200 || s["csrf"] != m["csrf"] || s["user"] != "admin" {
+	if resp.StatusCode != http.StatusOK || s["csrf"] != m["csrf"] || s["user"] != "admin" {
 		t.Fatalf("session %d %v", resp.StatusCode, s)
 	}
-	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != 200 {
+	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 	csrf := m["csrf"].(string)
-	if resp, _ := e.do(t, "POST", "/api/logout", csrf, nil, nil); resp.StatusCode != 200 {
+	if resp, _ := e.do(t, "POST", "/api/logout", csrf, nil, nil); resp.StatusCode != http.StatusOK {
 		t.Fatal("logout")
 	}
-	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != 401 {
+	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatal("session alive after logout")
 	}
 }
@@ -398,12 +398,12 @@ func TestLoginAndCookie(t *testing.T) {
 func TestPasswordChangeEndsSessions(t *testing.T) {
 	e := newEnv(t, true)
 	e.login(t)
-	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != 200 {
+	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != http.StatusOK {
 		t.Fatal("no session")
 	}
 	e.h.setPassword("changed elsewhere")
 	e.s.forgetAuth()
-	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != 401 {
+	if resp, _ := e.do(t, "GET", "/api/status", "", nil, nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatal("session still valid after the password changed")
 	}
 }
@@ -423,16 +423,16 @@ func TestCSRF(t *testing.T) {
 	e := newEnv(t, true)
 	csrf := e.login(t)
 	body := map[string]bool{"confirm": true}
-	if resp, _ := e.do(t, "POST", "/api/atx/power", "", body, nil); resp.StatusCode != 403 {
+	if resp, _ := e.do(t, "POST", "/api/atx/power", "", body, nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("no token: %d", resp.StatusCode)
 	}
-	if resp, _ := e.do(t, "POST", "/api/atx/power", "wrong", body, nil); resp.StatusCode != 403 {
+	if resp, _ := e.do(t, "POST", "/api/atx/power", "wrong", body, nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("wrong token: %d", resp.StatusCode)
 	}
-	if resp, _ := e.do(t, "POST", "/api/atx/power", csrf, body, map[string]string{"Origin": "https://evil.example"}); resp.StatusCode != 403 {
+	if resp, _ := e.do(t, "POST", "/api/atx/power", csrf, body, map[string]string{"Origin": "https://evil.example"}); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("foreign origin: %d", resp.StatusCode)
 	}
-	if resp, _ := e.do(t, "POST", "/api/atx/power", csrf, body, map[string]string{"Sec-Fetch-Site": "cross-site"}); resp.StatusCode != 403 {
+	if resp, _ := e.do(t, "POST", "/api/atx/power", csrf, body, map[string]string{"Sec-Fetch-Site": "cross-site"}); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-site fetch: %d", resp.StatusCode)
 	}
 	e.power.mu.Lock()
@@ -446,14 +446,14 @@ func TestCSRF(t *testing.T) {
 func TestATX(t *testing.T) {
 	e := newEnv(t, true)
 	csrf := e.login(t)
-	if resp, _ := e.do(t, "POST", "/api/atx/power", csrf, map[string]bool{"confirm": false}, nil); resp.StatusCode != 400 {
+	if resp, _ := e.do(t, "POST", "/api/atx/power", csrf, map[string]bool{"confirm": false}, nil); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unconfirmed: %d", resp.StatusCode)
 	}
-	if resp, _ := e.do(t, "POST", "/api/atx/explode", csrf, map[string]bool{"confirm": true}, nil); resp.StatusCode != 404 {
+	if resp, _ := e.do(t, "POST", "/api/atx/explode", csrf, map[string]bool{"confirm": true}, nil); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("unknown: %d", resp.StatusCode)
 	}
 	host := strings.TrimPrefix(e.srv.URL, "https://")
-	if resp, m := e.do(t, "POST", "/api/atx/power", csrf, map[string]bool{"confirm": true}, map[string]string{"Origin": "https://" + host}); resp.StatusCode != 200 {
+	if resp, m := e.do(t, "POST", "/api/atx/power", csrf, map[string]bool{"confirm": true}, map[string]string{"Origin": "https://" + host}); resp.StatusCode != http.StatusOK {
 		t.Fatalf("press: %d %v", resp.StatusCode, m)
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -468,30 +468,30 @@ func TestATX(t *testing.T) {
 func TestMSDFlow(t *testing.T) {
 	e := newEnv(t, true)
 	csrf := e.login(t)
-	if resp, m := e.do(t, "PUT", "/api/msd/images/test.iso", csrf, []byte("imagedata"), nil); resp.StatusCode != 201 {
+	if resp, m := e.do(t, "PUT", "/api/msd/images/test.iso", csrf, []byte("imagedata"), nil); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("upload %d %v", resp.StatusCode, m)
 	}
-	if resp, _ := e.do(t, "PUT", "/api/msd/images/test.iso", csrf, []byte("x"), nil); resp.StatusCode != 409 {
+	if resp, _ := e.do(t, "PUT", "/api/msd/images/test.iso", csrf, []byte("x"), nil); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("duplicate upload %d", resp.StatusCode)
 	}
-	if resp, _ := e.do(t, "PUT", "/api/msd/images/..%2Fescape", csrf, []byte("x"), nil); resp.StatusCode != 400 {
+	if resp, _ := e.do(t, "PUT", "/api/msd/images/..%2Fescape", csrf, []byte("x"), nil); resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("traversal upload %d", resp.StatusCode)
 	}
 	resp, m := e.do(t, "POST", "/api/msd/attach", csrf, map[string]any{"name": "test.iso", "mode": "cdrom"}, nil)
-	if resp.StatusCode != 200 || !strings.HasSuffix(e.lun.file, "test.iso") {
+	if resp.StatusCode != http.StatusOK || !strings.HasSuffix(e.lun.file, "test.iso") {
 		t.Fatalf("attach %d %v", resp.StatusCode, m)
 	}
-	if resp, _ := e.do(t, "DELETE", "/api/msd/images/test.iso", csrf, nil, nil); resp.StatusCode != 409 {
+	if resp, _ := e.do(t, "DELETE", "/api/msd/images/test.iso", csrf, nil, nil); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("delete attached %d", resp.StatusCode)
 	}
 	resp, m = e.do(t, "GET", "/api/msd", "", nil, nil)
 	if resp.StatusCode != 200 || len(m["images"].([]any)) != 1 || m["attached"] == nil {
 		t.Fatalf("list %v", m)
 	}
-	if resp, _ := e.do(t, "POST", "/api/msd/eject", csrf, nil, nil); resp.StatusCode != 200 || e.lun.file != "" {
+	if resp, _ := e.do(t, "POST", "/api/msd/eject", csrf, nil, nil); resp.StatusCode != http.StatusOK || e.lun.file != "" {
 		t.Fatal("eject")
 	}
-	if resp, _ := e.do(t, "DELETE", "/api/msd/images/test.iso", csrf, nil, nil); resp.StatusCode != 200 {
+	if resp, _ := e.do(t, "DELETE", "/api/msd/images/test.iso", csrf, nil, nil); resp.StatusCode != http.StatusOK {
 		t.Fatal("delete")
 	}
 }
@@ -505,7 +505,7 @@ func TestVideoEndpoints(t *testing.T) {
 	}
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/jpeg" || len(b) != 7 {
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/jpeg" || len(b) != 7 {
 		t.Fatalf("snapshot %d %d", resp.StatusCode, len(b))
 	}
 	rq, _ := http.NewRequest("GET", e.srv.URL+"/api/snapshot.jpg", nil)
@@ -521,7 +521,7 @@ func TestVideoEndpoints(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", e.srv.URL+"/api/stream.mjpeg", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.srv.URL+"/api/stream.mjpeg", nil)
 	resp, err = e.c.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -544,7 +544,7 @@ func TestWebSocket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	opts := &websocket.DialOptions{HTTPClient: e.c}
-	if _, resp, err := websocket.Dial(ctx, wsURL+"bad", opts); err == nil || resp == nil || resp.StatusCode != 403 {
+	if _, resp, err := websocket.Dial(ctx, wsURL+"bad", opts); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("bad csrf accepted: %v", err)
 	}
 	opts.HTTPHeader = http.Header{"Origin": {"https://evil.example"}}
@@ -606,7 +606,7 @@ func TestPasteLayouts(t *testing.T) {
 	e := newEnv(t, true)
 	csrf := e.login(t)
 	resp, m := e.do(t, "GET", "/api/hid/layouts", "", nil, nil)
-	if resp.StatusCode != 200 || m["default"] != "de" {
+	if resp.StatusCode != http.StatusOK || m["default"] != "de" {
 		t.Fatalf("layouts %d %v", resp.StatusCode, m)
 	}
 	if ls, _ := m["layouts"].([]any); len(ls) < 20 {
@@ -620,11 +620,11 @@ func TestPasteLayouts(t *testing.T) {
 		t.Fatalf("refused paste typed %x", e.kbd.all())
 	}
 	resp, m = e.do(t, "POST", "/api/hid/paste", csrf, map[string]any{"text": "x", "layout": "xx"}, nil)
-	if resp.StatusCode != 400 {
+	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unknown layout %d %v", resp.StatusCode, m)
 	}
 	resp, m = e.do(t, "POST", "/api/hid/paste", csrf, map[string]any{"text": "@", "layout": ""}, nil)
-	if resp.StatusCode != 202 || m["layout"] != "de" {
+	if resp.StatusCode != http.StatusAccepted || m["layout"] != "de" {
 		t.Fatalf("default layout %d %v", resp.StatusCode, m)
 	}
 	waitReports(t, e, 3)
@@ -635,7 +635,7 @@ func TestPasteLayouts(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	resp, m = e.do(t, "POST", "/api/hid/paste", csrf, map[string]any{"text": "a€", "layout": "us", "skip_unsupported": true}, nil)
-	if resp.StatusCode != 202 || fmt.Sprint(m["skipped"]) != "[€]" {
+	if resp.StatusCode != http.StatusAccepted || fmt.Sprint(m["skipped"]) != "[€]" {
 		t.Fatalf("skip %d %v", resp.StatusCode, m)
 	}
 	st := e.s.status()

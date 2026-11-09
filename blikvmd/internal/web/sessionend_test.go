@@ -17,7 +17,7 @@ func TestStreamEndsAfterLogout(t *testing.T) {
 	csrf := e.login(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", e.srv.URL+"/api/stream.mjpeg", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.srv.URL+"/api/stream.mjpeg", nil)
 	resp, err := e.c.Do(req)
 	if err != nil {
 		t.Fatal(err)
