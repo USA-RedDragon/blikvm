@@ -223,6 +223,13 @@ const (
 	ATXDisabled = "disabled"
 )
 
+// Screen reboot modes.
+const (
+	RebootEnabled  = "enabled"
+	RebootDryRun   = "dry-run"
+	RebootDisabled = "disabled"
+)
+
 // ATX holds power and reset button settings.
 type ATX struct {
 	Mode       string        `name:"mode" description:"enabled, dry-run (read the LEDs, log button presses, never drive the lines) or disabled" default:"enabled"`
@@ -358,11 +365,11 @@ func (sc *Screen) check() error {
 		return errors.New("screen.rotation must be 0, 90, 180 or 270")
 	}
 	switch sc.Reboot {
-	case "enabled", "dry-run", "disabled":
+	case RebootEnabled, RebootDryRun, RebootDisabled:
 	default:
-		return errors.New("screen.reboot must be \"enabled\", \"dry-run\" or \"disabled\"")
+		return fmt.Errorf("screen.reboot must be %q, %q or %q", RebootEnabled, RebootDryRun, RebootDisabled)
 	}
-	if sc.Reboot == "enabled" && len(sc.RebootCommand) == 0 && sc.RebootRequest == "" {
+	if sc.Reboot == RebootEnabled && len(sc.RebootCommand) == 0 && sc.RebootRequest == "" {
 		return errors.New("screen.reboot-command or screen.reboot-request must be set when screen.reboot is enabled")
 	}
 	if sc.Brightness < 5 || sc.Brightness > 100 {
