@@ -463,7 +463,7 @@ const webrtcSource = {
             if (offered) sendJSON(sock, c); else early.push(c);
           };
           const audio = m.audio && typeof blikvmdAudio !== "undefined";
-          if (audio) blikvmdAudio.rtcOffer(pc);
+          if (audio) { atok = blikvmdAudio.rtcOffer(pc); asock = sock; }
           const offer = await pc.createOffer();
           if (audio) offer.sdp = blikvmdAudio.stereoSDP(offer.sdp);
           await pc.setLocalDescription(offer);
@@ -475,12 +475,13 @@ const webrtcSource = {
           const sdp = typeof blikvmdAudio !== "undefined" ? blikvmdAudio.stereoSDP(m.sdp) : m.sdp;
           await pc.setRemoteDescription({ type: "answer", sdp });
         }
+        if (m.t === "stats" && m.audio_clock && atok) blikvmdAudio.rtcClock(atok, m.audio_clock);
         if (m.t === "closed") handlers.fail(new Error(m.error || "The WebRTC session ended."));
       },
       binary() {},
       close() {
         if (cb && rtcVideo.cancelVideoFrameCallback) rtcVideo.cancelVideoFrameCallback(cb);
-        if (typeof blikvmdAudio !== "undefined") blikvmdAudio.rtcClosed();
+        if (atok) blikvmdAudio.rtcClosed(atok);
         pc.close();
         if (rtcVideo.srcObject === ms) {
           rtcVideo.srcObject = null;
@@ -491,9 +492,11 @@ const webrtcSource = {
       },
     };
     let ms = null;
+    let atok = null;
+    let asock = null;
     pc.ontrack = (e) => {
       if (e.track.kind === "audio") {
-        if (typeof blikvmdAudio !== "undefined") blikvmdAudio.rtcTrack(e, h264.sock);
+        if (atok) blikvmdAudio.rtcTrack(atok, e, asock);
         return;
       }
       lowDelay(e.receiver);

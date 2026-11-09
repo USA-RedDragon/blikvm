@@ -56,6 +56,7 @@ class Player extends AudioWorkletProcessor {
     this.clicks = new ClickDetector();
     this.port.onmessage = (e) => {
       const m = e.data;
+      if (m.stop) { this.stopped = true; this.q = []; return; }
       if (m.reset) { this.q = []; this.pos = 0; this.playing = false; this.integ = 0; return; }
       this.q.push(m);
       while (this.q.length > 400) this.q.shift();
@@ -85,6 +86,9 @@ class Player extends AudioWorkletProcessor {
   }
 
   process(inputs, outputs) {
+    // A stopped player ends, so it neither runs on nor reports stale
+    // state over the new one's.
+    if (this.stopped) return false;
     const out = outputs[0];
     const n = out[0].length;
     const L = out[0];
@@ -94,6 +98,7 @@ class Player extends AudioWorkletProcessor {
       L.fill(0);
       R.fill(0);
       if (this.playing) { this.underruns++; this.playing = false; this.hold = currentTime + 1; }
+      this.err = 0;
       this.report();
       return true;
     }
@@ -172,9 +177,11 @@ class Tap extends AudioWorkletProcessor {
     this.clicks = new ClickDetector();
     this.lastReport = 0;
     this.empty = 0;
+    this.port.onmessage = (e) => { if (e.data.stop) this.stopped = true; };
   }
 
   process(inputs, outputs) {
+    if (this.stopped) return false;
     const inp = inputs[0];
     const out = outputs[0];
     for (let c = 0; c < out.length; c++) {

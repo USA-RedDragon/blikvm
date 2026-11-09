@@ -7,7 +7,7 @@
 // played by an AudioWorklet that keeps the buffer at a target delay.
 //
 // The target delay is the capture-to-heard latency the page aims for:
-// enough for the largest network delay of the last 10 s (a late packet is a gap in the sound), and never less than the
+// enough for the 99th percentile of the network delay of the last 10 s, but at most 40 ms above its median, and never less than the
 // video's capture-to-display latency, so the sound does not lead the
 // picture. The video is never delayed for the sound.
 
@@ -16,6 +16,8 @@ const AUDIO_MIN_TARGET = 12;
 const AUDIO_MARGIN = 3;
 const AUDIO_FIRST = 10;
 const AUDIO_MAX_TARGET = 400;
+const AUDIO_RTC_MAX_JB = 100;
+const AUDIO_JITTER_MAX = 40;
 const audioTest = new URLSearchParams(location.search).has("audiotest");
 
 const blikvmdAudio = {
@@ -28,6 +30,7 @@ const blikvmdAudio = {
   format: "",
   transport: "",
   rtc: null,
+  attached: null,
   target: 120,
   targetSet: false,
   lowSince: 0,
@@ -88,7 +91,7 @@ const blikvmdAudio = {
   connect() {
     if (!this.on) return;
     const want = this.rtc && this.rtc.track ? "webrtc" : "ws";
-    if (this.transport === want) return;
+    if (this.transport === want && (want === "ws" || this.attached === this.rtc)) return;
     this.disconnect();
     this.transport = want;
     if (want === "webrtc") this.startRTC(); else this.startWS();
@@ -100,12 +103,23 @@ const blikvmdAudio = {
     if (this.transport === "webrtc") this.stopRTC();
     this.transport = "";
     this.delays = [];
+    this.stats = null;
+    this.rtcLatency = null;
     this.targetSet = false;
     this.decodeMs = 0;
     this.arrivals = new Map();
   },
 
   preset() { return wantPreset() === "low" ? "low" : ""; },
+
+  // endNode stops a worklet node for good: its messages are ignored and
+  // its processor returns false, so a stopped player cannot report its
+  // stale state over the running one's.
+  endNode(n) {
+    n.port.onmessage = null;
+    n.port.postMessage({ stop: true });
+    n.disconnect();
+  },
 
   /* Audio socket */
 
@@ -159,7 +173,7 @@ const blikvmdAudio = {
       this.ws = null;
     }
     if (this.dec) { try { this.dec.close(); } catch (_) { /* closed */ } this.dec = null; }
-    if (this.player) { this.player.disconnect(); this.player = null; }
+    if (this.player) { this.endNode(this.player); this.player = null; }
   },
 
   packet(buf, now) {
@@ -259,10 +273,16 @@ const blikvmdAudio = {
     const v = latencyMedian();
     if (this.transport === "ws" && this.delays.length >= AUDIO_FIRST) {
       const s = this.delays.map((x) => x.ms).sort((a, b) => a - b);
-      const worst = s[s.length - 1];
+      const p50 = s[s.length >> 1];
+      const p99 = s[Math.floor(s.length * 0.99)];
       const out = this.outputMs();
-      let t = Math.max(AUDIO_MIN_TARGET, worst + this.decodeMs + AUDIO_MARGIN) + out;
-      if (v !== null) t = Math.max(t, v);
+      // The 99th percentile, so one stall of the page does not raise the
+      // delay for everyone; at most AUDIO_JITTER_MAX above the median, so
+      // the delay stays bounded however bad the link gets (a late packet
+      // is a short gap instead).
+      const jit = Math.min(p99, p50 + AUDIO_JITTER_MAX);
+      let t = Math.max(AUDIO_MIN_TARGET, jit + this.decodeMs + AUDIO_MARGIN) + out;
+      if (v !== null) t = Math.max(t, Math.min(v, t + AUDIO_JITTER_MAX));
       t = Math.min(AUDIO_MAX_TARGET, t);
       // Raise at once; lower only when the lower target held for 5 s, so
       // the delay does not wobble.
@@ -278,10 +298,15 @@ const blikvmdAudio = {
   /* WebRTC */
 
   // rtcOffer adds a receive-only audio transceiver to a WebRTC session
-  // offer, from webrtcSource in app.js.
+  // offer, from webrtcSource in app.js, and returns the session's handle
+  // for rtcTrack, rtcClock and rtcClosed. Sessions overlap when the page
+  // swaps streams: the newest one is used, and an older one closing does
+  // not touch it.
   rtcOffer(pc) {
-    this.rtc = { pc, track: null, receiver: null, sock: null, el: null, src: null, tap: null };
+    const r = { pc, track: null, receiver: null, sock: null, el: null, src: null, tap: null, clock: null, leads: 0 };
+    this.rtc = r;
     pc.addTransceiver("audio", { direction: "recvonly" });
+    return r;
   },
 
   // stereoSDP asks for stereo Opus (RFC 7587); browsers decode mono
@@ -294,23 +319,29 @@ const blikvmdAudio = {
     return sdp;
   },
 
-  rtcTrack(ev, sock) {
-    if (!this.rtc) return;
-    this.rtc.track = ev.track;
-    this.rtc.receiver = ev.receiver;
-    this.rtc.sock = sock;
-    this.connect();
+  rtcTrack(r, ev, sock) {
+    if (!r) return;
+    r.track = ev.track;
+    r.receiver = ev.receiver;
+    r.sock = sock;
+    if (r === this.rtc) this.connect();
   },
 
-  rtcClosed() {
-    const was = this.transport === "webrtc";
+  // rtcClock takes the server's mapping of the audio track's RTP
+  // timestamps to capture times (the video socket's stats).
+  rtcClock(r, c) { if (r) r.clock = c; },
+
+  rtcClosed(r) {
+    if (!r) return;
+    const was = r === this.attached;
     if (was) this.disconnect();
-    this.rtc = null;
+    if (r === this.rtc) this.rtc = null;
     if (was && this.on) this.connect();
   },
 
   startRTC() {
     const r = this.rtc;
+    this.attached = r;
     sendJSON(r.sock, { t: "audio", on: true, preset: this.preset() });
     const stream = new MediaStream([r.track]);
     // Chrome only pulls a remote stream into Web Audio while a media
@@ -325,40 +356,51 @@ const blikvmdAudio = {
     r.src.connect(r.tap);
     r.tap.connect(this.gain);
     if ("jitterBufferTarget" in r.receiver) r.receiver.jitterBufferTarget = 0;
+    r.leads = 0;
     this.format = "opus";
   },
 
   stopRTC() {
-    const r = this.rtc;
+    const r = this.attached;
+    this.attached = null;
     if (!r) return;
     sendJSON(r.sock, { t: "audio", on: false });
     if (r.src) r.src.disconnect();
-    if (r.tap) r.tap.disconnect();
+    if (r.tap) this.endNode(r.tap);
     if (r.el) { r.el.srcObject = null; }
     r.src = r.tap = r.el = null;
   },
 
-  // rtcRetarget estimates the WebRTC audio latency from the playout time
-  // of the newest RTP timestamp and raises the jitter buffer target so the
-  // sound does not lead the picture.
+  // rtcRetarget estimates the WebRTC audio latency: the capture time of
+  // the newest RTP timestamp played (from the server's mapping) against
+  // its playout time, plus the output latency. When the sound leads the
+  // picture for 3 s in a row, it raises the jitter buffer target by the
+  // lead, never above AUDIO_RTC_MAX_JB; when it lags, the target falls
+  // back. The browser's own jitter buffer does the rest.
   rtcRetarget(v) {
-    const r = this.rtc;
-    if (!r || !r.receiver || clock.offset === null) return;
+    const r = this.attached;
+    if (!r || !r.receiver || !r.clock || clock.offset === null) return;
     const src = r.receiver.getSynchronizationSources ? r.receiver.getSynchronizationSources()[0] : null;
     if (!src || src.rtpTimestamp === undefined) return;
-    const now = performance.timeOrigin + performance.now() + clock.offset;
-    const ticks = Math.floor(now * 48);
-    let diff = (((ticks - src.rtpTimestamp) % 4294967296) + 4294967296) % 4294967296;
-    if (diff > 2147483648) diff -= 4294967296;
-    const capMs = (ticks - diff) / 48;
-    const out = (this.ctx.outputLatency || 0) * 1000 + (this.ctx.baseLatency || 0) * 1000;
+    const d = (src.rtpTimestamp - r.clock.rtp) | 0;
+    const capMs = r.clock.capture_us / 1000 + d / 48;
+    const out = this.outputMs();
     const lat = src.timestamp + clock.offset - capMs + out;
+    if (!Number.isFinite(lat) || lat < 0 || lat > 5000) return;
     this.rtcLatency = lat;
+    this.target = lat;
     if (!("jitterBufferTarget" in r.receiver) || v === null) return;
     const cur = r.receiver.jitterBufferTarget || 0;
-    const want = Math.max(0, Math.min(AUDIO_MAX_TARGET, cur + v - lat));
+    let want = cur;
+    if (lat < v - 10) {
+      r.leads++;
+      if (r.leads >= 3) want = cur + (v - lat);
+    } else {
+      r.leads = 0;
+      if (lat > v + 10) want = cur - (lat - v);
+    }
+    want = Math.max(0, Math.min(AUDIO_RTC_MAX_JB, want));
     if (Math.abs(want - cur) > 5) r.receiver.jitterBufferTarget = want;
-    this.target = lat - cur + want;
   },
 
   /* UI */
@@ -366,9 +408,11 @@ const blikvmdAudio = {
   render() {
     const b = $("btn-audio");
     if (!b) return;
-    b.textContent = this.on ? "Audio on" : "Audio off";
+    const label = this.on ? "Turn audio off" : "Turn audio on";
     b.classList.toggle("active", this.on);
-    b.title = this.error ? `Audio: ${this.error}` : this.on ? "Turn the host's HDMI audio off" : "Hear the host's HDMI audio";
+    b.setAttribute("aria-pressed", this.on ? "true" : "false");
+    b.setAttribute("aria-label", label);
+    b.title = this.error ? `${label} (audio: ${this.error})` : label;
     $("audio-volume").hidden = !this.on;
   },
 
@@ -382,7 +426,7 @@ const blikvmdAudio = {
     ];
     if (this.transport === "ws") {
       rows.push(
-        ["off schedule", `${fmtF((st.err || 0) * 1000)} ms`],
+        ["off schedule", st.playing === false ? "waiting for packets" : `${fmtF((st.err || 0) * 1000)} ms`],
         ["buffered", `${fmtF((st.queued || 0) * 1000)} ms`],
         ["clock drift", `${fmtF(((st.ratioAvg || 1) - 1) * 1e6, 0)} ppm`],
         ["underruns, resyncs", `${st.underruns || 0}, ${st.resyncs || 0}`],
