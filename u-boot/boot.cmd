@@ -62,9 +62,16 @@ setenv bootargs "console=${ab_console} root=PARTUUID=${ab_uuid} rootfstype=squas
 
 echo "A/B: bootargs ${bootargs}"
 
+# Load the kernel where it runs: booti moves an Image with text_offset 0
+# to the next 2 MiB boundary, so load it there and skip the copy.
+setexpr ab_kaddr ${kernel_addr_r} + 0x1fffff
+setexpr ab_kaddr ${ab_kaddr} / 0x200000
+setexpr ab_kaddr ${ab_kaddr} * 0x200000
+
 setenv ab_initrd -
 setenv ab_fdt_addr
-if load ${ab_dev} ${kernel_addr_r} ${prefix}${ab_slot}/Image; then
+echo "A/B: loading the slot ${ab_slot} kernel at 0x${ab_kaddr}"
+if load ${ab_dev} ${ab_kaddr} ${prefix}${ab_slot}/Image; then
 	if test -n "${ab_fdt}"; then
 		setenv ab_fdt_addr ${ab_fdt}
 	elif load ${ab_dev} ${fdt_addr_r} ${prefix}${ab_slot}/board.dtb; then
@@ -74,7 +81,7 @@ if load ${ab_dev} ${kernel_addr_r} ${prefix}${ab_slot}/Image; then
 		if test -e ${ab_dev} ${prefix}${ab_slot}/initrd; then
 			load ${ab_dev} ${ramdisk_addr_r} ${prefix}${ab_slot}/initrd && setenv ab_initrd ${ramdisk_addr_r}:${filesize}
 		fi
-		booti ${kernel_addr_r} ${ab_initrd} ${ab_fdt_addr}
+		booti ${ab_kaddr} ${ab_initrd} ${ab_fdt_addr}
 	fi
 fi
 echo "A/B: slot ${ab_slot} did not boot, resetting"

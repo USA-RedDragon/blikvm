@@ -231,10 +231,11 @@ U-Boot runs distro boot, finds `/boot.scr` on the bootable FAT partition, and ru
 1. Load `/ab.env` and import only `BOOT_ORDER`, `BOOT_A_LEFT` and `BOOT_B_LEFT`. Missing or invalid values get the defaults `A B`, 3 and 3.
 2. Take the first slot in `BOOT_ORDER` that has attempts left, and decrement its counter.
 3. Write the three variables back to `/ab.env` (`env export -t` and `save`, a FAT write).
-4. Boot `/<slot>/Image` with `/<slot>/board.dtb` and `root=PARTUUID=<disk id>-0<2|3> rootfstype=squashfs ro rootwait=15 panic=10 blikvm.slot=<slot>`. If `/<slot>/initrd` exists, it is passed too, and if the U-Boot variable `ab_fdt` is set, the device tree at that address is used instead of `board.dtb`. Only the QEMU test uses these two (see "Testing in QEMU"). The script also sets `ab_console` to `ttyS0,115200` unless it is already set.
-5. If `save` fails (for example a write-protected card), add `blikvm.nocount`: the attempt is not counted, so `blikvm-boot-ok` will not reboot on a failed health check.
-6. If no slot has attempts left, print `A/B: no bootable slot` and boot the first slot in `BOOT_ORDER` without counting, with `blikvm.lastresort` on the command line. This keeps a box that lost both slots to transient failures reachable.
-7. If loading or `booti` fails, `reset`. The attempt is already counted.
+4. Load `/<slot>/Image` at `kernel_addr_r` rounded up to 2 MiB (`0x40200000` on the board, `0x40400000` in QEMU). An arm64 `Image` with `text_offset` 0 and flag bit 3 set (ours) runs at a 2 MiB boundary, and `booti` copies it there if it is anywhere else (the "Moving Image" step, about 0.16 s on the board), so loading it there skips the copy. An LZ4 kernel was tried and dropped: U-Boot's `unlz4` on the board took 0.66 s for the 25.7 MB kernel, so reading 13.8 MB and unpacking (1.29 s from the script to "Starting kernel") was slower than reading the uncompressed `Image` (1.13 s).
+5. Boot it with `/<slot>/board.dtb` and `root=PARTUUID=<disk id>-0<2|3> rootfstype=squashfs ro rootwait=15 panic=10 blikvm.slot=<slot>`. If `/<slot>/initrd` exists, it is passed too, and if the U-Boot variable `ab_fdt` is set, the device tree at that address is used instead of `board.dtb`. Only the QEMU test uses these two (see "Testing in QEMU"). The script also sets `ab_console` to `ttyS0,115200` unless it is already set.
+6. If `save` fails (for example a write-protected card), add `blikvm.nocount`: the attempt is not counted, so `blikvm-boot-ok` will not reboot on a failed health check.
+7. If no slot has attempts left, print `A/B: no bootable slot` and boot the first slot in `BOOT_ORDER` without counting, with `blikvm.lastresort` on the command line. This keeps a box that lost both slots to transient failures reachable.
+8. If loading or `booti` fails, `reset`. The attempt is already counted.
 
 `rootwait=15` makes the kernel panic when the root device does not appear within 15 seconds, and `panic=10` makes a kernel that cannot mount its root, or that panics, reboot after 10 seconds, so U-Boot counts the attempt. Our kernel has `CONFIG_PANIC_TIMEOUT=0`, so without `panic=10` it would hang.
 
