@@ -64,11 +64,11 @@ type scenario struct {
 // budgets, followed by smaller frames as the rate control pays it back.
 // queue is the largest true queue delay that a frame found ahead of it
 // in each report interval.
-func run(t *testing.T, sc scenario, start int) result {
-	return runCfg(t, sc, Config{Start: start, Min: 500_000, Max: 50_000_000})
+func run(sc scenario, start int) result {
+	return runCfg(sc, Config{Start: start, Min: 500_000, Max: 50_000_000})
 }
 
-func runCfg(t *testing.T, sc scenario, cfg Config) result {
+func runCfg(sc scenario, cfg Config) result {
 	c := New(cfg)
 	l := &link{capacity: sc.capacity, base: 5 * time.Millisecond}
 	var fl FrameLog
@@ -83,7 +83,7 @@ func runCfg(t *testing.T, sc scenario, cfg Config) result {
 	frame := 0
 	debt := 0.0
 	var worst time.Duration
-	var lastKey time.Duration = -time.Hour
+	lastKey := -time.Hour
 	recv := func(t time.Time) int64 {
 		return t.Add(offset + time.Duration(sc.skew*float64(t.Sub(t0)))).UnixMicro()
 	}
@@ -197,7 +197,7 @@ func TestSimulatedLink(t *testing.T) {
 		if gcc {
 			cfg = Config{Start: 4_000_000, Min: 500_000, Max: 50_000_000, StartGrowth: 0.3}
 		}
-		r := runCfg(t, scenario{capacity: stepLink, moving: always, length: 90 * time.Second, gcc: gcc}, cfg)
+		r := runCfg(scenario{capacity: stepLink, moving: always, length: 90 * time.Second, gcc: gcc}, cfg)
 		up := reach(r, 0, 0.9)
 		up75 := reach(r, 0, 0.75)
 		back75 := reach(r, 600, 0.75)
@@ -255,7 +255,7 @@ func TestSimulatedLink(t *testing.T) {
 // motion afterwards starts from it.
 func TestStillPictureHolds(t *testing.T) {
 	moving := func(t time.Duration) bool { return t < 20*time.Second || t >= 40*time.Second }
-	r := run(t, scenario{capacity: func(time.Duration) float64 { return 10_000_000 }, moving: moving, length: 45 * time.Second}, 4_000_000)
+	r := run(scenario{capacity: func(time.Duration) float64 { return 10_000_000 }, moving: moving, length: 45 * time.Second}, 4_000_000)
 	before := r.est[199]
 	for i := 200; i < 400; i++ {
 		if r.est[i] < 0.99*before || r.est[i] > 1.01*before {
@@ -271,11 +271,11 @@ func TestStillPictureHolds(t *testing.T) {
 
 func TestLoss(t *testing.T) {
 	flat := func(time.Duration) float64 { return 10_000_000 }
-	r := run(t, scenario{capacity: flat, moving: always, length: 30 * time.Second, gcc: true, loss: 0.02}, 4_000_000)
+	r := run(scenario{capacity: flat, moving: always, length: 30 * time.Second, gcc: true, loss: 0.02}, 4_000_000)
 	if reach(r, 0, 0.8) < 0 {
 		t.Fatal("2% random loss stopped the probe")
 	}
-	r = run(t, scenario{capacity: flat, moving: always, length: 10 * time.Second, gcc: true, loss: 0.3}, 8_000_000)
+	r = run(scenario{capacity: flat, moving: always, length: 10 * time.Second, gcc: true, loss: 0.3}, 8_000_000)
 	if r.est[len(r.est)-1] > 1_000_000 {
 		t.Fatalf("30%% loss: estimate %.0f", r.est[len(r.est)-1])
 	}
@@ -423,7 +423,7 @@ func TestRecoversAfterDeepCongestion(t *testing.T) {
 		}
 		return 10_000_000
 	}
-	r := runCfg(t, scenario{capacity: dip, moving: always, length: 40 * time.Second, recvNoise: 20 * time.Millisecond},
+	r := runCfg(scenario{capacity: dip, moving: always, length: 40 * time.Second, recvNoise: 20 * time.Millisecond},
 		MeasuredConfig(2_000_000, 100_000, 50_000_000, FrameShare(8*time.Millisecond, 30)))
 	before := 0.0
 	for _, e := range r.est[50:100] {
@@ -469,11 +469,11 @@ func TestClockSkew(t *testing.T) {
 		return 10_000_000
 	}, moving: always, length: 150 * time.Second}
 	const step = 900
-	base := runCfg(t, sc, cfg)
+	base := runCfg(sc, cfg)
 	want := reach(base, step, 0.75)
 	for _, skew := range []float64{3e-4, -3e-4} {
 		sc.skew = skew
-		r := runCfg(t, sc, cfg)
+		r := runCfg(sc, cfg)
 		var reads []time.Duration
 		for i := 400; i < len(r.read); i++ {
 			if !r.nearKey[i] && (i < step || i > step+100) {
