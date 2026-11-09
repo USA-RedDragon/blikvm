@@ -430,8 +430,7 @@ func serve(args []string) error {
 		return g.State()
 	}
 
-	var scr *screen.Screen
-	var fb *screen.FB
+	var scrRef atomic.Pointer[screen.Screen]
 	var srvRef atomic.Pointer[web.Server]
 	screenDone := make(chan struct{})
 	_, httpsPort, _ := net.SplitHostPort(c.Server.Listen)
@@ -446,82 +445,87 @@ func serve(args []string) error {
 		}
 		return ips[0], "https://" + host + "/"
 	}
-	if c.Screen.Enabled {
-		fb, err = screen.OpenFB(c.Screen.FB, c.Screen.Backlight)
+	// The panel powers up inside OpenFB (reset and sleep-out delays), so
+	// the screen starts in its own goroutine and does not hold up the
+	// listener.
+	startScreen := func() {
+		defer close(screenDone)
+		fb, err := screen.OpenFB(c.Screen.FB, c.Screen.Backlight)
 		if err != nil {
 			logger.Warn("front screen unavailable", "err", err)
-		} else {
-			status := func() screen.Status {
-				in := sys.Read()
-				st := screen.Status{Title: c.Screen.Title, Hostname: in.Hostname, TempC: in.TempC, HasTemp: in.HasTemp,
-					Uptime: sysinfo.FormatUptime(in.Uptime), Load1: in.Load1, USB: usbState()}
-				if len(in.IPs) > 0 {
-					st.IP = in.IPs[0]
-				}
-				if in.MemTotal > 0 {
-					st.MemUsedPct = int(100 * (in.MemTotal - in.MemAvail) / in.MemTotal)
-				}
-				if broker != nil {
-					st.Viewers = broker.Viewers()
-				}
-				if hub != nil {
-					st.Viewers += hub.Viewers()
-				}
-				if atxCtl != nil {
-					a := atxCtl.State()
-					st.ATX, st.PowerLED = a.HasLEDs, a.PowerLED
-				}
-				return st
-			}
-			setup := func() (screen.SetupView, bool) {
-				srv := srvRef.Load()
-				if srv == nil {
-					return screen.SetupView{}, false
-				}
-				code, expires := srv.SetupState()
-				if code == "" {
-					return screen.SetupView{}, false
-				}
-				_, url := address()
-				return screen.SetupView{URL: url, Code: code, Left: max(0, time.Until(expires)), Life: web.SetupRotate}, true
-			}
-			reboot := func() error {
-				if c.Screen.RebootRequest != "" {
-					err := requestReboot(c.Screen.RebootRequest)
-					if !errors.Is(err, os.ErrNotExist) || len(c.Screen.RebootCommand) == 0 {
-						return err
-					}
-				}
-				cmd := exec.Command(c.Screen.RebootCommand[0], c.Screen.RebootCommand[1:]...)
-				out, err := cmd.CombinedOutput()
-				if err != nil {
-					return fmt.Errorf("%v: %w: %s", c.Screen.RebootCommand, err, strings.TrimSpace(string(out)))
-				}
-				return nil
-			}
-			scr = screen.New(fb, screen.Source{Status: status, Setup: setup, Address: address}, screen.Options{
-				Rotation: c.Screen.Rotation, Interval: c.Screen.Interval.Duration, RebootMode: c.Screen.Reboot, Reboot: reboot,
-			}, logger.With("sub", "screen"))
-			go func() {
-				scr.Run(ctx)
-				close(screenDone)
-			}()
-			btn := c.Screen.Input
-			if btn == "" {
-				btn, err = screen.FindButton()
-			}
-			if err != nil {
-				logger.Warn("front buttons unavailable", "err", err)
-			} else {
-				go func() {
-					if err := screen.WatchButtons(ctx, btn, scr.Key); err != nil {
-						logger.Warn("front buttons stopped", "err", err)
-					}
-				}()
-			}
+			return
 		}
+		defer fb.Close()
+		status := func() screen.Status {
+			in := sys.Read()
+			st := screen.Status{Title: c.Screen.Title, Hostname: in.Hostname, TempC: in.TempC, HasTemp: in.HasTemp,
+				Uptime: sysinfo.FormatUptime(in.Uptime), Load1: in.Load1, USB: usbState()}
+			if len(in.IPs) > 0 {
+				st.IP = in.IPs[0]
+			}
+			if in.MemTotal > 0 {
+				st.MemUsedPct = int(100 * (in.MemTotal - in.MemAvail) / in.MemTotal)
+			}
+			if broker != nil {
+				st.Viewers = broker.Viewers()
+			}
+			if hub != nil {
+				st.Viewers += hub.Viewers()
+			}
+			if atxCtl != nil {
+				a := atxCtl.State()
+				st.ATX, st.PowerLED = a.HasLEDs, a.PowerLED
+			}
+			return st
+		}
+		setup := func() (screen.SetupView, bool) {
+			srv := srvRef.Load()
+			if srv == nil {
+				return screen.SetupView{}, false
+			}
+			code, expires := srv.SetupState()
+			if code == "" {
+				return screen.SetupView{}, false
+			}
+			_, url := address()
+			return screen.SetupView{URL: url, Code: code, Left: max(0, time.Until(expires)), Life: web.SetupRotate}, true
+		}
+		reboot := func() error {
+			if c.Screen.RebootRequest != "" {
+				err := requestReboot(c.Screen.RebootRequest)
+				if !errors.Is(err, os.ErrNotExist) || len(c.Screen.RebootCommand) == 0 {
+					return err
+				}
+			}
+			cmd := exec.Command(c.Screen.RebootCommand[0], c.Screen.RebootCommand[1:]...)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("%v: %w: %s", c.Screen.RebootCommand, err, strings.TrimSpace(string(out)))
+			}
+			return nil
+		}
+		scr := screen.New(fb, screen.Source{Status: status, Setup: setup, Address: address}, screen.Options{
+			Rotation: c.Screen.Rotation, Interval: c.Screen.Interval.Duration, RebootMode: c.Screen.Reboot, Reboot: reboot,
+		}, logger.With("sub", "screen"))
+		scrRef.Store(scr)
+		btn := c.Screen.Input
+		if btn == "" {
+			btn, err = screen.FindButton()
+		}
+		if err != nil {
+			logger.Warn("front buttons unavailable", "err", err)
+		} else {
+			go func() {
+				if err := screen.WatchButtons(ctx, btn, scr.Key); err != nil {
+					logger.Warn("front buttons stopped", "err", err)
+				}
+			}()
+		}
+		scr.Run(ctx)
 	}
-	if scr == nil {
+	if c.Screen.Enabled {
+		go startScreen()
+	} else {
 		close(screenDone)
 	}
 
@@ -547,7 +551,7 @@ func serve(args []string) error {
 	}()
 	srv := web.New(web.Deps{
 		SetupChanged: func() {
-			if scr != nil {
+			if scr := scrRef.Load(); scr != nil {
 				scr.Poke()
 			}
 		},
@@ -562,7 +566,7 @@ func serve(args []string) error {
 	defer srv.Close()
 	srvRef.Store(srv)
 	srv.SetupCode()
-	if scr != nil {
+	if scr := scrRef.Load(); scr != nil {
 		scr.Poke()
 	}
 
@@ -596,9 +600,6 @@ func serve(args []string) error {
 	_ = hs.Close()
 	stop()
 	<-screenDone
-	if fb != nil {
-		fb.Close()
-	}
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
