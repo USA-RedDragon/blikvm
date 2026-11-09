@@ -55,6 +55,7 @@ const (
 	accessWrite     = 1 << 1
 )
 
+//nolint:gochecknoglobals // ioctl request numbers built by ioc from the struct sizes; TestLayout pins them
 var (
 	ctlElemList  = ioc(iocRead|iocWrite, 'U', 0x10, unsafe.Sizeof(elemList{}))
 	ctlElemInfo  = ioc(iocRead|iocWrite, 'U', 0x11, unsafe.Sizeof(elemInfo{}))

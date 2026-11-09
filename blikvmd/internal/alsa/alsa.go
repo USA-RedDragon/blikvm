@@ -126,6 +126,7 @@ const (
 
 func ioc(dir, typ, nr, size uintptr) uintptr { return dir<<30 | size<<16 | typ<<8 | nr }
 
+//nolint:gochecknoglobals // ioctl request numbers built by ioc from the struct sizes; TestLayout pins them
 var (
 	pcmPVersion  = ioc(iocRead, 'A', 0x00, 4)
 	pcmHWRefine  = ioc(iocRead|iocWrite, 'A', 0x10, unsafe.Sizeof(hwParams{}))

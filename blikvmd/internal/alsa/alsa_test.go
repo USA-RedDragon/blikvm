@@ -78,6 +78,7 @@ func TestLayout(t *testing.T) {
 	}{
 		{"HW_REFINE", pcmHWRefine, 0xc2604110},
 		{"HW_PARAMS", pcmHWParams, 0xc2604111},
+		{"HW_FREE", pcmHWFree, 0x4112},
 		{"SW_PARAMS", pcmSWParams, 0xc0884113},
 		{"STATUS", pcmStatus, 0x80984120},
 		{"PREPARE", pcmPrepare, 0x4140},
@@ -235,7 +236,7 @@ func (f *fakePCM) wait(time.Duration) error {
 
 func (f *fakePCM) close() error { f.closed = true; return nil }
 
-var epoch = time.Unix(1_800_000_000, 0)
+func epoch() time.Time { return time.Unix(1_800_000_000, 0) }
 
 func openFake(t *testing.T, f *fakePCM, cfg Config) *Capture {
 	t.Helper()
@@ -243,7 +244,7 @@ func openFake(t *testing.T, f *fakePCM, cfg Config) *Capture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.now = func() (time.Time, time.Duration) { return epoch.Add(f.mono), f.mono }
+	c.now = func() (time.Time, time.Duration) { return epoch().Add(f.mono), f.mono }
 	return c
 }
 
@@ -304,7 +305,7 @@ func TestReadContinuityAndTime(t *testing.T) {
 			// stream starts at the first wait after START.
 			next++
 		}
-		start := epoch.Add(time.Hour)
+		start := epoch().Add(time.Hour)
 		want := start.Add(time.Duration(next-n) * time.Second / 48000)
 		if d := at.Sub(want); d < -time.Microsecond || d > time.Microsecond {
 			t.Fatalf("chunk at frame %d: capture time off by %v", next-n, d)
