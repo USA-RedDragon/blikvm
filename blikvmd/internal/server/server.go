@@ -409,7 +409,7 @@ func (d *daemon) webDeps(ctx context.Context, certs *tlscert.Store, sessions *se
 		},
 		Log: d.log.With("sub", "web"), Helper: system.SettingsHelper(ctx, d.log), TLS: certs, DataDir: c.DataDir,
 		SettingsFile: config.SettingsFile, Sessions: sessions,
-		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow, c.Auth.LoginLockout),
+		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow),
 		SessionMax: c.Auth.SessionMax, Video: d.broker, VideoInfo: d.videoInfo,
 		HID: d.hid, USBState: d.usbState, PasteLayout: c.HID.PasteLayout, MSD: d.msd, ATX: d.atx, Sys: d.sys, Version: d.version,
 		H264: d.enc.hub, H264Baseline: d.enc.baseline, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,

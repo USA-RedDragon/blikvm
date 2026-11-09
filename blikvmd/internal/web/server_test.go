@@ -97,7 +97,7 @@ func newEnv(t *testing.T, withPassword bool) *env {
 	s := New(Deps{
 		SetupChanged: func() { e.setups <- struct{}{} },
 		Log:          quiet(), Helper: e.h, DataDir: dir, Sessions: session.New(time.Hour, time.Hour),
-		Limiter: auth.NewLimiter(3, time.Minute, time.Minute), SessionMax: time.Hour,
+		Limiter: auth.NewLimiter(3, time.Minute), SessionMax: time.Hour,
 		Video:     stream.NewBroker(func() (stream.Capturer, error) { return fakeCap{}, nil }, 0, 50*time.Millisecond, quiet()),
 		VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 1920, Height: 1080, FPS: 30} },
 		HID:       hid.NewController(e.kbd, &rec{}, nil, 0), USBState: func() string { return "configured" },
@@ -254,7 +254,7 @@ func TestSetupWrongCodeAndLockout(t *testing.T) {
 	e := newEnv(t, false)
 	now := time.Unix(1000, 0)
 	e.s.now = func() time.Time { return now }
-	e.s.setupIP = auth.NewLimiter(100, time.Hour, time.Minute)
+	e.s.setupIP = auth.NewLimiter(100, time.Hour)
 	code := e.s.SetupCode(t.Context())
 	wrong := func() string {
 		for _, r := range auth.SetupAlphabet {
@@ -329,7 +329,7 @@ func TestSetupPerIPLimit(t *testing.T) {
 	e := newEnv(t, false)
 	now := time.Unix(1000, 0)
 	e.s.now = func() time.Time { return now }
-	e.s.setupIP = auth.NewLimiter(2, time.Hour, time.Hour)
+	e.s.setupIP = auth.NewLimiter(2, time.Hour)
 	for i := 0; i < 2; i++ {
 		now = now.Add(setupInterval)
 		e.setup(t, setupReq("AAAAA", "longenough1"), nil)

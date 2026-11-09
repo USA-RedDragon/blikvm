@@ -21,12 +21,10 @@ auth:
   session-idle: "12h"
   # A session ends this long after the login
   session-max: "168h"
-  # Failed logins from one IP within login-window before a lockout
+  # Login tries from one IP per login-window; they refill evenly over the window
   login-attempts: 5
   # Window for login-attempts
   login-window: "5m"
-  # First lockout; each one in a row doubles, up to 30 minutes
-  login-lockout: "1m"
 # Video capture
 video:
   # Capture video

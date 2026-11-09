@@ -199,7 +199,7 @@ func TestUIDemo(t *testing.T) {
 	defer r.Close()
 	s := New(Deps{
 		Log: quiet(), Helper: newFakeHelper("demo-password"), TLS: certs, DataDir: dir, Sessions: session.New(time.Hour, time.Hour),
-		Limiter: auth.NewLimiter(100, time.Minute, time.Minute), SessionMax: time.Hour,
+		Limiter: auth.NewLimiter(100, time.Minute), SessionMax: time.Hour,
 		Video: broker, VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: w, Height: h, FPS: 30} },
 		Version: "demo", H264: hub, RTC: r, H264Preset: "default", H264Profile: "main", H264StartBitrate: 20_000_000,
 		H264Presets: map[string]int{"default": 50_000_000, "low": 8_000_000, "high": 20_000_000}, H264FrameTransfer: 8 * time.Millisecond,

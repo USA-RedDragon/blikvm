@@ -123,9 +123,8 @@ type TLS struct {
 type Auth struct {
 	SessionIdle   time.Duration `name:"session-idle" description:"A session ends after this long without use" default:"12h"`
 	SessionMax    time.Duration `name:"session-max" description:"A session ends this long after the login" default:"168h"`
-	LoginAttempts int           `name:"login-attempts" description:"Failed logins from one IP within login-window before a lockout" default:"5"`
+	LoginAttempts int           `name:"login-attempts" description:"Login tries from one IP per login-window; they refill evenly over the window" default:"5"`
 	LoginWindow   time.Duration `name:"login-window" description:"Window for login-attempts" default:"5m"`
-	LoginLockout  time.Duration `name:"login-lockout" description:"First lockout; each one in a row doubles, up to 30 minutes" default:"1m"`
 }
 
 // Video holds capture settings.
@@ -343,6 +342,9 @@ func (c *Config) check() error {
 	}
 	if c.Auth.LoginAttempts < 1 {
 		return errors.New("auth.login-attempts must be at least 1")
+	}
+	if c.Auth.LoginWindow <= 0 {
+		return errors.New("auth.login-window must be positive")
 	}
 	for _, d := range []time.Duration{c.ATX.PowerShort, c.ATX.PowerLong, c.ATX.ResetPress} {
 		if d < 50*time.Millisecond || d > 15*time.Second {

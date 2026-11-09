@@ -35,7 +35,6 @@ type authShadow struct {
 	SessionMax    *impl.Duration `json:"session-max"    toml:"session-max"    yaml:"session-max"`
 	LoginAttempts *int           `json:"login-attempts" toml:"login-attempts" yaml:"login-attempts"`
 	LoginWindow   *impl.Duration `json:"login-window"   toml:"login-window"   yaml:"login-window"`
-	LoginLockout  *impl.Duration `json:"login-lockout"  toml:"login-lockout"  yaml:"login-lockout"`
 }
 
 type h264Shadow struct {
@@ -174,8 +173,6 @@ func configApplyDefaults(cfg *Config, sep string, set configulator.SetOrigin) er
 	set("auth.login-attempts", configulator.LayerDefault, "default tag")
 	cfg.Auth.LoginWindow = time.Duration(int64(300000000000))
 	set("auth.login-window", configulator.LayerDefault, "default tag")
-	cfg.Auth.LoginLockout = time.Duration(int64(60000000000))
-	set("auth.login-lockout", configulator.LayerDefault, "default tag")
 	cfg.Video.Enabled = true
 	set("video.enabled", configulator.LayerDefault, "default tag")
 	cfg.Video.Width = 1920
@@ -373,17 +370,6 @@ func (s *configShadow) applyTo(cfg *Config, _ string, set configulator.SetOrigin
 			}
 			cfg.Auth.LoginWindow = v
 			set("auth.login-window", configulator.LayerFile, file)
-		}
-		if s.Auth.LoginLockout != nil {
-			v, ok := s.Auth.LoginLockout.Value()
-			if !ok {
-				return &configulator.OpaqueSpellingError{
-					Hint: "\"30s\"",
-					Path: "auth.login-lockout",
-				}
-			}
-			cfg.Auth.LoginLockout = v
-			set("auth.login-lockout", configulator.LayerFile, file)
 		}
 	}
 	if s.Video != nil {
@@ -845,19 +831,6 @@ func configApplyEnv(cfg *Config, ec configulator.EnvContext, set configulator.Se
 		}
 		cfg.Auth.LoginWindow = d
 		set("auth.login-window", configulator.LayerEnv, n)
-	}
-	if n, v, ok := impl.LookupEnv(ec.Getenv, ec.Opts.Prefix, ec.Opts.Separator, "auth", "login-lockout"); ok {
-		d, err := time.ParseDuration(v)
-		if err != nil {
-			return &configulator.ParseError{
-				Err:    err,
-				Path:   "auth.login-lockout",
-				Source: n,
-				Value:  v,
-			}
-		}
-		cfg.Auth.LoginLockout = d
-		set("auth.login-lockout", configulator.LayerEnv, n)
 	}
 	if n, v, ok := impl.LookupEnv(ec.Getenv, ec.Opts.Prefix, ec.Opts.Separator, "video", "enabled"); ok {
 		p, err := strconv.ParseBool(v)
@@ -1546,7 +1519,6 @@ func configRegisterPFlags(fs *pflag.FlagSet, o *cpflag.Options) error {
 		"auth" + o.Separator + "session-max",
 		"auth" + o.Separator + "login-attempts",
 		"auth" + o.Separator + "login-window",
-		"auth" + o.Separator + "login-lockout",
 		"video" + o.Separator + "enabled",
 		"video" + o.Separator + "device",
 		"video" + o.Separator + "width",
@@ -1639,79 +1611,78 @@ func configRegisterPFlags(fs *pflag.FlagSet, o *cpflag.Options) error {
 	fs.String(names[5], "", "PEM private key file")
 	fs.Duration(names[6], time.Duration(int64(43200000000000)), "A session ends after this long without use")
 	fs.Duration(names[7], time.Duration(int64(604800000000000)), "A session ends this long after the login")
-	fs.Var(impl.NewInt(5), names[8], "Failed logins from one IP within login-window before a lockout")
+	fs.Var(impl.NewInt(5), names[8], "Login tries from one IP per login-window; they refill evenly over the window")
 	fs.Duration(names[9], time.Duration(int64(300000000000)), "Window for login-attempts")
-	fs.Duration(names[10], time.Duration(int64(60000000000)), "First lockout; each one in a row doubles, up to 30 minutes")
-	fs.Bool(names[11], true, "Capture video")
-	fs.String(names[12], "", "V4L2 device; empty means the first that can stream MJPEG")
-	fs.Var(impl.NewInt(1920), names[13], "Capture width")
-	fs.Var(impl.NewInt(1080), names[14], "Capture height")
-	fs.Var(impl.NewInt(30), names[15], "Most frames a second sent to each viewer; 0 sends as many as the connection carries")
-	fs.Var(impl.NewInt(0), names[16], "Rate asked of the capture device; 0 means the highest it offers at the size")
-	fs.Var(impl.NewInt(4), names[17], "V4L2 buffers, 2 to 32")
-	fs.Var(impl.NewInt(30), names[18], "Drop up to this many identical frames in a row; 0 sends every frame")
-	fs.Duration(names[19], time.Duration(int64(3000000000)), "Stop the capture this long after the last viewer leaves")
-	fs.Bool(names[20], true, "Offer H.264 video (WebCodecs and WebRTC) next to MJPEG")
-	fs.String(names[21], "ve", "ve (the H616 video engine) or soft (a development stand-in)")
-	fs.String(names[22], "", "Video engine node; empty means /dev/sun50i-ve")
-	fs.String(names[23], "main", "main (CABAC) or baseline (Constrained Baseline, CAVLC)")
-	fs.String(names[24], "default", "Preset of a viewer that does not ask for one")
-	fs.Var(impl.NewInt(20000), names[25], "Start of the link estimate of a new viewer, in kbit/s")
-	fs.Duration(names[26], time.Duration(int64(8000000)), "Latency guard: most time one frame takes on the measured link; 0 turns it off")
-	fs.Var(impl.NewInt(500), names[27], "Lowest bit rate in kbit/s")
-	fs.Var(impl.NewInt(50000), names[28], "Highest bit rate in kbit/s")
-	fs.Duration(names[29], time.Duration(int64(500000000)), "Burst allowance of a frame over its share of the bit rate")
-	fs.Var(impl.NewInt(0), names[30], "Lowest QP")
-	fs.Var(impl.NewInt(51), names[31], "Highest QP")
-	fs.Duration(names[32], 0, "Send an IDR frame at least this often; 0 only when a viewer joins or reports loss")
-	fs.Var(impl.NewInt(4), names[33], "Most H.264 viewers at the same time; 0 means no limit")
-	fs.Bool(names[34], true, "Offer WebRTC")
-	fs.Var(impl.NewInt(0), names[35], "UDP port for all WebRTC sessions; 0 uses a random port per session")
-	fs.Bool(names[36], true, "Create the USB gadget")
-	fs.String(names[37], "", "USB device controller; empty means the first in /sys/class/udc")
-	fs.String(names[38], "blikvmd", "configfs gadget name")
-	fs.Uint16(names[39], 7531, "USB vendor ID (7531 is 0x1d6b; YAML also takes 0x1d6b)")
-	fs.Uint16(names[40], 260, "USB product ID (260 is 0x0104)")
-	fs.String(names[41], "blikvmd", "USB manufacturer string")
-	fs.String(names[42], "BliKVM Composite Device", "USB product string")
-	fs.String(names[43], "", "USB serial; empty means one derived from the SoC ID")
-	fs.Bool(names[44], false, "Add a relative mouse (uses the fourth IN endpoint)")
-	fs.Bool(names[45], true, "Unbind another gadget that holds the UDC, and rebind it at exit")
-	fs.Duration(names[46], time.Duration(int64(20000000)), "Delay between pasted keystrokes")
-	fs.String(names[47], "us", "Keyboard layout set on the host, used to type pasted text")
-	fs.Bool(names[48], true, "Declare USB remote wakeup and wake a suspended host on input")
-	fs.Bool(names[49], true, "Offer virtual media")
-	fs.String(names[50], "", "Image directory; empty means <data-dir>/msd")
-	fs.String(names[51], "enabled", "enabled, dry-run (read the LEDs, log button presses, never drive the lines) or disabled")
-	fs.String(names[52], "atx-power-button", "GPIO line of the power button")
-	fs.String(names[53], "atx-reset-button", "GPIO line of the reset button")
-	fs.String(names[54], "atx-power-led", "GPIO line of the power LED")
-	fs.String(names[55], "atx-hdd-led", "GPIO line of the disk LED")
-	fs.Duration(names[56], time.Duration(int64(500000000)), "Short power press")
-	fs.Duration(names[57], time.Duration(int64(5000000000)), "Long power press")
-	fs.Duration(names[58], time.Duration(int64(500000000)), "Reset press")
-	fs.Bool(names[59], true, "Use the front screen")
-	fs.String(names[60], "/dev/fb0", "Framebuffer device")
-	fs.String(names[61], "/sys/class/backlight/backlight", "Backlight sysfs directory")
-	fs.String(names[62], "", "Button input device; empty means the one that sends KEY_DISPLAYTOGGLE")
-	fs.Var(impl.NewInt(270), names[63], "Clockwise rotation of the image: 0, 90, 180 or 270")
-	fs.Duration(names[64], time.Duration(int64(3000000000)), "Refresh interval")
-	fs.String(names[65], "BliKVM v4", "Title line")
-	fs.Duration(names[66], 0, "Turn the screen off this long after the last button press; 0 never does")
-	fs.Var(impl.NewInt(100), names[67], "Backlight level when on, 5 to 100 percent")
-	fs.Bool(names[68], true, "Whether the screen is on when blikvmd starts")
-	fs.String(names[69], "enabled", "Hold-to-reboot on the info button: enabled, dry-run or disabled")
-	fs.StringSlice(names[70], nil, "Command that reboots the box")
-	fs.Lookup(names[70]).DefValue = "[/sbin/reboot]"
-	fs.String(names[71], "/run/blikvm/reboot", "FIFO of the root reboot helper, used instead of reboot-command when it exists")
-	fs.Bool(names[72], true, "Send HDMI audio from the capture chip to viewers that turn audio on")
-	fs.String(names[73], "auto", "PCM capture node such as /dev/snd/pcmC1D0c, or auto for the sound card with usb-id")
-	fs.String(names[74], "345f:2131", "USB ID of the sound card that auto picks")
-	fs.Var(impl.NewInt(128), names[75], "Opus bit rate in kbit/s (stereo, 48 kHz)")
-	fs.Var(impl.NewInt(48), names[76], "Opus bit rate in kbit/s for viewers on the low preset")
-	fs.Duration(names[77], time.Duration(int64(10000000)), "Duration of one packet: 2.5ms, 5ms, 10ms or 20ms")
-	fs.Var(impl.NewInt(10), names[78], "Opus encoder complexity, 0 to 10; lower uses less CPU")
-	fs.Duration(names[79], time.Duration(int64(2000000000)), "Stop the capture this long after the last listener leaves")
+	fs.Bool(names[10], true, "Capture video")
+	fs.String(names[11], "", "V4L2 device; empty means the first that can stream MJPEG")
+	fs.Var(impl.NewInt(1920), names[12], "Capture width")
+	fs.Var(impl.NewInt(1080), names[13], "Capture height")
+	fs.Var(impl.NewInt(30), names[14], "Most frames a second sent to each viewer; 0 sends as many as the connection carries")
+	fs.Var(impl.NewInt(0), names[15], "Rate asked of the capture device; 0 means the highest it offers at the size")
+	fs.Var(impl.NewInt(4), names[16], "V4L2 buffers, 2 to 32")
+	fs.Var(impl.NewInt(30), names[17], "Drop up to this many identical frames in a row; 0 sends every frame")
+	fs.Duration(names[18], time.Duration(int64(3000000000)), "Stop the capture this long after the last viewer leaves")
+	fs.Bool(names[19], true, "Offer H.264 video (WebCodecs and WebRTC) next to MJPEG")
+	fs.String(names[20], "ve", "ve (the H616 video engine) or soft (a development stand-in)")
+	fs.String(names[21], "", "Video engine node; empty means /dev/sun50i-ve")
+	fs.String(names[22], "main", "main (CABAC) or baseline (Constrained Baseline, CAVLC)")
+	fs.String(names[23], "default", "Preset of a viewer that does not ask for one")
+	fs.Var(impl.NewInt(20000), names[24], "Start of the link estimate of a new viewer, in kbit/s")
+	fs.Duration(names[25], time.Duration(int64(8000000)), "Latency guard: most time one frame takes on the measured link; 0 turns it off")
+	fs.Var(impl.NewInt(500), names[26], "Lowest bit rate in kbit/s")
+	fs.Var(impl.NewInt(50000), names[27], "Highest bit rate in kbit/s")
+	fs.Duration(names[28], time.Duration(int64(500000000)), "Burst allowance of a frame over its share of the bit rate")
+	fs.Var(impl.NewInt(0), names[29], "Lowest QP")
+	fs.Var(impl.NewInt(51), names[30], "Highest QP")
+	fs.Duration(names[31], 0, "Send an IDR frame at least this often; 0 only when a viewer joins or reports loss")
+	fs.Var(impl.NewInt(4), names[32], "Most H.264 viewers at the same time; 0 means no limit")
+	fs.Bool(names[33], true, "Offer WebRTC")
+	fs.Var(impl.NewInt(0), names[34], "UDP port for all WebRTC sessions; 0 uses a random port per session")
+	fs.Bool(names[35], true, "Create the USB gadget")
+	fs.String(names[36], "", "USB device controller; empty means the first in /sys/class/udc")
+	fs.String(names[37], "blikvmd", "configfs gadget name")
+	fs.Uint16(names[38], 7531, "USB vendor ID (7531 is 0x1d6b; YAML also takes 0x1d6b)")
+	fs.Uint16(names[39], 260, "USB product ID (260 is 0x0104)")
+	fs.String(names[40], "blikvmd", "USB manufacturer string")
+	fs.String(names[41], "BliKVM Composite Device", "USB product string")
+	fs.String(names[42], "", "USB serial; empty means one derived from the SoC ID")
+	fs.Bool(names[43], false, "Add a relative mouse (uses the fourth IN endpoint)")
+	fs.Bool(names[44], true, "Unbind another gadget that holds the UDC, and rebind it at exit")
+	fs.Duration(names[45], time.Duration(int64(20000000)), "Delay between pasted keystrokes")
+	fs.String(names[46], "us", "Keyboard layout set on the host, used to type pasted text")
+	fs.Bool(names[47], true, "Declare USB remote wakeup and wake a suspended host on input")
+	fs.Bool(names[48], true, "Offer virtual media")
+	fs.String(names[49], "", "Image directory; empty means <data-dir>/msd")
+	fs.String(names[50], "enabled", "enabled, dry-run (read the LEDs, log button presses, never drive the lines) or disabled")
+	fs.String(names[51], "atx-power-button", "GPIO line of the power button")
+	fs.String(names[52], "atx-reset-button", "GPIO line of the reset button")
+	fs.String(names[53], "atx-power-led", "GPIO line of the power LED")
+	fs.String(names[54], "atx-hdd-led", "GPIO line of the disk LED")
+	fs.Duration(names[55], time.Duration(int64(500000000)), "Short power press")
+	fs.Duration(names[56], time.Duration(int64(5000000000)), "Long power press")
+	fs.Duration(names[57], time.Duration(int64(500000000)), "Reset press")
+	fs.Bool(names[58], true, "Use the front screen")
+	fs.String(names[59], "/dev/fb0", "Framebuffer device")
+	fs.String(names[60], "/sys/class/backlight/backlight", "Backlight sysfs directory")
+	fs.String(names[61], "", "Button input device; empty means the one that sends KEY_DISPLAYTOGGLE")
+	fs.Var(impl.NewInt(270), names[62], "Clockwise rotation of the image: 0, 90, 180 or 270")
+	fs.Duration(names[63], time.Duration(int64(3000000000)), "Refresh interval")
+	fs.String(names[64], "BliKVM v4", "Title line")
+	fs.Duration(names[65], 0, "Turn the screen off this long after the last button press; 0 never does")
+	fs.Var(impl.NewInt(100), names[66], "Backlight level when on, 5 to 100 percent")
+	fs.Bool(names[67], true, "Whether the screen is on when blikvmd starts")
+	fs.String(names[68], "enabled", "Hold-to-reboot on the info button: enabled, dry-run or disabled")
+	fs.StringSlice(names[69], nil, "Command that reboots the box")
+	fs.Lookup(names[69]).DefValue = "[/sbin/reboot]"
+	fs.String(names[70], "/run/blikvm/reboot", "FIFO of the root reboot helper, used instead of reboot-command when it exists")
+	fs.Bool(names[71], true, "Send HDMI audio from the capture chip to viewers that turn audio on")
+	fs.String(names[72], "auto", "PCM capture node such as /dev/snd/pcmC1D0c, or auto for the sound card with usb-id")
+	fs.String(names[73], "345f:2131", "USB ID of the sound card that auto picks")
+	fs.Var(impl.NewInt(128), names[74], "Opus bit rate in kbit/s (stereo, 48 kHz)")
+	fs.Var(impl.NewInt(48), names[75], "Opus bit rate in kbit/s for viewers on the low preset")
+	fs.Duration(names[76], time.Duration(int64(10000000)), "Duration of one packet: 2.5ms, 5ms, 10ms or 20ms")
+	fs.Var(impl.NewInt(10), names[77], "Opus encoder complexity, 0 to 10; lower uses less CPU")
+	fs.Duration(names[78], time.Duration(int64(2000000000)), "Stop the capture this long after the last listener leaves")
 	return nil
 }
 
@@ -1835,18 +1806,6 @@ func configApplyPFlags(cfg *Config, fs *pflag.FlagSet, o *cpflag.Options, _ stri
 		}
 		cfg.Auth.LoginWindow = v
 		set("auth.login-window", configulator.LayerCLI, "--"+n)
-	}
-	if n := "auth" + o.Separator + "login-lockout"; fs.Changed(n) {
-		v, err := fs.GetDuration(n)
-		if err != nil {
-			return &configulator.ParseError{
-				Err:    err,
-				Path:   "auth.login-lockout",
-				Source: "--" + n,
-			}
-		}
-		cfg.Auth.LoginLockout = v
-		set("auth.login-lockout", configulator.LayerCLI, "--"+n)
 	}
 	if n := "video" + o.Separator + "enabled"; fs.Changed(n) {
 		v, err := fs.GetBool(n)
@@ -3083,22 +3042,6 @@ func (s *authShadow) decodeJSON(dec *jsontext.Decoder, path string) error {
 				s.LoginWindow = &slot
 			default:
 				return configJSONError(path+".login-window", v, fmt.Errorf("expected a text scalar (e.g. \"30s\"), got %v", v.Kind()))
-			}
-		case "login-lockout":
-			v, err := dec.ReadToken()
-			if err != nil {
-				return err
-			}
-			switch v.Kind() {
-			case jsontext.KindNull:
-			case jsontext.KindString:
-				var slot impl.Duration
-				if err := slot.UnmarshalText([]byte(v.String())); err != nil {
-					return configJSONError(path+".login-lockout", v, err)
-				}
-				s.LoginLockout = &slot
-			default:
-				return configJSONError(path+".login-lockout", v, fmt.Errorf("expected a text scalar (e.g. \"30s\"), got %v", v.Kind()))
 			}
 		default:
 			if reject, _ := json.GetOption(dec.Options(), json.RejectUnknownMembers); reject {
@@ -4489,7 +4432,6 @@ func (c *Config) PrintConfig() string {
 	fmt.Fprintf(&b, "auth.session-max = %v\n", c.Auth.SessionMax)
 	fmt.Fprintf(&b, "auth.login-attempts = %v\n", c.Auth.LoginAttempts)
 	fmt.Fprintf(&b, "auth.login-window = %v\n", c.Auth.LoginWindow)
-	fmt.Fprintf(&b, "auth.login-lockout = %v\n", c.Auth.LoginLockout)
 	fmt.Fprintf(&b, "video.enabled = %v\n", c.Video.Enabled)
 	fmt.Fprintf(&b, "video.device = %v\n", c.Video.Device)
 	fmt.Fprintf(&b, "video.width = %v\n", c.Video.Width)

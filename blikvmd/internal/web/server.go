@@ -202,7 +202,7 @@ func New(d Deps) *Server {
 	s.uploadIdle = time.Minute
 	s.setupIP = d.SetupLimiter
 	if s.setupIP == nil {
-		s.setupIP = auth.NewLimiter(5, 5*time.Minute, time.Minute)
+		s.setupIP = auth.NewLimiter(5, 5*time.Minute)
 	}
 	s.routes()
 	return s
