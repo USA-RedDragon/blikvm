@@ -154,7 +154,7 @@ The top-bar speaker button turns audio on and off for one browser; `audio_enable
   msd/            disk images (msd.dir)
 ```
 
-To use your own certificate, upload it in Settings > Security (blikvmd checks that it parses, matches the key, is valid now, is for TLS servers and has a key of at least 2048 bits RSA or ECDSA/Ed25519; new connections use it at once), or set `tls.cert` and `tls.key`, which win over an upload. To get a new self-signed certificate, delete `tls/` and restart. The SHA-256 fingerprint of the certificate is logged at start so you can check it in the browser.
+To use your own certificate, upload it in Settings > Security (blikvmd checks that it parses, matches the key, has not expired and, if it names extended key usages, is for TLS servers; it warns when it expires within 30 days; new connections use it at once), or set `tls.cert` and `tls.key`, which win over an upload. To get a new self-signed certificate, delete `tls/` and restart. The SHA-256 fingerprint of the certificate is logged at start so you can check it in the browser.
 
 ## Running without root
 

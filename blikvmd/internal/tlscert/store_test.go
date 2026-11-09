@@ -4,7 +4,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -40,11 +39,11 @@ func mkCert(t *testing.T, opts ...certOpt) ([]byte, []byte) {
 
 func TestValidate(t *testing.T) {
 	c, k := mkCert(t)
-	if _, inf, err := Validate(c, k, time.Now()); err != nil || inf.Subject != "CN=kvm.example.org" || inf.SHA256 == "" {
-		t.Fatal(inf, err)
+	if got, err := Validate(c, k, time.Now()); err != nil || describe(got, time.Now()).Subject != "CN=kvm.example.org" {
+		t.Fatal(err)
 	}
 	_, k2 := mkCert(t)
-	if _, _, err := Validate(c, k2, time.Now()); err == nil {
+	if _, err := Validate(c, k2, time.Now()); err == nil {
 		t.Error("mismatched key accepted")
 	}
 	cases := map[string]certOpt{
@@ -52,30 +51,21 @@ func TestValidate(t *testing.T) {
 			x.NotBefore = time.Now().Add(-48 * time.Hour)
 			x.NotAfter = time.Now().Add(-time.Hour)
 		},
-		"future": func(x *x509.Certificate) {
-			x.NotBefore = time.Now().Add(72 * time.Hour)
-			x.NotAfter = time.Now().Add(96 * time.Hour)
-		},
 		"client only": func(x *x509.Certificate) { x.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth} },
-		"ca": func(x *x509.Certificate) {
-			x.IsCA, x.BasicConstraintsValid, x.DNSNames, x.KeyUsage = true, true, nil, x509.KeyUsageCertSign
-		},
 	}
 	for name, o := range cases {
 		c, k := mkCert(t, o)
-		if _, _, err := Validate(c, k, time.Now()); err == nil {
+		if _, err := Validate(c, k, time.Now()); err == nil {
 			t.Errorf("%s accepted", name)
 		}
 	}
-	if _, _, err := Validate([]byte("junk"), k, time.Now()); err == nil {
+	if _, err := Validate([]byte("junk"), k, time.Now()); err == nil {
 		t.Error("junk accepted")
 	}
-	rk, _ := rsa.GenerateKey(rand.Reader, 1024)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), DNSNames: []string{"x"}}
-	der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &rk.PublicKey, rk)
-	if _, _, err := Validate(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-		pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rk)}), time.Now()); err == nil {
-		t.Error("1024-bit RSA accepted")
+	c, k = mkCert(t, func(x *x509.Certificate) { x.NotAfter = time.Now().Add(10 * 24 * time.Hour) })
+	got, err := Validate(c, k, time.Now())
+	if inf := describe(got, time.Now()); err != nil || len(inf.Warnings) == 0 || inf.Warnings[0] != "the certificate expires in less than 30 days" {
+		t.Fatalf("soon expiring: %v %v", inf.Warnings, err)
 	}
 }
 
@@ -85,14 +75,14 @@ func TestStore(t *testing.T) {
 	if err != nil || !created || s.Info().Source != SourceSelfSigned {
 		t.Fatal(err, created)
 	}
-	self := Fingerprint(s.Current())
+	self := s.Info().SHA256
 	c, k := mkCert(t)
 	inf, err := s.SetCustom(c, k)
 	if err != nil || inf.Source != SourceCustom {
 		t.Fatal(inf, err)
 	}
 	got, _ := s.GetCertificate(nil)
-	if Fingerprint(*got) == self {
+	if describe(*got, time.Now()).SHA256 == self {
 		t.Fatal("certificate not swapped")
 	}
 	if st, _ := os.Stat(filepath.Join(dir, "custom", "key.pem")); st.Mode().Perm() != 0o600 {

@@ -272,7 +272,7 @@ func (s *Server) handleTLSSet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	if _, _, err := tlscert.Validate([]byte(req.Cert), []byte(req.Key), time.Now()); err != nil {
+	if _, err := tlscert.Validate([]byte(req.Cert), []byte(req.Key), time.Now()); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}

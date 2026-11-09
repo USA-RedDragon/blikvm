@@ -161,7 +161,7 @@ func (d *daemon) openCerts(ctx context.Context) (*tlscert.Store, error) {
 	if certs.CustomError != nil {
 		d.log.Error("tls", "err", certs.CustomError)
 	}
-	d.log.Info("tls certificate", "source", certs.Info().Source, "self_signed_created", created, "sha256", tlscert.Fingerprint(certs.Current()))
+	d.log.Info("tls certificate", "source", certs.Info().Source, "self_signed_created", created, "sha256", certs.Info().SHA256)
 	return certs, nil
 }
 
