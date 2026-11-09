@@ -22,6 +22,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -143,6 +144,7 @@ func main() {
 	out := flag.String("out", "layouts_gen.go", "output file")
 	jobs := flag.Int("j", runtime.NumCPU(), "parallel xkbcli runs")
 	flag.Parse()
+	ctx := context.Background()
 	if *cache == "" {
 		dir, err := os.UserCacheDir()
 		if err != nil {
@@ -150,15 +152,15 @@ func main() {
 		}
 		*cache = filepath.Join(dir, "blikvm-layoutgen")
 	}
-	ver, err := exec.Command("xkbcli", "--version").Output()
+	ver, err := exec.CommandContext(ctx, "xkbcli", "--version").Output()
 	if err != nil {
 		log.Fatalf("xkbcli: %v", err)
 	}
-	xkbDir, err := fetch(*cache, xkbPkg)
+	xkbDir, err := fetch(ctx, *cache, xkbPkg)
 	if err != nil {
 		log.Fatal(err)
 	}
-	compose, err := fetch(*cache, x11Pkg)
+	compose, err := fetch(ctx, *cache, x11Pkg)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -166,7 +168,7 @@ func main() {
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		log.Fatal(err)
 	}
-	latin, err := latinKeys(xkbDir, work)
+	latin, err := latinKeys(ctx, xkbDir, work)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -183,18 +185,18 @@ func main() {
 		if l.variant != "" {
 			args = append(args, "--variant", l.variant)
 		}
-		kc, err := exec.Command("xkbcli", append(args, "--kccgst")...).Output()
+		kc, err := exec.CommandContext(ctx, "xkbcli", append(args, "--kccgst")...).Output()
 		if err != nil {
 			log.Fatalf("%s: kccgst: %v", l.id, err)
 		}
-		full, err := exec.Command("xkbcli", args...).Output()
+		full, err := exec.CommandContext(ctx, "xkbcli", args...).Output()
 		if err != nil {
 			log.Fatalf("%s: compile: %v", l.id, err)
 		}
 		if err := os.WriteFile(km, full, 0o644); err != nil {
 			log.Fatal(err)
 		}
-		entries, err := generate(l, km, compose, latin, *jobs)
+		entries, err := generate(ctx, l, km, compose, latin, *jobs)
 		if err != nil {
 			log.Fatalf("%s: %v", l.id, err)
 		}
@@ -237,14 +239,14 @@ func describe(e entry) string {
 
 // fetch downloads p into cache unless it is there, checks its hash and
 // extracts its member. It returns the path of the extracted member.
-func fetch(cache string, p pkg) (string, error) {
+func fetch(ctx context.Context, cache string, p pkg) (string, error) {
 	dl := filepath.Join(cache, "download")
 	if err := os.MkdirAll(dl, 0o755); err != nil {
 		return "", err
 	}
 	file := filepath.Join(dl, filepath.Base(p.url))
 	if sum, err := fileSHA(file); err != nil || sum != p.sha256 {
-		if err := download(p.url, file); err != nil {
+		if err := download(ctx, p.url, file); err != nil {
 			return "", err
 		}
 	}
@@ -263,7 +265,7 @@ func fetch(cache string, p pkg) (string, error) {
 	if err := os.MkdirAll(ex, 0o755); err != nil {
 		return "", err
 	}
-	cmd := exec.Command("tar", "--zstd", "-xf", file, "-C", ex, p.member)
+	cmd := exec.CommandContext(ctx, "tar", "--zstd", "-xf", file, "-C", ex, p.member)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("extract %s: %w", file, err)
@@ -284,8 +286,12 @@ func fileSHA(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func download(url, file string) error {
-	resp, err := http.Get(url)
+func download(ctx context.Context, url, file string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -308,8 +314,8 @@ func download(url, file string) error {
 	return os.Rename(tmp, file)
 }
 
-func generate(l layout, keymap, compose string, latin map[string][]string, jobs int) ([]entry, error) {
-	lvl3, err := howToType(keymap, compose, "--keysym", "ISO_Level3_Shift")
+func generate(ctx context.Context, l layout, keymap, compose string, latin map[string][]string, jobs int) ([]entry, error) {
+	lvl3, err := howToType(ctx, keymap, compose, "--keysym", "ISO_Level3_Shift")
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +340,7 @@ func generate(l layout, keymap, compose string, latin map[string][]string, jobs 
 		go func() {
 			defer wg.Done()
 			for i := range next {
-				ways, err := howToType(keymap, compose, fmt.Sprintf("0x%x", cps[i]))
+				ways, err := howToType(ctx, keymap, compose, fmt.Sprintf("0x%x", cps[i]))
 				if err != nil {
 					errs[i] = err
 					continue
@@ -474,14 +480,14 @@ func pick(r rune, ways []way, ralt bool, latin map[string][]string, ansi bool) *
 	return best
 }
 
-func howToType(keymap, compose string, args ...string) ([]way, error) {
-	cmd := exec.Command("xkbcli", append([]string{"how-to-type", "--keymap=" + keymap}, args...)...)
+func howToType(ctx context.Context, keymap, compose string, args ...string) ([]way, error) {
+	cmd := exec.CommandContext(ctx, "xkbcli", append([]string{"how-to-type", "--keymap=" + keymap}, args...)...)
 	cmd.Env = append(os.Environ(), "XCOMPOSEFILE="+compose, "LC_ALL=C.UTF-8", "HOME=/nonexistent")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("how-to-type %v: %v: %s", args, err, stderr.String())
+		return nil, fmt.Errorf("how-to-type %v: %w: %s", args, err, stderr.String())
 	}
 	return parse(out)
 }
@@ -567,7 +573,7 @@ func parse(out []byte) ([]way, error) {
 
 // latinKeys compiles the generic "latin" symbols that most layouts
 // include and returns the keysyms of group 1 by key name.
-func latinKeys(xkbDir, work string) (map[string][]string, error) {
+func latinKeys(ctx context.Context, xkbDir, work string) (map[string][]string, error) {
 	src := filepath.Join(work, "latin.src.xkb")
 	def := `xkb_keymap {
 	xkb_keycodes { include "evdev+aliases(qwerty)" };
@@ -579,7 +585,7 @@ func latinKeys(xkbDir, work string) (map[string][]string, error) {
 	if err := os.WriteFile(src, []byte(def), 0o644); err != nil {
 		return nil, err
 	}
-	out, err := exec.Command("xkbcli", "compile-keymap", "--include", xkbDir, "--keymap", src).Output()
+	out, err := exec.CommandContext(ctx, "xkbcli", "compile-keymap", "--include", xkbDir, "--keymap", src).Output()
 	if err != nil {
 		return nil, fmt.Errorf("compile latin: %w", err)
 	}
