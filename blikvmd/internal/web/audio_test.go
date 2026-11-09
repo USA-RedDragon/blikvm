@@ -125,3 +125,18 @@ func TestAudioDisabled(t *testing.T) {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 }
+
+func TestVideoSocketAudioNeedsWebRTC(t *testing.T) {
+	v := newVideoEnv(t)
+	v.s.d.Audio = audio.NewHub(func() (audio.Source, error) { return audio.NewFakeSource(), nil }, nil, audio.Options{}, quiet)
+	csrf := v.login(t)
+	c, ctx := v.dial(t, csrf)
+	m, _ := next(t, ctx, c)
+	if m["t"] != "hello" || m["audio"] != true {
+		t.Fatalf("hello %v", m)
+	}
+	sendJSON(t, ctx, c, map[string]any{"t": "audio", "on": true})
+	if m, _ := next(t, ctx, c); m["t"] != "error" {
+		t.Fatalf("audio without a WebRTC session: %v", m)
+	}
+}

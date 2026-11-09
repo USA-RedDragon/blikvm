@@ -73,6 +73,7 @@ type videoIn struct {
 	SDP       string                   `json:"sdp"`
 	Candidate *webrtc.ICECandidateInit `json:"candidate"`
 	ID        uint32                   `json:"id"`
+	On        bool                     `json:"on"`
 }
 
 type videoConfigMsg struct {
@@ -202,7 +203,7 @@ func (s *Server) handleVideoWS(w http.ResponseWriter, r *http.Request) {
 		profile = "main"
 	}
 	if err := v.send(map[string]any{"t": "hello", "presets": presets, "preset": s.d.H264Preset,
-		"profile": profile, "webrtc": s.d.RTC != nil, "header_len": VideoHeaderLen}); err != nil {
+		"profile": profile, "webrtc": s.d.RTC != nil, "audio": s.d.Audio != nil, "header_len": VideoHeaderLen}); err != nil {
 		return
 	}
 	go v.housekeeping(r, sess)
@@ -334,6 +335,8 @@ func (v *videoConn) handle(m videoIn) bool {
 		}
 		v.mu.Unlock()
 		return v.send(map[string]any{"t": "preset", "preset": name}) == nil
+	case "audio":
+		return v.audio(m)
 	case "keyframe":
 		v.mu.Lock()
 		if v.viewer != nil {
@@ -345,6 +348,30 @@ func (v *videoConn) handle(m videoIn) bool {
 		v.mu.Unlock()
 	}
 	return true
+}
+
+// audio turns the WebRTC session's audio track on or off.
+func (v *videoConn) audio(m videoIn) bool {
+	v.mu.Lock()
+	sess := v.rtc
+	v.mu.Unlock()
+	if sess == nil || v.s.d.Audio == nil || !sess.HasAudio() {
+		v.fail("no WebRTC audio track")
+		return true
+	}
+	if !m.On {
+		sess.StopAudio()
+		return v.send(map[string]any{"t": "audio", "on": false}) == nil
+	}
+	bitrate := 0
+	if m.Preset == "low" {
+		bitrate = v.s.d.Audio.Options().LowBitrate
+	}
+	if err := sess.StartAudio(v.s.d.Audio, bitrate); err != nil {
+		v.fail(err.Error())
+		return true
+	}
+	return v.send(map[string]any{"t": "audio", "on": true}) == nil
 }
 
 func (v *videoConn) offer(m videoIn) bool {

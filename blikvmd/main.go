@@ -608,7 +608,7 @@ func setupH264(c config.Config, broker *stream.Broker, logger *slog.Logger) (h26
 		s.baseline = h264enc.NewHub(h264enc.BrokerSource(broker), open, opt, logger.With("sub", "h264-baseline"))
 	}
 	srv, err := rtc.New(rtc.Config{UDPPort: c.Video.WebRTC.UDPPort, FrameTransfer: hc.FrameTransfer.Duration,
-		MinBitrate: hc.MinBitrate * 1000, MaxBitrate: hc.MaxBitrate * 1000, Log: logger.With("sub", "webrtc")})
+		MinBitrate: hc.MinBitrate * 1000, MaxBitrate: hc.MaxBitrate * 1000, Audio: c.Audio.Enabled, Log: logger.With("sub", "webrtc")})
 	if err != nil {
 		return h264Setup{}, err
 	}
