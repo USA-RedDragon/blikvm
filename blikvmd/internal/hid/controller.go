@@ -37,6 +37,22 @@ type Waker interface {
 // ErrPasteBusy is returned when a paste is already running.
 var ErrPasteBusy = errors.New("a paste is already running")
 
+// ErrPasteLost is returned when the keyboard dropped reports during a
+// paste, for example because the host was asleep, so some characters did
+// not arrive.
+var ErrPasteLost = errors.New("some keystrokes did not reach the host (is it asleep?); paste again when it is awake")
+
+// dropCounter is a ReportWriter that counts the reports it could not
+// deliver.
+type dropCounter interface{ Drops() uint64 }
+
+func (c *Controller) kbdDrops() uint64 {
+	if d, ok := c.kbdW.(dropCounter); ok {
+		return d.Drops()
+	}
+	return 0
+}
+
 // Controller holds the keyboard and mouse state shared by all clients.
 type Controller struct {
 	kbdW, absW, relW ReportWriter
@@ -235,6 +251,7 @@ func (c *Controller) Paste(ctx context.Context, text string, l *Layout) (int, er
 	if err := c.ReleaseAll(); err != nil {
 		return 0, err
 	}
+	drops := c.kbdDrops()
 	skipped := 0
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	for _, r := range text {
@@ -250,7 +267,13 @@ func (c *Controller) Paste(ctx context.Context, text string, l *Layout) (int, er
 			}
 		}
 	}
-	return skipped, c.ReleaseAll()
+	if err := c.ReleaseAll(); err != nil {
+		return skipped, err
+	}
+	if c.kbdDrops() != drops {
+		return skipped, ErrPasteLost
+	}
+	return skipped, nil
 }
 
 // stroke presses and releases one key. Modifiers go down in a report of

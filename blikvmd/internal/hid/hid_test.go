@@ -3,6 +3,7 @@ package hid
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -316,5 +317,34 @@ func TestRelMoveHugeIsBounded(t *testing.T) {
 	}
 	if want := (MaxRelMove + 126) / 127; rel.n > want {
 		t.Fatalf("%d reports for one move, want at most %d", rel.n, want)
+	}
+}
+
+// lossyW drops every report after the first keep, like an endpoint whose
+// host is asleep.
+type lossyW struct {
+	keep, n int
+	drops   uint64
+}
+
+func (w *lossyW) WriteReport([]byte) error {
+	w.n++
+	if w.n > w.keep {
+		w.drops++
+	}
+	return nil
+}
+
+func (w *lossyW) Drops() uint64 { return w.drops }
+
+func TestPasteReportsLostKeystrokes(t *testing.T) {
+	us, _ := LayoutByID("us")
+	c := NewController(&lossyW{keep: 4}, &countW{}, nil, 0)
+	if _, err := c.Paste(context.Background(), "hello world", us); !errors.Is(err, ErrPasteLost) {
+		t.Fatalf("paste with lost reports: %v, want ErrPasteLost", err)
+	}
+	c = NewController(&lossyW{keep: 1 << 20}, &countW{}, nil, 0)
+	if _, err := c.Paste(context.Background(), "hello world", us); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -111,6 +111,7 @@ type Server struct {
 	cancel   context.CancelFunc
 	pasteMu  sync.Mutex
 	pasteEnd context.CancelFunc
+	pasteErr string
 
 	linkMu  sync.Mutex
 	linkMem map[string]linkMemory
@@ -420,6 +421,8 @@ type hidStatus struct {
 	LEDs     hid.LEDs       `json:"leds"`
 	Relative bool           `json:"relative"`
 	Pasting  bool           `json:"pasting"`
+	// PasteError says why the last paste failed.
+	PasteError string `json:"paste_error,omitempty"`
 }
 
 type msdStatus struct {
@@ -456,6 +459,7 @@ func (s *Server) status() Status {
 		}
 		s.pasteMu.Lock()
 		st.HID.Pasting = s.pasteEnd != nil
+		st.HID.PasteError = s.pasteErr
 		s.pasteMu.Unlock()
 	}
 	if s.d.MSD != nil {
@@ -714,13 +718,18 @@ func (s *Server) handlePaste(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.pasteEnd = cancel
+	s.pasteErr = ""
 	s.pasteMu.Unlock()
 	go func() {
 		skipped, err := s.d.HID.Paste(ctx, req.Text, layout)
-		if err != nil && !errors.Is(err, context.Canceled) {
+		failed := err != nil && !errors.Is(err, context.Canceled)
+		if failed {
 			s.d.Log.Warn("paste failed", "err", err)
 		}
 		s.pasteMu.Lock()
+		if failed {
+			s.pasteErr = "The last paste failed: " + err.Error()
+		}
 		s.pasteEnd = nil
 		s.pasteMu.Unlock()
 		cancel()

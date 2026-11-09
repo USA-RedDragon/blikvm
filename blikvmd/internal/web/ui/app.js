@@ -1323,7 +1323,7 @@ function applyStatus(s) {
       (st.running ? `${st.sent_fps.toFixed(0)} fps` : "video idle");
   chip("chip-video", false, v.enabled && st.error);
   if (st.error) $("chip-video").title = st.error;
-  $("paste-state").textContent = s.hid.pasting ? "typing..." : "";
+  $("paste-state").textContent = s.hid.pasting ? "typing..." : s.hid.paste_error || "";
   if (s.msd) {
     const a = s.msd.attached;
     $("media-attached").textContent = a ? `Attached: ${a.name} as ${a.mode === "cdrom" ? "CD-ROM" : "disk"}${a.read_only ? " (read-only)" : ""}` : "Nothing attached.";
