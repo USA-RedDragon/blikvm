@@ -21,9 +21,12 @@ start() {
 
 	echo /sbin/mdev >/proc/sys/kernel/hotplug
 
-	if [ -d /data/blikvmd ] && touch /data/blikvmd/.probe 2>/dev/null; then
-		rm -f /data/blikvmd/.probe
-		chown -R "$daemon_user:$daemon_user" /data/blikvmd
+	# Root must not follow paths inside /data/blikvmd: the daemon owns that
+	# tree and can plant symlinks. Only the directory entry, which lives in
+	# root-owned /data, is touched, and only while /data is mounted rw.
+	if [ -d /data/blikvmd ] && [ ! -L /data/blikvmd ] &&
+		awk '$2 == "/data" && $4 ~ /(^|,)rw(,|$)/ { ok = 1 } END { exit !ok }' /proc/mounts; then
+		chown -h "$daemon_user:$daemon_user" /data/blikvmd
 		chmod 0700 /data/blikvmd
 	fi
 
