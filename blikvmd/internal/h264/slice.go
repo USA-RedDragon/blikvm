@@ -58,15 +58,15 @@ func (p *Params) WriteSliceHeader(w *BitWriter, h SliceHeader) {
 		w.Flag(false)
 	}
 	if p.Entropy == CABAC && !h.IDR {
-		w.UE(uint32(p.CABACInitIDC))
+		w.UE(uint32(p.CABACInitIDC)) //nolint:gosec // Validate keeps it in [0,2]
 	}
-	w.SE(int32(h.QP - 26))
+	w.SE(int32(h.QP - 26)) //nolint:gosec // QP is in [0,51]
 	if p.DisableDeblocking {
 		w.UE(1)
 	} else {
 		w.UE(0)
-		w.SE(int32(p.DeblockAlpha))
-		w.SE(int32(p.DeblockBeta))
+		w.SE(int32(p.DeblockAlpha)) //nolint:gosec // Validate keeps it in [-6,6]
+		w.SE(int32(p.DeblockBeta))  //nolint:gosec // Validate keeps it in [-6,6]
 	}
 }
 

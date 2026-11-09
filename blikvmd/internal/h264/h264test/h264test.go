@@ -39,7 +39,7 @@ func Decode(t testing.TB, stream []byte, width, height int) []Frame {
 	if err := os.WriteFile(in, stream, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(ff, "-hide_banner", "-nostdin", "-loglevel", "warning", "-threads", "1",
+	cmd := exec.CommandContext(t.Context(), ff, "-hide_banner", "-nostdin", "-loglevel", "warning", "-threads", "1",
 		"-err_detect", "explode", "-xerror", "-f", "h264", "-i", in,
 		"-fps_mode", "passthrough", "-c:v", "rawvideo", "-f", "rawvideo", out)
 	var stderr bytes.Buffer
@@ -72,7 +72,7 @@ func TraceHeaders(t testing.TB, stream []byte) string {
 	if err := os.WriteFile(in, stream, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(ff, "-hide_banner", "-nostdin", "-loglevel", "trace", "-f", "h264", "-i", in,
+	cmd := exec.CommandContext(t.Context(), ff, "-hide_banner", "-nostdin", "-loglevel", "trace", "-f", "h264", "-i", in,
 		"-c:v", "copy", "-bsf:v", "trace_headers", "-f", "null", "-")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -94,7 +94,7 @@ func Probe(t testing.TB, stream []byte) map[string]string {
 	if err := os.WriteFile(in, stream, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(fp, "-v", "error", "-f", "h264", "-show_streams", "-of", "flat=s=_:h=0", in).Output()
+	out, err := exec.CommandContext(t.Context(), fp, "-v", "error", "-f", "h264", "-show_streams", "-of", "flat=s=_:h=0", in).Output()
 	if err != nil {
 		t.Fatalf("ffprobe: %v", err)
 	}

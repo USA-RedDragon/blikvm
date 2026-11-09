@@ -16,7 +16,7 @@ type cabacCtx struct {
 }
 
 // rangeTabLPS is Table 9-44, indexed by pStateIdx and qCodIRangeIdx.
-var rangeTabLPS = [64][4]uint8{
+var rangeTabLPS = [64][4]uint8{ //nolint:gochecknoglobals // lookup table from the standard
 	{128, 176, 208, 240}, {128, 167, 197, 227}, {128, 158, 187, 216}, {123, 150, 178, 205},
 	{116, 142, 169, 195}, {111, 135, 160, 185}, {105, 128, 152, 175}, {100, 122, 144, 166},
 	{95, 116, 137, 158}, {90, 110, 130, 150}, {85, 104, 123, 142}, {81, 99, 117, 135},
@@ -36,7 +36,7 @@ var rangeTabLPS = [64][4]uint8{
 }
 
 // transIdxLPS is Table 9-45; transIdxMPS is min(pStateIdx+1, 62).
-var transIdxLPS = [64]uint8{
+var transIdxLPS = [64]uint8{ //nolint:gochecknoglobals // lookup table from the standard
 	0, 0, 1, 2, 2, 4, 4, 5, 6, 7, 8, 9, 9, 11, 11, 12,
 	13, 13, 15, 15, 16, 16, 18, 18, 19, 19, 21, 21, 22, 22, 23, 24,
 	24, 25, 26, 26, 27, 27, 28, 29, 29, 30, 30, 30, 31, 32, 32, 33,
@@ -55,14 +55,14 @@ type mn struct{ m, n int }
 
 // cabacInitI holds (m, n) for ctxIdx 0 to 10 (Table 9-12), which apply to
 // every slice type.
-var cabacInitI = [11]mn{
+var cabacInitI = [11]mn{ //nolint:gochecknoglobals // lookup table from the standard
 	{20, -15}, {2, 54}, {3, 74}, {20, -15}, {2, 54}, {3, 74},
 	{-28, 127}, {-23, 104}, {-6, 53}, {-1, 54}, {7, 51},
 }
 
 // cabacInitP holds (m, n) for ctxIdx 11 to 23 per cabac_init_idc
 // (Table 9-13).
-var cabacInitP = [3][13]mn{
+var cabacInitP = [3][13]mn{ //nolint:gochecknoglobals // lookup table from the standard
 	{{23, 33}, {23, 2}, {21, 0}, {1, 9}, {0, 49}, {-37, 118}, {5, 57}, {-13, 78}, {-11, 65}, {1, 62}, {12, 49}, {-4, 73}, {17, 50}},
 	{{22, 25}, {34, 0}, {16, 0}, {-2, 9}, {4, 41}, {-29, 118}, {2, 65}, {-6, 71}, {-13, 79}, {5, 52}, {9, 50}, {-3, 70}, {10, 54}},
 	{{29, 16}, {25, 0}, {14, 0}, {-10, 51}, {-3, 62}, {-27, 99}, {26, 16}, {-4, 85}, {-24, 102}, {5, 57}, {6, 57}, {-17, 73}, {14, 57}},
@@ -81,9 +81,9 @@ func clip3(lo, hi, v int) int {
 func initCtx(m, n, qp int) *cabacCtx {
 	pre := clip3(1, 126, ((m*clip3(0, 51, qp))>>4)+n)
 	if pre <= 63 {
-		return &cabacCtx{state: uint8(63 - pre), mps: 0}
+		return &cabacCtx{state: uint8(63 - pre), mps: 0} //nolint:gosec // pre is in [1,63] here
 	}
-	return &cabacCtx{state: uint8(pre - 64), mps: 1}
+	return &cabacCtx{state: uint8(pre - 64), mps: 1} //nolint:gosec // pre is in [64,126] here
 }
 
 // newCabac initializes the context variables (9.3.1.1) used by this

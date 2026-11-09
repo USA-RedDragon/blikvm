@@ -132,7 +132,7 @@ type level struct {
 }
 
 // Table A-1, MaxBR for Baseline and Main in units of 1000 bit/s.
-var levels = []level{
+var levels = []level{ //nolint:gochecknoglobals // lookup table from the standard
 	{10, 1485, 99, 64},
 	{11, 3000, 396, 192},
 	{12, 6000, 396, 384},
@@ -212,16 +212,16 @@ const (
 // SPS returns the sequence parameter set RBSP (7.3.2.1.1).
 func (p *Params) SPS() []byte {
 	var w BitWriter
-	w.Byte(byte(p.ProfileIdc()))
+	w.Byte(byte(p.ProfileIdc())) //nolint:gosec // profile_idc is 66 or 77
 	w.Byte(p.Constraints())
-	w.Byte(byte(p.LevelIdc()))
+	w.Byte(byte(p.LevelIdc())) //nolint:gosec // Validate keeps level_idc to Table A-1
 	w.UE(0)
 	w.UE(Log2MaxFrameNum - 4)
 	w.UE(2)
 	w.UE(1)
 	w.Flag(false)
-	w.UE(uint32(p.MBWidth() - 1))
-	w.UE(uint32(p.MBHeight() - 1))
+	w.UE(uint32(p.MBWidth() - 1))  //nolint:gosec // Validate keeps Width in [2,8192]
+	w.UE(uint32(p.MBHeight() - 1)) //nolint:gosec // Validate keeps Height in [2,8192]
 	w.Flag(true)
 	w.Flag(true)
 	cropR := (p.CodedWidth() - p.Width) / 2
@@ -230,9 +230,9 @@ func (p *Params) SPS() []byte {
 	w.Flag(crop)
 	if crop {
 		w.UE(0)
-		w.UE(uint32(cropR))
+		w.UE(uint32(cropR)) //nolint:gosec // cropR is in [0,7]
 		w.UE(0)
-		w.UE(uint32(cropB))
+		w.UE(uint32(cropB)) //nolint:gosec // cropB is in [0,7]
 	}
 	w.Flag(true)
 	p.writeVUI(&w)
@@ -289,7 +289,7 @@ func (p *Params) PPS() []byte {
 	w.Bits(0, 2)
 	w.SE(0)
 	w.SE(0)
-	w.SE(int32(p.ChromaQPOffset))
+	w.SE(int32(p.ChromaQPOffset)) //nolint:gosec // Validate keeps it in [-12,12]
 	w.Flag(true)
 	w.Flag(false)
 	w.Flag(false)
@@ -307,9 +307,9 @@ func (p *Params) PPSNAL() []byte { return NAL(3, NALPPS, p.PPS()) }
 // 5.3.3.1) with 4-byte NAL lengths, as WebCodecs takes for "avc" format.
 func AVCC(sps, pps []byte) []byte {
 	b := []byte{1, sps[1], sps[2], sps[3], 0xfc | 3, 0xe0 | 1}
-	b = binary.BigEndian.AppendUint16(b, uint16(len(sps)))
+	b = binary.BigEndian.AppendUint16(b, uint16(len(sps))) //nolint:gosec // parameter sets are far below 64 KiB
 	b = append(b, sps...)
 	b = append(b, 1)
-	b = binary.BigEndian.AppendUint16(b, uint16(len(pps)))
+	b = binary.BigEndian.AppendUint16(b, uint16(len(pps))) //nolint:gosec // parameter sets are far below 64 KiB
 	return append(b, pps...)
 }

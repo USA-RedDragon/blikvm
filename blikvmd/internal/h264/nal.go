@@ -11,7 +11,7 @@ const (
 )
 
 // StartCode is the four-byte Annex B start code.
-var StartCode = []byte{0, 0, 0, 1}
+const StartCode = "\x00\x00\x00\x01"
 
 // AppendEscaped appends rbsp to dst with emulation prevention bytes
 // (7.4.1): a 0x03 is inserted after two zero bytes when the next byte is
