@@ -21,7 +21,7 @@ const envInside = "BLIKVMD_NETSIM_INSIDE"
 func Enter(t *testing.T) bool {
 	t.Helper()
 	if os.Getenv(envInside) == "1" {
-		if out, err := exec.Command("ip", "link", "set", "lo", "up").CombinedOutput(); err != nil {
+		if out, err := exec.CommandContext(t.Context(), "ip", "link", "set", "lo", "up").CombinedOutput(); err != nil {
 			t.Fatalf("ip link: %v %s", err, out)
 		}
 		return true
@@ -31,10 +31,10 @@ func Enter(t *testing.T) bool {
 			t.Skipf("%s not installed", tool)
 		}
 	}
-	if err := exec.Command("unshare", "-rn", "true").Run(); err != nil {
+	if err := exec.CommandContext(t.Context(), "unshare", "-rn", "true").Run(); err != nil {
 		t.Skipf("no unprivileged network namespace: %v", err)
 	}
-	cmd := exec.Command("unshare", "-rn", os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
+	cmd := exec.CommandContext(t.Context(), "unshare", "-rn", os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1") //nolint:gosec // re-runs this test binary
 	cmd.Env = append(os.Environ(), envInside+"=1")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -66,7 +66,7 @@ func Shape(t testing.TB, l Link, first bool) {
 	}
 	args := []string{"qdisc", op, "dev", "lo", "root", "netem", "delay", fmt.Sprintf("%dms", l.DelayMs),
 		"rate", fmt.Sprintf("%dbit", l.RateBps), "limit", fmt.Sprint(l.LimitPackets)}
-	if out, err := exec.Command("tc", args...).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(t.Context(), "tc", args...).CombinedOutput(); err != nil {
 		t.Fatalf("tc %v: %v %s", args, err, out)
 	}
 }
