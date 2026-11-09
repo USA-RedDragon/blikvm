@@ -85,9 +85,22 @@ func (s *Server) handleNetworkSet(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// localAddrAssigned reports whether ip is an address of this machine now.
-func localAddrAssigned(ip net.IP) bool {
-	addrs, err := net.InterfaceAddrs()
+// ConfirmInterface is the interface whose IPv4 address must carry the
+// request that keeps a network change.
+const ConfirmInterface = "eth0"
+
+// onConfirmInterface reports whether ip is an IPv4 address that
+// ConfirmInterface has now. Loopback (an SSH tunnel), Wi-Fi and IPv6
+// addresses survive a broken wired IPv4 setup, so they do not count.
+func onConfirmInterface(ip net.IP) bool {
+	if ip.To4() == nil || ip.IsLoopback() {
+		return false
+	}
+	ifc, err := net.InterfaceByName(ConfirmInterface)
+	if err != nil {
+		return false
+	}
+	addrs, err := ifc.Addrs()
 	if err != nil {
 		return false
 	}
@@ -121,8 +134,12 @@ func (s *Server) handleNetworkConfirm(w http.ResponseWriter, r *http.Request) {
 	if ta, ok := ci.c.LocalAddr().(*net.TCPAddr); ok {
 		local = ta.IP
 	}
-	if !ci.at.After(g.Pending.Applied) || local == nil || !localAddrAssigned(local) {
-		writeErr(w, http.StatusConflict, "confirm from a page opened after the change: reload this page at the new address, then confirm")
+	addrOK := s.confirmAddr
+	if addrOK == nil {
+		addrOK = onConfirmInterface
+	}
+	if !ci.at.After(g.Pending.Applied) || local == nil || !addrOK(local) {
+		writeErr(w, http.StatusConflict, "confirm from a page opened after the change, over the wired network: reload this page at the new address, then confirm")
 		return
 	}
 	if err := s.call(r.Context(), helper.OpConfirmNetwork, struct{}{}, nil); err != nil {

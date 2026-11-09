@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	stdnet "net"
 	"net/http"
 	"net/http/cookiejar"
 	"path/filepath"
@@ -96,6 +97,16 @@ func TestPasswordChange(t *testing.T) {
 func TestNetworkConfirmNeedsNewConnection(t *testing.T) {
 	e := newEnv(t, true)
 	csrf := e.login(t)
+	if resp, _ := e.do(t, "PUT", "/api/settings/network", csrf, map[string]any{"network": map[string]any{"mode": "dhcp"}}, nil); resp.StatusCode != 200 {
+		t.Fatal(resp.StatusCode)
+	}
+	e.c.CloseIdleConnections()
+	time.Sleep(5 * time.Millisecond)
+	if resp, _ := e.do(t, "POST", "/api/settings/network/confirm", csrf, map[string]any{}, nil); resp.StatusCode != 409 {
+		t.Fatalf("confirm over loopback: %d", resp.StatusCode)
+	}
+	e.h.pending = nil
+	e.s.confirmAddr = func(ip stdnet.IP) bool { return ip.IsLoopback() }
 	net := map[string]any{"network": map[string]any{"mode": "static", "address": "10.0.0.5", "prefix": 24}, "timeout": 60}
 	if resp, m := e.do(t, "PUT", "/api/settings/network", csrf, net, nil); resp.StatusCode != 200 || m["deadline"] == nil {
 		t.Fatalf("set: %d %v", resp.StatusCode, m)

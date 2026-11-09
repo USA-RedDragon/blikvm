@@ -114,6 +114,9 @@ type Server struct {
 	setupPrevUntil time.Time
 	setupWait      time.Duration
 	now            func() time.Time
+	// confirmAddr checks the local address of a network confirm; tests
+	// replace it.
+	confirmAddr func(net.IP) bool
 }
 
 type ctxKey struct{}
