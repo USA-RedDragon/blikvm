@@ -2,6 +2,7 @@ package rtc
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/ve"
+	"github.com/pion/webrtc/v4"
 )
 
 func limitHub() *h264enc.Hub {
@@ -58,5 +60,39 @@ func TestOffersThatNeverConnectAreCheap(t *testing.T) {
 	}
 	if grew > 12<<20 {
 		t.Fatalf("10 offers that never connected hold %.1f MB", float64(grew)/(1<<20))
+	}
+}
+
+func TestSessionLimit(t *testing.T) {
+	hub := limitHub()
+	srv, err := New(Config{Loopback: true, Log: quiet, MaxSessions: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	a, err := answer(t, srv, hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := answer(t, srv, hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if _, err := answer(t, srv, hub); !errors.Is(err, ErrTooManySessions) {
+		t.Fatalf("third session: %v, want ErrTooManySessions", err)
+	}
+	a.Close()
+	a.Close()
+	c, err := answer(t, srv, hub)
+	if err != nil {
+		t.Fatalf("after a close: %v", err)
+	}
+	c.Close()
+	for i := 0; i < maxCandidates; i++ {
+		_ = b.AddCandidate(webrtc.ICECandidateInit{Candidate: "candidate:1 1 udp 1 192.0.2.1 9 typ host"})
+	}
+	if err := b.AddCandidate(webrtc.ICECandidateInit{Candidate: "candidate:1 1 udp 1 192.0.2.1 9 typ host"}); !errors.Is(err, ErrTooManyCandidates) {
+		t.Fatalf("candidate %d: %v, want ErrTooManyCandidates", maxCandidates+1, err)
 	}
 }

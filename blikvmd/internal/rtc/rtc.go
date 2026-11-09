@@ -44,8 +44,24 @@ type Config struct {
 	Loopback bool
 	// Audio offers an Opus track to browsers whose offer has audio.
 	Audio bool
-	Log   *slog.Logger
+	// MaxSessions bounds the open sessions (peer connections), counting
+	// those that never connect; 0 means DefaultMaxSessions.
+	MaxSessions int
+	Log         *slog.Logger
 }
+
+// DefaultMaxSessions is the session limit when Config.MaxSessions is 0.
+const DefaultMaxSessions = 16
+
+// maxCandidates bounds the remote ICE candidates of one session.
+const maxCandidates = 32
+
+// ErrTooManySessions is returned by Answer when MaxSessions sessions are
+// open.
+var ErrTooManySessions = errors.New("too many WebRTC sessions are open")
+
+// ErrTooManyCandidates is returned by AddCandidate after maxCandidates.
+var ErrTooManyCandidates = errors.New("too many ICE candidates")
 
 // Server creates sessions.
 type Server struct {
@@ -53,6 +69,9 @@ type Server struct {
 	log  *slog.Logger
 	conn net.PacketConn
 	mux  ice.UDPMux
+
+	mu   sync.Mutex
+	live int
 }
 
 // New returns a server.
@@ -65,6 +84,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.MaxBitrate < cfg.MinBitrate {
 		cfg.MaxBitrate = max(cfg.MinBitrate, 20_000_000)
+	}
+	if cfg.MaxSessions <= 0 {
+		cfg.MaxSessions = DefaultMaxSessions
 	}
 	s := &Server{cfg: cfg, log: cfg.Log}
 	if cfg.UDPPort > 0 {
@@ -178,6 +200,7 @@ type Session struct {
 	sendMs  float64
 	lastFB  time.Time
 	audio   audioState
+	cands   int
 }
 
 // Rates are a session's bit rate settings in bit/s.
@@ -205,13 +228,22 @@ func (s *Server) Answer(ctx context.Context, offer string, hubs Hubs, r Rates) (
 	if r.Start <= 0 || r.Start > r.Ceiling {
 		r.Start = r.Ceiling
 	}
+	s.mu.Lock()
+	if s.live >= s.cfg.MaxSessions {
+		s.mu.Unlock()
+		return nil, "", ErrTooManySessions
+	}
+	s.live++
+	s.mu.Unlock()
 	obs := &twccObserver{}
 	api, err := s.api(obs, pick.profileLevelID)
 	if err != nil {
+		s.release()
 		return nil, "", err
 	}
 	pc, err := api.NewPeerConnection(webrtc.Configuration{BundlePolicy: webrtc.BundlePolicyMaxBundle})
 	if err != nil {
+		s.release()
 		return nil, "", err
 	}
 	sess := &Session{s: s, pc: pc, hub: hub, done: make(chan struct{}), rates: r,
@@ -274,8 +306,22 @@ func (s *Server) Answer(ctx context.Context, offer string, hubs Hubs, r Rates) (
 	return sess, pc.LocalDescription().SDP, nil
 }
 
-// AddCandidate adds a remote ICE candidate from the browser.
+func (s *Server) release() {
+	s.mu.Lock()
+	s.live--
+	s.mu.Unlock()
+}
+
+// AddCandidate adds a remote ICE candidate from the browser, up to
+// maxCandidates.
 func (c *Session) AddCandidate(cand webrtc.ICECandidateInit) error {
+	c.mu.Lock()
+	c.cands++
+	n := c.cands
+	c.mu.Unlock()
+	if n > maxCandidates {
+		return ErrTooManyCandidates
+	}
 	return c.pc.AddICECandidate(cand)
 }
 
@@ -347,6 +393,7 @@ func (c *Session) Close() {
 		}
 		c.stopAudio()
 		_ = c.pc.Close()
+		c.s.release()
 	})
 }
 
