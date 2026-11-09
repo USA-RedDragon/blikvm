@@ -297,18 +297,26 @@ func (g *Gadget) restore() {
 	g.prev = nil
 }
 
+// Attributes of the HID functions in configfs.
+const (
+	attrProtocol      = "protocol"
+	attrSubclass      = "subclass"
+	attrReportLength  = "report_length"
+	attrNoOutEndpoint = "no_out_endpoint"
+)
+
 func (g *Gadget) functions() []function {
 	fs := []function{
 		{name: "hid.keyboard", desc: hid.KeyboardDescriptor, attrs: [][2]string{
-			{"protocol", "1"}, {"subclass", "1"}, {"report_length", "8"}, {"no_out_endpoint", "1"},
+			{attrProtocol, "1"}, {attrSubclass, "1"}, {attrReportLength, "8"}, {attrNoOutEndpoint, "1"},
 		}},
 		{name: "hid.mouse", desc: hid.AbsMouseDescriptor, attrs: [][2]string{
-			{"protocol", "0"}, {"subclass", "0"}, {"report_length", "7"}, {"no_out_endpoint", "1"},
+			{attrProtocol, "0"}, {attrSubclass, "0"}, {attrReportLength, "7"}, {attrNoOutEndpoint, "1"},
 		}},
 	}
 	if g.opts.RelativeMouse {
 		fs = append(fs, function{name: "hid.mouse_rel", desc: hid.RelMouseDescriptor, attrs: [][2]string{
-			{"protocol", "2"}, {"subclass", "1"}, {"report_length", "5"}, {"no_out_endpoint", "1"},
+			{attrProtocol, "2"}, {attrSubclass, "1"}, {attrReportLength, "5"}, {attrNoOutEndpoint, "1"},
 		}})
 	}
 	if g.opts.MassStorage {

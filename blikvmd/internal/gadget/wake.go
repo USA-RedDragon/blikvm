@@ -31,6 +31,12 @@ const wakeRetry = time.Second
 // and could not be taken back if the host stays asleep.
 const resumeSettle = 50 * time.Millisecond
 
+// UDC states that Bus acts on, as read from the UDC state attribute.
+const (
+	stateConfigured = "configured"
+	stateSuspended  = "suspended"
+)
+
 // Bus watches the UDC state and wakes a host that suspended the bus.
 type Bus struct {
 	udcDir string
@@ -139,7 +145,7 @@ func (b *Bus) Changed() <-chan struct{} {
 }
 
 func (b *Bus) asleepLocked() bool {
-	return (b.state == "suspended" && !b.delivered) || b.stalled
+	return (b.state == stateSuspended && !b.delivered) || b.stalled
 }
 
 func (b *Bus) setState(s string) {
@@ -153,15 +159,15 @@ func (b *Bus) setState(s string) {
 	b.state = s
 	b.settling = false
 	b.settleGen++
-	if s == "suspended" {
+	if s == stateSuspended {
 		b.delivered = false
 		b.sleepGen++
 	}
-	if s != "configured" {
+	if s != stateConfigured {
 		b.stalled = false
 	}
 	b.log.Info("usb state", "from", prev, "to", s)
-	if was && prev == "suspended" && s == "configured" {
+	if was && prev == stateSuspended && s == stateConfigured {
 		b.settling = true
 		gen := b.settleGen
 		time.AfterFunc(resumeSettle, func() { b.settled(gen) })
@@ -204,7 +210,7 @@ func run(fns []func()) {
 // resumeLocked finishes a wakeup when the host is awake again and returns
 // the resume callbacks to run without the lock.
 func (b *Bus) resumeLocked(was bool) []func() {
-	if !was || b.asleepLocked() || (b.state != "configured" && b.state != "suspended") {
+	if !was || b.asleepLocked() || (b.state != stateConfigured && b.state != stateSuspended) {
 		return nil
 	}
 	if b.wake == hid.WakeActive {
@@ -236,7 +242,7 @@ func (b *Bus) OnWakeFailed(fn func()) {
 func (b *Bus) Hold() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.settling || (b.state == "suspended" && !b.delivered && b.wake != hid.WakeActive)
+	return b.settling || (b.state == stateSuspended && !b.delivered && b.wake != hid.WakeActive)
 }
 
 func (b *Bus) waking() bool {
@@ -327,7 +333,7 @@ func (b *Bus) deliveredReport() {
 // saw the bus suspend and the host enabled remote wakeup.
 func (b *Bus) stalledReport() {
 	b.mu.Lock()
-	if b.stalled || b.state != "configured" {
+	if b.stalled || b.state != stateConfigured {
 		b.mu.Unlock()
 		return
 	}
@@ -352,6 +358,6 @@ func (b *Bus) sleepGeneration() int {
 func (b *Bus) Status() hid.BusStatus {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return hid.BusStatus{State: b.state, HostAsleep: b.state == "suspended" && !b.delivered, Stalled: b.stalled,
+	return hid.BusStatus{State: b.state, HostAsleep: b.state == stateSuspended && !b.delivered, Stalled: b.stalled,
 		RemoteWakeup: b.wakeup, Wake: b.wake, WakeError: b.wakeErr, WakeAt: b.wakeAt}
 }
