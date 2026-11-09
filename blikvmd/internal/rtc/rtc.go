@@ -17,7 +17,6 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/bwe"
@@ -169,7 +168,7 @@ type Session struct {
 	rates   Rates
 	ctl     *bwe.Controller
 	err     error
-	sent    atomic.Int64
+	sent    bwe.SentMeter
 	keyAt   time.Time
 	keySize int
 	delays  bwe.DelayTracker
@@ -177,7 +176,6 @@ type Session struct {
 	rate    float64
 	sendMs  float64
 	lastFB  time.Time
-	lastUp  time.Time
 	audio   audioState
 }
 
@@ -392,12 +390,12 @@ func (c *Session) send(v *h264enc.Viewer) {
 		case <-c.done:
 			return
 		case au := <-v.C():
-			c.sent.Add(int64(len(au.Data)))
+			c.mu.Lock()
+			c.sent.Add(time.Now(), len(au.Data))
 			if au.Key {
-				c.mu.Lock()
 				c.keyAt, c.keySize = time.Now(), len(au.Data)
-				c.mu.Unlock()
 			}
+			c.mu.Unlock()
 			start := time.Now()
 			ts := RTPTimestamp(au.Capture)
 			payloads := pay.Payload(rtpMTU, au.Data)
@@ -455,15 +453,10 @@ func (c *Session) feedback(r twccReport) {
 	c.updateLocked(f)
 }
 
-// updateLocked completes f with the sent rate since the last update and
-// passes the new estimate on. c.mu is held.
+// updateLocked completes f with the sent rate and passes the new
+// estimate on. c.mu is held.
 func (c *Session) updateLocked(f bwe.Feedback) {
-	if dt := f.Now.Sub(c.lastUp).Seconds(); !c.lastUp.IsZero() && dt > 0 {
-		f.Sent = float64(c.sent.Swap(0)*8) / dt
-	} else {
-		c.sent.Store(0)
-	}
-	c.lastUp = f.Now
+	f.Sent = c.sent.Rate(f.Now)
 	e := c.ctl.Update(f)
 	c.viewer.SetLimit(max(e-c.audioRate(f.Now), c.s.cfg.MinBitrate))
 	c.viewer.Report(h264enc.LinkStats{Transport: "webrtc", Preset: c.rates.Preset, Ceiling: c.rates.Ceiling, Estimate: e,

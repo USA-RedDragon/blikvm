@@ -227,7 +227,7 @@ Measured with real TCP and UDP through a netem-shaped loopback link (8 Mbit/s, 5
 
 Measured on the BliKVM v4 (1080p, busy screen, 100 Mbit/s LAN, headless Chrome, default preset): the link measured 74 to 88 Mbit/s and the latency guard held the rate at 18 to 21 Mbit/s, QP 15 to 24 (QP 35 to 36 at a fixed 8 Mbit/s). Capture to display was 75 ms with WebCodecs and 84 ms with WebRTC, against 60 ms for MJPEG on the same screen. Of the H.264 path, the JPEG decode in the video engine took 13 to 15 ms and the encode 7.7 ms per frame.
 
-`/api/status` (`video.h264`) and the `stats` message show, per viewer in `links`, the ceiling, the estimate, the reason for the last change (`reason`), the queue, the measured link rate and the sent rate; `limit` says what sets the encoder's rate.
+`/api/status` (`video.h264`) and the `stats` message show, per viewer in `links`, the ceiling, the estimate, the reason for the last change (`reason`), the queue, the measured link rate and the sent rate (over the last second, like the encoder rate over the last 2 s); `limit` says what sets the encoder's rate.
 
 ### Encoder
 

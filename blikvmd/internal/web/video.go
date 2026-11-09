@@ -98,8 +98,7 @@ type videoConn struct {
 
 	est      *bwe.Controller
 	flog     bwe.FrameLog
-	sent     int
-	lastUp   time.Time
+	sent     bwe.SentMeter
 	lastFB   time.Time
 	backlog  bool
 	queue    time.Duration
@@ -318,7 +317,7 @@ func (v *videoConn) handle(m videoIn) bool {
 		v.est = bwe.New(bwe.MeasuredConfig(v.s.startRate(v.key, b), opt.MinBitrate, b, bwe.FrameShare(v.s.d.H264FrameTransfer, opt.FPS)))
 		vw.SetLimit(v.est.Estimate())
 		v.viewer, v.ceiling, v.preset = vw, b, name
-		v.lastUp = time.Now()
+		v.sent = bwe.SentMeter{}
 		v.mu.Unlock()
 		go v.pump(vw)
 		return v.send(map[string]any{"t": "started", "transport": "webcodecs", "preset": name}) == nil
@@ -499,7 +498,7 @@ func (v *videoConn) pump(vw *h264enc.Viewer) {
 			} else {
 				v.sendMs += 0.1 * (float64(took.Microseconds())/1000 - v.sendMs)
 			}
-			v.sent += len(hdr) + len(au.Data)
+			v.sent.Add(time.Now(), len(hdr)+len(au.Data))
 			if blocked || len(vw.C()) >= 3 {
 				v.backlog = true
 			}
@@ -533,18 +532,16 @@ func (v *videoConn) feedback(f [][3]int64) {
 	v.updateLocked(bwe.Feedback{Now: now, QueueDelay: q, HasDelay: ok, Detector: true, Received: rate, LinkRate: robust})
 }
 
-// updateLocked completes f with the sent rate and backlog since the last
-// update, runs the estimator and passes the result on. v.mu is held.
+// updateLocked completes f with the sent rate and the backlog since the
+// last update, runs the estimator and passes the result on. v.mu is held.
 func (v *videoConn) updateLocked(f bwe.Feedback) {
 	if v.est == nil || v.viewer == nil {
 		return
 	}
-	if dt := f.Now.Sub(v.lastUp).Seconds(); dt > 0 {
-		v.sentRate = float64(v.sent*8) / dt
-	}
+	v.sentRate = v.sent.Rate(f.Now)
 	f.Sent = v.sentRate
 	f.Backlog = v.backlog
-	v.sent, v.backlog, v.lastUp = 0, false, f.Now
+	v.backlog = false
 	e := v.est.Update(f)
 	v.viewer.SetLimit(e)
 	v.viewer.Report(h264enc.LinkStats{
