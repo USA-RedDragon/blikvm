@@ -37,6 +37,7 @@ RUN adduser -S -D -H -h /dev/null -s /sbin/nologin klogd \
     && rm -rf /etc/ssh/sshd_config.d /etc/motd.d /etc/periodic /etc/crontabs /var/spool/cron \
     && mkdir -p /data /var/lib/misc /etc/ssh/authorized_keys \
     && ln -s /data/blikvmd /var/lib/blikvmd \
+    && for c in reboot poweroff halt; do ln -sf /usr/libexec/blikvm/shutdown-request /sbin/$c; done \
     && rm -rf /var/tmp && ln -s /tmp /var/tmp \
     && for s in sysfs devfs dmesg; do rc-update add $s sysinit; done \
     && for s in blikvm-clock hostname sysctl localmount syslog klogd networking blikvm-data blikvm-hostkeys; do rc-update add $s boot; done \

@@ -1,0 +1,27 @@
+#!/bin/sh
+# Installed as /sbin/reboot, /sbin/poweroff and /sbin/halt. Records the
+# first request for /usr/libexec/blikvm/shutdown-final, as busybox init acts
+# only on the first one, then runs the busybox command, which signals init.
+# The record is removed again if that command fails or is interrupted.
+cmd=${0##*/}
+case "$cmd" in
+reboot | poweroff | halt) ;;
+*) exit 1 ;;
+esac
+rec=/run/blikvm-shutdown
+force=
+for a; do
+	case "$a" in
+	-*[fw]*) force=1 ;;
+	esac
+done
+[ -n "$force" ] && exec /bin/busybox "$cmd" "$@"
+if ! (set -C && echo "$cmd" >"$rec") 2>/dev/null; then
+	exec /bin/busybox "$cmd" "$@"
+fi
+trap 'rm -f "$rec"; exit 130' INT TERM HUP
+/bin/busybox "$cmd" "$@"
+rc=$?
+trap - INT TERM HUP
+[ $rc -eq 0 ] || rm -f "$rec"
+exit $rc

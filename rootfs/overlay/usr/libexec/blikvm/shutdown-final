@@ -1,0 +1,14 @@
+#!/bin/sh
+# Last shutdown action of init, after "openrc shutdown" has stopped the
+# services, killed the remaining processes and unmounted /data. Busybox init
+# would now wait 1 s after a last SIGTERM to all processes and 1 s more
+# before the reboot call. Do the recorded reboot, power-off or halt at once
+# instead, but only if no ext4 or FAT filesystem is still mounted
+# read-write; otherwise let init continue as usual.
+kind=$(cat /run/blikvm-shutdown 2>/dev/null)
+case "$kind" in
+reboot | poweroff | halt) ;;
+*) exit 0 ;;
+esac
+awk '($3 == "ext4" || $3 == "vfat") && $4 ~ /^rw/ { rw = 1 } END { exit rw }' /proc/mounts || exit 0
+exec /bin/busybox "$kind" -f

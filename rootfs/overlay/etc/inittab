@@ -6,3 +6,4 @@
 
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/sbin/openrc shutdown
+::shutdown:/usr/libexec/blikvm/shutdown-final
