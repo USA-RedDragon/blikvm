@@ -3,6 +3,7 @@ package h264
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"math/rand"
 	"strings"
 	"testing"
@@ -39,6 +40,17 @@ func TestExpGolomb(t *testing.T) {
 	w.UE(1<<32 - 2)
 	if w.Len() != 63 {
 		t.Fatalf("ue(2^32-2) has %d bits", w.Len())
+	}
+	extremes := map[int32]string{
+		math.MaxInt32: strings.Repeat("0", 31) + strings.Repeat("1", 31) + "0",
+		math.MinInt32: strings.Repeat("0", 32) + "1" + strings.Repeat("0", 31) + "1",
+	}
+	for v, want := range extremes {
+		var w BitWriter
+		w.SE(v)
+		if got := bitString(&w); got != want {
+			t.Errorf("se(%d) = %s, want %s", v, got, want)
+		}
 	}
 }
 
@@ -195,7 +207,7 @@ func buildStream(t *testing.T, p *Params, steps []step, seed int64) ([]byte, []*
 	t.Helper()
 	r := rand.New(rand.NewSource(seed))
 	var out []byte
-	var want []*Picture
+	want := make([]*Picture, 0, len(steps))
 	var ref *Picture
 	frameNum := uint32(0)
 	idrID := uint32(0)
@@ -272,24 +284,27 @@ func checkDecode(t *testing.T, p *Params, steps []step) []byte {
 	return stream
 }
 
-var sequence = []step{
-	{idr: true, qp: 26},
-	{qp: 24, change: []int{0, 1, 8, 20, 34}},
-	{qp: 30},
-	{qp: 0, change: []int{34}},
-	{qp: 51},
-	{qp: 12, change: []int{5, 6, 7, 12, 13, 14, 15}},
-	{idr: true, qp: 30},
-	{qp: 20, change: []int{2}},
-	{idr: true, qp: 10},
-	{qp: 26, all: true},
+// testSequence returns a fresh copy of the test picture sequence.
+func testSequence() []step {
+	return []step{
+		{idr: true, qp: 26},
+		{qp: 24, change: []int{0, 1, 8, 20, 34}},
+		{qp: 30},
+		{qp: 0, change: []int{34}},
+		{qp: 51},
+		{qp: 12, change: []int{5, 6, 7, 12, 13, 14, 15}},
+		{idr: true, qp: 30},
+		{qp: 20, change: []int{2}},
+		{idr: true, qp: 10},
+		{qp: 26, all: true},
+	}
 }
 
 // TestDecodeBitExact decodes streams of I_PCM and P_Skip pictures with
 // ffmpeg and requires the output to equal the source. 104x72 needs
 // cropping on both axes (coded 112x80).
 func TestDecodeBitExact(t *testing.T) {
-	seq := append([]step(nil), sequence...)
+	seq := testSequence()
 	seq[len(seq)-1].change = nil
 	seq[len(seq)-1].all = false
 	all := make([]int, 7*5)
@@ -350,7 +365,7 @@ func traceValue(t *testing.T, trace, name string) []string {
 // reports.
 func TestHeaderFields(t *testing.T) {
 	p := &Params{Width: 104, Height: 72, FPS: 30, Entropy: CABAC, CABACInitIDC: 2, BitRate: 1_000_000, DeblockAlpha: -2, DeblockBeta: 1}
-	stream, _ := buildStream(t, p, sequence, 3)
+	stream, _ := buildStream(t, p, testSequence(), 3)
 	trace := h264test.TraceHeaders(t, stream)
 	want := map[string]string{
 		"profile_idc": "77", "level_idc": "20", "log2_max_frame_num_minus4": "12", "pic_order_cnt_type": "2",
@@ -391,7 +406,7 @@ func TestHeaderFields(t *testing.T) {
 		}
 	}
 	p.Entropy = CAVLC
-	stream, _ = buildStream(t, p, sequence[:3], 3)
+	stream, _ = buildStream(t, p, testSequence()[:3], 3)
 	if got := h264test.Probe(t, stream)["profile"]; got != "Constrained Baseline" {
 		t.Errorf("CAVLC profile %q", got)
 	}

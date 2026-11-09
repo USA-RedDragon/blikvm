@@ -48,7 +48,7 @@ func (w *BitWriter) Bits(v uint64, n int) {
 	}
 	for n >= 8 {
 		n -= 8
-		w.buf = append(w.buf, byte(v>>n))
+		w.buf = append(w.buf, byte(v>>n)) //nolint:gosec // keeps the low 8 bits on purpose
 		w.bits += 8
 	}
 	for n > 0 {
@@ -77,8 +77,11 @@ func (w *BitWriter) Append(src []byte, n int) {
 }
 
 // UE writes an unsigned exp-Golomb code ue(v).
-func (w *BitWriter) UE(v uint32) {
-	x := uint64(v) + 1
+func (w *BitWriter) UE(v uint32) { w.ue(uint64(v)) }
+
+// ue writes codeNum, which is at most 2^32 for se(v) of an int32.
+func (w *BitWriter) ue(codeNum uint64) {
+	x := codeNum + 1
 	n := 0
 	for t := x; t > 1; t >>= 1 {
 		n++
@@ -90,9 +93,9 @@ func (w *BitWriter) UE(v uint32) {
 // SE writes a signed exp-Golomb code se(v).
 func (w *BitWriter) SE(v int32) {
 	if v > 0 {
-		w.UE(uint32(2*int64(v) - 1))
+		w.ue(uint64(2*int64(v) - 1))
 	} else {
-		w.UE(uint32(-2 * int64(v)))
+		w.ue(uint64(-2 * int64(v)))
 	}
 }
 
