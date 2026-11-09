@@ -508,6 +508,7 @@ func serve(args []string) error {
 		H264: hub, H264Baseline: enc.baseline, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
 		H264Profile: c.Video.H264.Profile, H264StartBitrate: c.Video.H264.StartRate * 1000,
 		H264FrameTransfer: c.Video.H264.FrameTransfer.Duration, RTC: rtcSrv,
+		Audio: setupAudio(c, logger),
 	})
 	defer srv.Close()
 	srvRef.Store(srv)
