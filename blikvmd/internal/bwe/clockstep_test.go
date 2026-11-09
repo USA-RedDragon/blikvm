@@ -3,27 +3,9 @@ package bwe
 import (
 	"testing"
 	"time"
-	"unsafe"
-)
 
-// stepWall returns t with its wall clock reading moved by d and its
-// monotonic reading kept, which is what time.Now returns after the system
-// clock is stepped by d. It relies on the layout of time.Time: the wall
-// field holds the seconds since 1885 in bits 30 to 62 when bit 63 says a
-// monotonic reading is present.
-func stepWall(t time.Time, d time.Duration) time.Time {
-	type layout struct {
-		wall uint64
-		ext  int64
-		loc  *time.Location
-	}
-	p := (*layout)(unsafe.Pointer(&t))
-	if p.wall&(1<<63) == 0 || d%time.Second != 0 {
-		panic("stepWall needs a monotonic reading and whole seconds")
-	}
-	p.wall = uint64(int64(p.wall) + int64(d/time.Second)<<30)
-	return t
-}
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock/clocktest"
+)
 
 func TestWallClockStepIsNotQueue(t *testing.T) {
 	var l FrameLog
@@ -35,7 +17,7 @@ func TestWallClockStepIsNotQueue(t *testing.T) {
 	for el := time.Duration(0); el < 15*time.Second; el += 33 * time.Millisecond {
 		at := mono.Add(el)
 		if el >= stepAt {
-			at = stepWall(at, -2*time.Second)
+			at = clocktest.StepWall(at, -2*time.Second)
 		}
 		seq++
 		l.Sent(seq, at, 20000, false)
