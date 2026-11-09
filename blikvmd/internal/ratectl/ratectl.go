@@ -168,9 +168,6 @@ func (c *Controller) SetBitrate(bps int) {
 	}
 }
 
-// Bitrate returns the target rate.
-func (c *Controller) Bitrate() int { return int(c.rate) }
-
 // RequestIDR makes the next coded frame an IDR frame.
 func (c *Controller) RequestIDR() { c.wantIDR = true }
 

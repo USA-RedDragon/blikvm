@@ -178,25 +178,5 @@ func (d *Device) Encode(r *EncodeRequest) (EncodeResult, error) {
 	return EncodeResult{PassID: in.PassID, Stream: stream[:in.BytesUsed], HWTime: time.Duration(in.HWTimeNs)}, nil
 }
 
-// WriteSurface copies an NV12 surface image in.
-func (d *Device) WriteSurface(surface int, img []byte) error {
-	return d.surfaceIO(iocSurfaceWrite, "surface write", surface, img)
-}
-
-// ReadSurface copies an NV12 surface image out.
-func (d *Device) ReadSurface(surface int, img []byte) error {
-	return d.surfaceIO(iocSurfaceRead, "surface read", surface, img)
-}
-
-func (d *Device) surfaceIO(req uintptr, op string, surface int, img []byte) error {
-	if len(img) == 0 || len(img) != d.layout.SurfaceBytes {
-		return &Error{Op: op, Status: StatusInvalid, Err: errors.New("image size differs from surface_bytes")}
-	}
-	in := abiSurfaceIO{Data: uint64(uintptr(unsafe.Pointer(&img[0]))), Bytes: uint32(len(img)), Surface: uint32(surface)}
-	err := d.ioctl(req, unsafe.Pointer(&in))
-	runtime.KeepAlive(img)
-	return statusErr(op, err, in.Status, 0)
-}
-
 // Close ends the session.
 func (d *Device) Close() error { return d.f.Close() }

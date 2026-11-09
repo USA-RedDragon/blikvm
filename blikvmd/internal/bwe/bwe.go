@@ -161,9 +161,6 @@ func (c *Controller) Estimate() int { return int(c.est) }
 // Reason returns why the estimate last changed or holds.
 func (c *Controller) Reason() string { return c.reason }
 
-// Max returns the ceiling.
-func (c *Controller) Max() int { return c.cfg.Max }
-
 // SetMax changes the ceiling. A lower ceiling lowers the estimate at
 // once; a higher one lets it grow.
 func (c *Controller) SetMax(bps int) {
