@@ -6,7 +6,7 @@ blikvmd is a KVM-over-IP daemon for the BliKVM v4 (MangoPi MCore, Allwinner H616
 
 - Video: captures MJPEG from the HDMI capture chip (MacroSilicon MS2131, UVC) with native V4L2 mmap capture and sends the frames to browsers without re-encoding, as a multipart MJPEG stream and as single snapshots. The capture runs only while at least one viewer or snapshot request is active, and stops `video.idle_stop` after the last viewer leaves. Identical consecutive frames can be dropped to save bandwidth.
 - H.264 video: in addition to MJPEG (the "full quality" mode), blikvmd can encode the captured frames to H.264 with the H616 video engine and send them over a WebSocket for WebCodecs or over WebRTC. See [H.264 video](#h264-video).
-- Keyboard and mouse: creates a USB gadget through configfs with a boot keyboard, an absolute mouse, an optional relative mouse, and a mass storage function. The browser sends input over a WebSocket. Keys are mapped from `KeyboardEvent.code` to HID usages, so the result does not depend on the browser's keyboard layout. The host's Num, Caps and Scroll Lock LEDs are shown in the UI. Text can be typed into the host as keystrokes for the keyboard layout that the host uses (see [Paste](#paste)).
+- Keyboard and mouse: creates a USB gadget through configfs with a boot keyboard, an absolute mouse, an optional relative mouse, and a mass storage function. The browser sends input over a WebSocket. Keys are mapped from `KeyboardEvent.code` to HID usages, so the result does not depend on the browser's keyboard layout. The host's Num, Caps and Scroll Lock LEDs are shown in the UI. Text can be typed into the host as keystrokes for the keyboard layout that the host uses (see [Paste](#paste)). A key press, click or paste wakes a host that suspended USB (see [Remote wakeup](#remote-wakeup)).
 - Virtual media: stores images in a data directory. Upload, list, delete, and attach an image as a read-only CD-ROM or as a disk (read-only or read-write). Eject.
 - ATX: short press and long press of the power button, reset, and the power and disk LED state. The UI asks for confirmation before each press, and the API refuses requests without `"confirm": true`.
 - Front screen: shows host name, IP address, CPU temperature, uptime, load, memory, number of stream viewers, USB state, and the host power LED on the 240x240 panel. While no password is set it shows the setup view instead: the URL to open and the setup code, with a bar that shrinks until the code changes.
@@ -94,6 +94,7 @@ Important keys:
 | `hid.relative_mouse` | false | Add a relative mouse (uses the fourth IN endpoint) |
 | `hid.takeover` | true | Unbind another gadget from the UDC at start and rebind it at exit |
 | `hid.paste_layout` | `us` | Keyboard layout of the host, used to type pasted text. The paste dialog can choose another one |
+| `hid.remote_wakeup` | true | Declare USB remote wakeup and wake a sleeping host on input |
 | `atx.mode` | `enabled` | `enabled`, `dry-run` or `disabled` |
 | `screen.rotation` | 270 | Clockwise rotation of the panel image |
 | `screen.timeout`, `screen.brightness`, `screen.start_on` | `0s`, 100, true | Front screen off after this long without a button press, backlight percent, on at start |
@@ -116,7 +117,7 @@ To use your own certificate, upload it in Settings > Security (blikvmd checks th
 
 ## Running without root
 
-Run as root, `serve` creates the USB gadget at start and removes it at exit. Run as any other user, it attaches to a gadget that `blikvmd gadget-up -owner <user>` created as root, and leaves it in place at exit. `gadget-up` binds the gadget and gives the user the `/dev/hidg*` nodes and the mass storage `file`, `cdrom`, `ro` and `forced_eject` attributes. The other devices (`/dev/video*`, `/dev/fb0`, the gpio-keys input device, `/dev/gpiochip*` and the backlight attributes) and the state directory must also be accessible to that user; the BliKVM root filesystem does this in its `blikvmd-prepare` service. The only capability `serve` needs is `CAP_NET_BIND_SERVICE` for ports 80 and 443. When root runs `passwd`, the passwd file gets the owner of the state directory.
+Run as root, `serve` creates the USB gadget at start and removes it at exit. Run as any other user, it attaches to a gadget that `blikvmd gadget-up -owner <user>` created as root, and leaves it in place at exit. `gadget-up` binds the gadget and gives the user the `/dev/hidg*` nodes, the mass storage `file`, `cdrom`, `ro` and `forced_eject` attributes, and (with `hid.remote_wakeup`) the UDC attribute `/sys/class/udc/<udc>/srp` that signals remote wakeup. The other devices (`/dev/video*`, `/dev/fb0`, the gpio-keys input device, `/dev/gpiochip*` and the backlight attributes) and the state directory must also be accessible to that user; the BliKVM root filesystem does this in its `blikvmd-prepare` service. The only capability `serve` needs is `CAP_NET_BIND_SERVICE` for ports 80 and 443. When root runs `passwd`, the passwd file gets the owner of the state directory.
 
 ## USB gadget
 
@@ -130,6 +131,18 @@ The musb controller has 4 IN endpoints. blikvmd uses:
 | `mass_storage.disk` | 1 | 1 | One removable LUN |
 
 The serial number is derived from the SoC ID (`/sys/bus/nvmem/devices/sunxi-sid0/nvmem`), so it is stable per board. The gadget is created at start and removed at stop. If another gadget (for example the vendor's `g1`) holds the controller and `hid.takeover` is true, blikvmd unbinds it, and binds it again when blikvmd stops.
+
+### Remote wakeup
+
+With `hid.remote_wakeup` (the default) the configuration descriptor has the remote wakeup bit (`bmAttributes` 0xa0). A host that allows the device to wake it (Linux does this for keyboards by default; on Windows it is "Allow this device to wake the computer" in the Device Manager, and the firmware may need USB wake from S3 enabled) sends SET_FEATURE(DEVICE_REMOTE_WAKEUP) before it suspends the bus.
+
+- blikvmd watches `/sys/class/udc/<udc>/state`. The musb driver of Linux 7.3 does not set the state to `suspended` when the host suspends the bus; the kernel patch `0026-usb-musb-report-bus-suspend-in-the-gadget-state.patch` adds that, and leaves suspend after musb signaled remote wakeup.
+- While the host is asleep, the endpoints keep reports back (only the newest report of each endpoint is kept, because each report carries the full state). The first key press, mouse button press, wheel turn or paste writes `1` to `/sys/class/udc/<udc>/srp`. That calls `usb_gadget_wakeup()`, and musb drives resume signaling (POWER.RESUME for 2 ms) if the host enabled remote wakeup. Pointer motion alone does not wake the host.
+- The reports are written when the bus has been out of suspend for 50 ms, and keep their order (up to 16 per endpoint). If the host does not resume within 15 seconds, the wakeup fails, the keys and buttons are released, and the status says why. The next key press tries again.
+- After the signal the bus leaves suspend for a moment even when the host stays asleep (for example when its firmware does not wake from USB). A report written in that moment waits in the controller and reaches the host when it wakes for another reason; the 50 ms wait is there to avoid that, but it depends on the controller reporting the next suspend.
+- Without the kernel patch, a keyboard report that does not reach the host within 200 ms after a key press also starts a wakeup. musb signals resume only when the controller saw the bus suspend and the host enabled remote wakeup, so this does nothing on an active bus. Only the keyboard counts, because a host may not poll the mouse (Linux opens a mouse only while a program reads it).
+
+`/api/status` has `hid.bus`: `state` (the UDC state), `host_asleep`, `stalled` (reports do not reach the host although the state is not `suspended`), `remote_wakeup`, `wake` (`waking`, `woke` or `failed`), `wake_error` and `wake_at`. The UI shows "host asleep", "waking host..." and "wake failed" in the USB chip.
 
 ## HTTP endpoints
 
@@ -306,5 +319,4 @@ With `profile = "main"`, a second encoder makes Constrained Baseline (CAVLC) for
 
 - Audio (the MS2131 has a UAC audio interface; it is not used).
 - EDID control (UVC has none).
-- Waking the host from USB suspend (remote wakeup).
 - Roles or two-factor login.

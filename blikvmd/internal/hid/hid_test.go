@@ -229,6 +229,35 @@ func checkReports(t *testing.T, got, want [][]byte) {
 	}
 }
 
+type wakeCount struct{ n int }
+
+func (w *wakeCount) Wake() { w.n++ }
+
+func TestWakeAndResync(t *testing.T) {
+	kb, abs := &rec{}, &rec{}
+	c := NewController(kb, abs, nil, 0)
+	w := &wakeCount{}
+	c.SetWaker(w)
+	c.AbsMove(10, 20)
+	c.Key("KeyA", false)
+	if w.n != 0 {
+		t.Fatalf("motion or key release woke the host: %d", w.n)
+	}
+	c.Key("KeyA", true)
+	c.AbsButtons(1)
+	c.AbsButtons(0)
+	c.Wheel(1, 0)
+	if w.n != 3 {
+		t.Fatalf("%d wakeups, want 3", w.n)
+	}
+	kb.r, abs.r = nil, nil
+	if err := c.Resync(); err != nil {
+		t.Fatal(err)
+	}
+	checkReports(t, kb.r, [][]byte{{0, 0, 4, 0, 0, 0, 0, 0}})
+	checkReports(t, abs.r, [][]byte{{0, 10, 0, 20, 0, 0, 0}})
+}
+
 func TestPasteBusyAndCancel(t *testing.T) {
 	c := NewController(&rec{}, &rec{}, nil, 20*time.Millisecond)
 	us, _ := LayoutByID("us")

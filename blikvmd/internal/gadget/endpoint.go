@@ -17,10 +17,15 @@ import (
 
 // Endpoint writes reports to a /dev/hidgN node from a single goroutine.
 type Endpoint struct {
-	f      *os.File
-	ch     chan []byte
-	done   chan struct{}
-	log    *slog.Logger
+	f    *os.File
+	ch   chan []byte
+	done chan struct{}
+	log  *slog.Logger
+	bus  *Bus
+	// stalls is set on the keyboard: a host with a driver always polls
+	// it, while a mouse may not be polled at all (Linux opens a mouse
+	// only when something reads it), so only keyboard stalls count.
+	stalls bool
 	once   sync.Once
 	wg     sync.WaitGroup
 	drops  atomic.Uint64
@@ -28,12 +33,12 @@ type Endpoint struct {
 	ledMu  sync.Mutex
 }
 
-func openEndpoint(path string, readLEDs bool, log *slog.Logger) (*Endpoint, error) {
+func openEndpoint(path string, readLEDs bool, bus *Bus, log *slog.Logger) (*Endpoint, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
-	e := &Endpoint{f: f, ch: make(chan []byte, 16), done: make(chan struct{}), log: log}
+	e := &Endpoint{f: f, ch: make(chan []byte, 16), done: make(chan struct{}), log: log, bus: bus, stalls: readLEDs}
 	e.wg.Add(1)
 	go e.writer()
 	if readLEDs {
@@ -72,27 +77,84 @@ func (e *Endpoint) WriteReport(r []byte) error {
 // Drops returns how many reports could not be delivered.
 func (e *Endpoint) Drops() uint64 { return e.drops.Load() }
 
+// writeTimeout is how long one report may wait for the host. f_hid keeps
+// one report in flight, so a write waits until the host has read the
+// previous one.
+const writeTimeout = 200 * time.Millisecond
+
+// writer sends the queued reports in order. A report that does not reach
+// the host stays pending, and a newer report replaces it, because every
+// report carries the full state. While the bus is asleep (see Bus.Hold)
+// reports are held back instead of written; Bus.Wake lets them through.
+// During a wakeup reports keep their order and wait in the queue, so the
+// keys typed while the host wakes up arrive (up to the queue length).
 func (e *Endpoint) writer() {
 	defer e.wg.Done()
 	warned := false
+	var pending []byte
+	okRun, gen := 0, -1
+	var changed <-chan struct{}
 	for {
-		var b []byte
-		select {
-		case b = <-e.ch:
-		case <-e.done:
-			return
+		if e.bus != nil {
+			changed = e.bus.Changed()
+			if g := e.bus.sleepGeneration(); g != gen {
+				gen, okRun = g, 0
+			}
 		}
-		_ = e.f.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
-		_, err := e.f.Write(b)
-		if err != nil {
-			e.drops.Add(1)
-			if !warned {
-				e.log.Debug("hid write failed; is a host attached?", "err", err)
-				warned = true
+		if pending == nil {
+			select {
+			case pending = <-e.ch:
+			case <-e.done:
+				return
 			}
 			continue
 		}
-		warned = false
+		if e.bus != nil && e.bus.Hold() {
+			select {
+			case b := <-e.ch:
+				pending = b
+				e.drops.Add(1)
+			case <-changed:
+			case <-e.done:
+				return
+			}
+			continue
+		}
+		_ = e.f.SetWriteDeadline(time.Now().Add(writeTimeout))
+		_, err := e.f.Write(pending)
+		if err == nil {
+			pending = nil
+			warned = false
+			okRun++
+			if okRun >= 2 && e.bus != nil {
+				e.bus.deliveredReport()
+			}
+			continue
+		}
+		okRun = 0
+		if errors.Is(err, os.ErrDeadlineExceeded) && e.bus != nil && e.stalls {
+			e.bus.stalledReport()
+		}
+		if !warned {
+			e.log.Debug("hid write failed; is a host attached?", "err", err)
+			warned = true
+		}
+		var newer <-chan []byte
+		if e.bus == nil || !e.bus.waking() {
+			newer = e.ch
+		}
+		retry := time.NewTimer(writeTimeout)
+		select {
+		case b := <-newer:
+			pending = b
+			e.drops.Add(1)
+		case <-changed:
+		case <-retry.C:
+		case <-e.done:
+			retry.Stop()
+			return
+		}
+		retry.Stop()
 	}
 }
 

@@ -149,6 +149,9 @@ type HID struct {
 	// PasteLayout is the keyboard layout set on the host, used to turn
 	// pasted text into keystrokes. The paste dialog can override it.
 	PasteLayout string `toml:"paste_layout"`
+	// RemoteWakeup declares remote wakeup and lets key presses, clicks
+	// and pastes wake a host that suspended the USB bus.
+	RemoteWakeup bool `toml:"remote_wakeup"`
 }
 
 // MSD holds mass storage settings.
@@ -248,6 +251,7 @@ func Default() Config {
 			Takeover:     true,
 			PasteDelay:   Duration{20 * time.Millisecond},
 			PasteLayout:  hid.DefaultLayout,
+			RemoteWakeup: true,
 		},
 		MSD: MSD{Enabled: true},
 		ATX: ATX{

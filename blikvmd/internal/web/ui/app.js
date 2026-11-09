@@ -940,8 +940,30 @@ function fmtBytes(n) {
 function applyStatus(s) {
   status = s;
   const usb = s.hid.enabled ? (s.hid.usb || "?") : "off";
-  $("chip-usb").textContent = "USB " + usb;
-  chip("chip-usb", usb === "configured", usb !== "configured");
+  const bus = s.hid.bus;
+  let usbText = "USB " + usb, usbOK = usb === "configured", usbBad = usb !== "configured";
+  let usbTitle = "USB device state";
+  if (bus) {
+    if (bus.wake === "waking") {
+      usbText = "waking host...";
+      usbOK = usbBad = false;
+    } else if (bus.host_asleep) {
+      usbText = "host asleep";
+      usbOK = usbBad = false;
+      usbTitle = bus.remote_wakeup ? "The host suspended USB. A key press or click wakes it." : "The host suspended USB. Remote wakeup is off.";
+    } else if (bus.stalled) {
+      usbText = "USB host not reading";
+      usbOK = false;
+    }
+    if (bus.wake === "failed" && (bus.host_asleep || bus.stalled)) {
+      usbText += " (wake failed)";
+      usbBad = true;
+      usbTitle = bus.wake_error || usbTitle;
+    }
+  }
+  $("chip-usb").textContent = usbText;
+  $("chip-usb").title = usbTitle;
+  chip("chip-usb", usbOK, usbBad);
   applyLEDs(s.hid.leds || {});
   $("btn-rel").hidden = !s.hid.relative;
   if (s.atx) {

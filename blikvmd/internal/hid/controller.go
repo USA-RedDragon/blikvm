@@ -27,6 +27,11 @@ func ParseLEDs(b byte) LEDs {
 	return LEDs{Num: b&LEDNumLock != 0, Caps: b&LEDCapsLock != 0, Scroll: b&LEDScrollLock != 0}
 }
 
+// Waker wakes a host that suspended the USB bus. Wake must return at once.
+type Waker interface {
+	Wake()
+}
+
 // ErrPasteBusy is returned when a paste is already running.
 var ErrPasteBusy = errors.New("a paste is already running")
 
@@ -34,12 +39,14 @@ var ErrPasteBusy = errors.New("a paste is already running")
 type Controller struct {
 	kbdW, absW, relW ReportWriter
 	pasteDelay       time.Duration
+	waker            Waker
 
 	mu      sync.Mutex
 	kbd     Keyboard
 	absBtn  byte
 	absX    int
 	absY    int
+	absSeen bool
 	relBtn  byte
 	pasting bool
 
@@ -51,6 +58,18 @@ type Controller struct {
 // NewController returns a controller. relW may be nil.
 func NewController(kbd, abs, rel ReportWriter, pasteDelay time.Duration) *Controller {
 	return &Controller{kbdW: kbd, absW: abs, relW: rel, pasteDelay: pasteDelay, ledSubs: map[chan LEDs]struct{}{}}
+}
+
+// SetWaker sets what wakes a sleeping host. Key presses, button presses,
+// wheel turns and pastes call it, never with the controller lock held;
+// pointer motion does not, so that moving the pointer over the video does
+// not wake the host. Call it before the controller is used.
+func (c *Controller) SetWaker(w Waker) { c.waker = w }
+
+func (c *Controller) wake() {
+	if c.waker != nil {
+		c.waker.Wake()
+	}
 }
 
 // HasRelative reports whether a relative mouse is configured.
@@ -66,6 +85,9 @@ func (c *Controller) Key(code string, down bool) error {
 	u, ok := Usage(code)
 	if !ok {
 		return nil
+	}
+	if down {
+		c.wake()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -85,7 +107,7 @@ func (c *Controller) Key(code string, down bool) error {
 func (c *Controller) AbsMove(x, y int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.absX, c.absY = x, y
+	c.absX, c.absY, c.absSeen = x, y, true
 	r := AbsReport(c.absBtn, x, y, 0, 0)
 	return c.absW.WriteReport(r[:])
 }
@@ -93,17 +115,24 @@ func (c *Controller) AbsMove(x, y int) error {
 // AbsButtons sets the absolute pointer buttons at the current position.
 func (c *Controller) AbsButtons(b byte) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if b == c.absBtn {
+		c.mu.Unlock()
 		return nil
 	}
+	pressed := b&^c.absBtn != 0
 	c.absBtn = b
 	r := AbsReport(b, c.absX, c.absY, 0, 0)
-	return c.absW.WriteReport(r[:])
+	err := c.absW.WriteReport(r[:])
+	c.mu.Unlock()
+	if pressed {
+		c.wake()
+	}
+	return err
 }
 
 // Wheel scrolls by dy (positive is up) and dx (positive is right).
 func (c *Controller) Wheel(dy, dx int) error {
+	c.wake()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	r := AbsReport(c.absBtn, c.absX, c.absY, dy, dx)
@@ -116,6 +145,9 @@ func (c *Controller) RelMove(dx, dy int, buttons byte) error {
 		return nil
 	}
 	c.mu.Lock()
+	if buttons&^c.relBtn != 0 {
+		defer c.wake()
+	}
 	defer c.mu.Unlock()
 	c.relBtn = buttons
 	for first := true; first || dx != 0 || dy != 0; first = false {
@@ -151,6 +183,25 @@ func (c *Controller) ReleaseAll() error {
 	return errors.Join(errs...)
 }
 
+// Resync sends the current state of the keyboard and the pointers again,
+// without wheel motion. Call it when the host resumes the bus, so that a
+// report that waited in the controller during sleep is followed by the
+// current state.
+func (c *Controller) Resync() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	errs := []error{c.sendKbd()}
+	if c.absSeen || c.absBtn != 0 {
+		r := AbsReport(c.absBtn, c.absX, c.absY, 0, 0)
+		errs = append(errs, c.absW.WriteReport(r[:]))
+	}
+	if c.relW != nil {
+		r := RelReport(c.relBtn, 0, 0, 0, 0)
+		errs = append(errs, c.relW.WriteReport(r[:]))
+	}
+	return errors.Join(errs...)
+}
+
 // MaxPaste is the largest text Paste accepts, in bytes.
 const MaxPaste = 64 << 10
 
@@ -168,6 +219,7 @@ func (c *Controller) Paste(ctx context.Context, text string, l *Layout) (int, er
 	}
 	c.pasting = true
 	c.mu.Unlock()
+	c.wake()
 	defer func() {
 		c.mu.Lock()
 		c.pasting = false

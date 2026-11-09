@@ -14,6 +14,7 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/auth"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/stream"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/tlscert"
@@ -50,6 +51,22 @@ func (d *demoCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
 }
 
 func (d *demoCap) Close() error { return nil }
+
+// demoBus cycles the USB bus through awake, asleep, waking and a failed
+// wakeup, 10 seconds each, so the UI states can be checked.
+func demoBus() hid.BusStatus {
+	st := hid.BusStatus{State: "configured", RemoteWakeup: true}
+	switch time.Now().Unix() / 10 % 4 {
+	case 1:
+		st.State, st.HostAsleep = "suspended", true
+	case 2:
+		st.State, st.HostAsleep, st.Wake = "suspended", true, hid.WakeActive
+	case 3:
+		st.State, st.HostAsleep, st.Wake = "suspended", true, hid.WakeFailed
+		st.WakeError = "the host did not resume within 15s; check that it allows this device to wake it"
+	}
+	return st
+}
 
 // originToHTTPS lets the demo run on plain http://localhost: the server
 // accepts only HTTPS origins.
@@ -94,6 +111,8 @@ func TestUIDemo(t *testing.T) {
 		Video: broker, VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 320, Height: 180, FPS: 30} },
 		Version: "demo", H264: hub, RTC: r, H264Preset: "default", H264Profile: "main", H264StartBitrate: 20_000_000,
 		H264Presets: map[string]int{"default": 50_000_000, "low": 8_000_000, "high": 20_000_000}, H264FrameTransfer: 8 * time.Millisecond,
+		HID: hid.NewController(&rec{}, &rec{}, nil, 0), USBState: func() string { return "configured" },
+		USBBus: demoBus, PasteLayout: "de",
 	})
 	defer s.Close()
 	t.Logf("serving the UI demo on http://%s/ (admin / demo-password)", addr)

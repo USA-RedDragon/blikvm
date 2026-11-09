@@ -99,6 +99,7 @@ func newEnv(t *testing.T, withPassword bool) *env {
 		Video:     stream.NewBroker(func() (stream.Capturer, error) { return fakeCap{}, nil }, 0, 50*time.Millisecond, quiet),
 		VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 1920, Height: 1080, FPS: 30} },
 		HID:       hid.NewController(e.kbd, &rec{}, nil, 0), USBState: func() string { return "configured" },
+		USBBus:      func() hid.BusStatus { return hid.BusStatus{State: "suspended", HostAsleep: true, RemoteWakeup: true} },
 		PasteLayout: "de",
 		MSD:         store, ATX: a, Version: "test",
 	})
@@ -625,6 +626,10 @@ func TestPasteLayouts(t *testing.T) {
 	resp, m = e.do(t, "POST", "/api/hid/paste", csrf, map[string]any{"text": "a€", "layout": "us", "skip_unsupported": true}, nil)
 	if resp.StatusCode != 202 || fmt.Sprint(m["skipped"]) != "[€]" {
 		t.Fatalf("skip %d %v", resp.StatusCode, m)
+	}
+	st := e.s.status()
+	if st.HID.Bus == nil || !st.HID.Bus.HostAsleep {
+		t.Fatalf("status bus %+v", st.HID.Bus)
 	}
 }
 

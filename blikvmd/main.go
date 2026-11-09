@@ -106,6 +106,7 @@ func gadgetOptions(c config.Config) gadget.Options {
 		Name: c.HID.Gadget, UDC: c.HID.UDC, VendorID: c.HID.VendorID, ProductID: c.HID.ProductID,
 		Manufacturer: c.HID.Manufacturer, Product: c.HID.Product, Serial: c.HID.Serial,
 		RelativeMouse: c.HID.RelativeMouse, MassStorage: c.MSD.Enabled, Takeover: c.HID.Takeover,
+		RemoteWakeup: c.HID.RemoteWakeup,
 	}
 }
 
@@ -330,6 +331,9 @@ func serve(args []string) error {
 			}
 			ctrl = hid.NewController(g.Keyboard, g.AbsMouse, rel, c.HID.PasteDelay.Duration)
 			g.Keyboard.OnOutput(func(b byte) { ctrl.SetLEDs(hid.ParseLEDs(b)) })
+			ctrl.SetWaker(g.Bus)
+			g.Bus.OnResume(func() { _ = ctrl.Resync() })
+			g.Bus.OnWakeFailed(func() { _ = ctrl.ReleaseAll() })
 		}
 	}
 
@@ -360,6 +364,10 @@ func serve(args []string) error {
 			return "unavailable"
 		}
 		return g.State()
+	}
+	var usbBus func() hid.BusStatus
+	if g != nil {
+		usbBus = g.Bus.Status
 	}
 
 	var scrRef atomic.Pointer[screen.Screen]
@@ -496,7 +504,7 @@ func serve(args []string) error {
 		SettingsFile: config.SettingsFile, Sessions: sessions,
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow.Duration, c.Auth.LoginLockout.Duration),
 		SessionMax: c.Auth.SessionMax.Duration, Video: broker, VideoInfo: func() web.VideoInfo { vinfoMu.Lock(); defer vinfoMu.Unlock(); return vinfo },
-		HID: ctrl, USBState: usbState, PasteLayout: c.HID.PasteLayout, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
+		HID: ctrl, USBState: usbState, USBBus: usbBus, PasteLayout: c.HID.PasteLayout, MSD: store, ATX: atxCtl, Sys: sys, Version: version,
 		H264: hub, H264Baseline: enc.baseline, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
 		H264Profile: c.Video.H264.Profile, H264StartBitrate: c.Video.H264.StartRate * 1000,
 		H264FrameTransfer: c.Video.H264.FrameTransfer.Duration, RTC: rtcSrv,

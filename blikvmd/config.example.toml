@@ -124,6 +124,9 @@ paste_delay = "20ms"
 # uk, de, de-ch, fr, fr-ch, be, it, es, pt, br, se, no, dk, fi, nl, pl, cz,
 # hu, ru, jp, dvorak or colemak. The paste dialog can choose another one.
 paste_layout = "us"
+# Declare USB remote wakeup, and let a key press, click or paste wake a
+# host that suspended the bus (sleep or selective suspend).
+remote_wakeup = true
 
 [msd]
 enabled = true

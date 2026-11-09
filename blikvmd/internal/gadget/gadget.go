@@ -35,6 +35,9 @@ type Options struct {
 	RelativeMouse bool
 	MassStorage   bool
 	Takeover      bool
+	// RemoteWakeup declares remote wakeup in the configuration
+	// descriptor and lets input wake a host that suspended the bus.
+	RemoteWakeup bool
 }
 
 // Gadget is a bound configfs gadget.
@@ -52,6 +55,8 @@ type Gadget struct {
 	AbsMouse *Endpoint
 	RelMouse *Endpoint
 	Lun      *Lun
+	// Bus watches the UDC state and wakes a suspended host.
+	Bus *Bus
 }
 
 type function struct {
@@ -156,6 +161,14 @@ func Prepare(o Options, uid, gid int, log *slog.Logger) error {
 		}
 		if err := os.Chmod(p, 0o660); err != nil {
 			return fmt.Errorf("chmod %s: %w", p, err)
+		}
+	}
+	if o.RemoteWakeup {
+		// Writing 1 to srp signals remote wakeup. It is write-only for
+		// its owner; the UDC device and its owner stay until reboot.
+		srp := filepath.Join("/sys/class/udc", g.udc, "srp")
+		if err := os.Chown(srp, uid, gid); err != nil {
+			log.Warn("remote wakeup will not work", "err", err)
 		}
 	}
 	log.Info("usb gadget prepared", "udc", g.udc, "serial", g.opts.Serial, "uid", uid, "gid", gid)
@@ -355,7 +368,11 @@ func (g *Gadget) create() error {
 	if err := writeAttr(filepath.Join(cfg, "MaxPower"), "100"); err != nil {
 		return err
 	}
-	if err := writeAttr(filepath.Join(cfg, "bmAttributes"), "0x80"); err != nil {
+	attrs := "0x80"
+	if o.RemoteWakeup {
+		attrs = "0xa0"
+	}
+	if err := writeAttr(filepath.Join(cfg, "bmAttributes"), attrs); err != nil {
 		return err
 	}
 	for _, f := range g.functions() {
@@ -406,12 +423,14 @@ func (g *Gadget) devNode(fn string) (string, error) {
 }
 
 func (g *Gadget) openEndpoints() error {
+	g.Bus = newBus(g.udc, g.opts.RemoteWakeup, g.log)
+	g.Bus.start()
 	open := func(fn string, readLEDs bool) (*Endpoint, error) {
 		p, err := g.devNode(fn)
 		if err != nil {
 			return nil, err
 		}
-		return openEndpoint(p, readLEDs, g.log.With("hid", fn))
+		return openEndpoint(p, readLEDs, g.Bus, g.log.With("hid", fn))
 	}
 	var err error
 	if g.Keyboard, err = open("hid.keyboard", true); err != nil {
@@ -475,6 +494,9 @@ func (g *Gadget) Close() error {
 		if e != nil {
 			e.Close()
 		}
+	}
+	if g.Bus != nil {
+		g.Bus.stop()
 	}
 	if g.Lun != nil {
 		_ = g.Lun.Eject()

@@ -89,6 +89,8 @@ type Deps struct {
 	H264FrameTransfer time.Duration
 	// RTC is the WebRTC server; nil disables WebRTC.
 	RTC *rtc.Server
+	// USBBus reports host sleep and remote wakeup; nil leaves it out.
+	USBBus func() hid.BusStatus
 	// PasteLayout is the default target keyboard layout of a paste.
 	PasteLayout string
 }
@@ -402,11 +404,12 @@ type videoStatus struct {
 }
 
 type hidStatus struct {
-	Enabled  bool     `json:"enabled"`
-	USB      string   `json:"usb"`
-	LEDs     hid.LEDs `json:"leds"`
-	Relative bool     `json:"relative"`
-	Pasting  bool     `json:"pasting"`
+	Enabled  bool           `json:"enabled"`
+	USB      string         `json:"usb"`
+	Bus      *hid.BusStatus `json:"bus,omitempty"`
+	LEDs     hid.LEDs       `json:"leds"`
+	Relative bool           `json:"relative"`
+	Pasting  bool           `json:"pasting"`
 }
 
 type msdStatus struct {
@@ -436,6 +439,10 @@ func (s *Server) status() Status {
 		st.HID = hidStatus{Enabled: true, LEDs: s.d.HID.LEDs(), Relative: s.d.HID.HasRelative()}
 		if s.d.USBState != nil {
 			st.HID.USB = s.d.USBState()
+		}
+		if s.d.USBBus != nil {
+			b := s.d.USBBus()
+			st.HID.Bus = &b
 		}
 		s.pasteMu.Lock()
 		st.HID.Pasting = s.pasteEnd != nil
