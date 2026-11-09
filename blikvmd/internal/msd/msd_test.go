@@ -25,8 +25,18 @@ func (f *fakeLun) Attach(p string, cdrom, ro bool) error {
 func (f *fakeLun) Eject() error { f.file = ""; f.ejects++; return nil }
 
 func TestStore(t *testing.T) {
+	s, lun, dir := newStore(t)
+	checkUploads(t, s, dir)
+	checkAttach(t, s, lun, dir)
+}
+
+// newStore returns a store on a new directory that held a stale upload.
+func newStore(t *testing.T) (*Store, *fakeLun, string) {
+	t.Helper()
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, ".upload-stale"), []byte("x"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, ".upload-stale"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	lun := &fakeLun{file: "/old"}
 	s, err := New(dir, lun)
 	if err != nil {
@@ -38,6 +48,11 @@ func TestStore(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ".upload-stale")); err == nil {
 		t.Fatal("stale upload kept")
 	}
+	return s, lun, dir
+}
+
+func checkUploads(t *testing.T, s *Store, dir string) {
+	t.Helper()
 	if n, err := s.Upload("debian.iso", strings.NewReader("isodata"), 7); err != nil || n != 7 {
 		t.Fatal(n, err)
 	}
@@ -68,6 +83,10 @@ func TestStore(t *testing.T) {
 	if len(imgs) != 1 || imgs[0].Name != "debian.iso" || imgs[0].Size != 7 {
 		t.Fatalf("list %+v", imgs)
 	}
+}
+
+func checkAttach(t *testing.T, s *Store, lun *fakeLun, dir string) {
+	t.Helper()
 	if err := s.Attach("debian.iso", CDROM, false); err != nil {
 		t.Fatal(err)
 	}

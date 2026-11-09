@@ -139,7 +139,7 @@ func (s *Store) Free() uint64 {
 	if unix.Statfs(s.dir, &st) != nil {
 		return 0
 	}
-	return st.Bavail * uint64(st.Bsize)
+	return st.Bavail * uint64(st.Bsize) //nolint:gosec // the block size of a real file system is positive
 }
 
 // State returns the full state.
@@ -188,6 +188,7 @@ func (s *Store) Upload(name string, r io.Reader, size int64) (int64, error) {
 	if size < 0 {
 		return 0, ErrNoLength
 	}
+	usize := uint64(size) //nolint:gosec // size >= 0, checked above
 	final := filepath.Join(s.dir, name)
 	s.mu.Lock()
 	if s.uploading[name] {
@@ -198,17 +199,17 @@ func (s *Store) Upload(name string, r io.Reader, size int64) (int64, error) {
 		s.mu.Unlock()
 		return 0, ErrExists
 	}
-	if free := s.Free(); free < s.reserved || uint64(size)+Headroom > free-s.reserved {
+	if free := s.Free(); free < s.reserved || usize+Headroom > free-s.reserved {
 		s.mu.Unlock()
 		return 0, ErrNoSpace
 	}
 	s.uploading[name] = true
-	s.reserved += uint64(size)
+	s.reserved += usize
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.uploading, name)
-		s.reserved -= uint64(size)
+		s.reserved -= usize
 		s.mu.Unlock()
 	}()
 
