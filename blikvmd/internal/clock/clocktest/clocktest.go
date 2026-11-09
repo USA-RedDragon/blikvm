@@ -22,6 +22,6 @@ func StepWall(t time.Time, d time.Duration) time.Time {
 	if p.wall&(1<<63) == 0 || d%time.Second != 0 {
 		panic("StepWall needs a monotonic reading and whole seconds")
 	}
-	p.wall = uint64(int64(p.wall) + int64(d/time.Second)<<30)
+	p.wall = uint64(int64(p.wall) + int64(d/time.Second)<<30) //nolint:gosec // wrapping add on the raw wall bits; d moves only the seconds field
 	return t
 }

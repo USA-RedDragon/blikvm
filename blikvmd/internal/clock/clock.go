@@ -8,6 +8,7 @@ package clock
 
 import "time"
 
+//nolint:gochecknoglobals // the process time base is fixed once at start
 var (
 	epoch     = time.Now()
 	epochNano = epoch.UnixNano()
