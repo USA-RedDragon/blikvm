@@ -41,6 +41,8 @@ func (t FrameType) String() string {
 		return "idr"
 	case Skip:
 		return "skip"
+	case P:
+		return "p"
 	}
 	return "p"
 }
@@ -276,6 +278,8 @@ func (c *Controller) learn(d Decision, bits int) {
 		} else {
 			c.cP = 0.5*c.cP + 0.5*cx
 		}
+	case Skip:
+		// Commit does not learn from skipped frames.
 	}
 }
 
@@ -338,6 +342,7 @@ func (c *Controller) Commit(d Decision, bits int) {
 		c.haveRef = true
 		c.wantIDR = false
 		c.lastIDR = c.now
+	case P:
 	}
 	c.learn(d, bits)
 	c.qp = d.QP
