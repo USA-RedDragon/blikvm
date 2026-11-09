@@ -151,7 +151,6 @@ type Hub struct {
 	mu        sync.Mutex
 	listeners map[*Listener]struct{}
 	running   bool
-	src       Source
 	stats     Stats
 	window    []sample
 	now       func() time.Time
