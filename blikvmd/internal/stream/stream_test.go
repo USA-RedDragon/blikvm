@@ -45,7 +45,8 @@ func (f *fakeCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
 }
 func (f *fakeCap) Close() error { f.closed.Add(1); return nil }
 
-var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
+// quiet() returns a logger that discards everything.
+func quiet() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func TestTrim(t *testing.T) {
 	j := jpeg(1, 100)
@@ -99,7 +100,7 @@ func TestBrokerLifecycle(t *testing.T) {
 		opens.Add(1)
 		return &fakeCap{frames: [][]byte{jpeg(1, 64), jpeg(2, 64)}, closed: &closes}, nil
 	}
-	b := NewBroker(open, 0, 50*time.Millisecond, quiet)
+	b := NewBroker(open, 0, 50*time.Millisecond, quiet())
 	time.Sleep(20 * time.Millisecond)
 	if opens.Load() != 0 {
 		t.Fatal("capture started without viewers")
@@ -139,7 +140,7 @@ func TestDropSame(t *testing.T) {
 	open := func() (Capturer, error) {
 		return &fakeCap{frames: [][]byte{same}, closed: &closes}, nil
 	}
-	b := NewBroker(open, 5, time.Second, quiet)
+	b := NewBroker(open, 5, time.Second, quiet())
 	s := b.Subscribe()
 	defer s.Close()
 	var seqs []uint64
@@ -170,7 +171,7 @@ func TestOpenErrorRetries(t *testing.T) {
 		}
 		return &fakeCap{frames: [][]byte{jpeg(1, 64)}, closed: &closes}, nil
 	}
-	b := NewBroker(open, 0, time.Second, quiet)
+	b := NewBroker(open, 0, time.Second, quiet())
 	s := b.Subscribe()
 	defer s.Close()
 	select {
@@ -185,10 +186,14 @@ func TestServeHTTP(t *testing.T) {
 	open := func() (Capturer, error) {
 		return &fakeCap{frames: [][]byte{jpeg(1, 64), jpeg(2, 80)}, closed: &closes}, nil
 	}
-	b := NewBroker(open, 0, 50*time.Millisecond, quiet)
+	b := NewBroker(open, 0, 50*time.Millisecond, quiet())
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { Serve(r.Context(), w, b) }))
 	defer srv.Close()
-	resp, err := http.Get(srv.URL)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +227,7 @@ func TestFrameTimeIsCaptureTime(t *testing.T) {
 	var closes atomic.Int32
 	b := NewBroker(func() (Capturer, error) {
 		return &fakeCap{frames: [][]byte{jpeg(1, 64), jpeg(2, 64)}, closed: &closes}, nil
-	}, 0, time.Second, quiet)
+	}, 0, time.Second, quiet())
 	s := b.Subscribe()
 	defer s.Close()
 	f := <-s.C()
@@ -241,7 +246,7 @@ func TestFrameTimeIsCaptureTime(t *testing.T) {
 func TestKeepAliveWithIdenticalFrames(t *testing.T) {
 	var closes atomic.Int32
 	same := jpeg(7, 64)
-	b := NewBroker(func() (Capturer, error) { return &fakeCap{frames: [][]byte{same}, closed: &closes}, nil }, 1000000, time.Second, quiet)
+	b := NewBroker(func() (Capturer, error) { return &fakeCap{frames: [][]byte{same}, closed: &closes}, nil }, 1000000, time.Second, quiet())
 	s := b.Subscribe()
 	defer s.Close()
 	<-s.C()
@@ -275,7 +280,7 @@ func (p *pacedCap) Close() error { return nil }
 
 func TestMaxFPS(t *testing.T) {
 	for _, c := range []struct{ fps, want int }{{25, 25}, {30, 30}, {0, 50}} {
-		b := NewBroker(func() (Capturer, error) { return &pacedCap{period: 20 * time.Millisecond}, nil }, 0, time.Second, quiet)
+		b := NewBroker(func() (Capturer, error) { return &pacedCap{period: 20 * time.Millisecond}, nil }, 0, time.Second, quiet())
 		b.SetMaxFPS(c.fps)
 		s := b.Subscribe()
 		<-s.C()
@@ -311,7 +316,7 @@ func TestPacedChangeNotLostToDedupe(t *testing.T) {
 	var closes atomic.Int32
 	a, b2 := jpeg(1, 64), jpeg(2, 64)
 	frames := [][]byte{a, b2, b2, b2, b2, b2, b2, b2}
-	br := NewBroker(func() (Capturer, error) { return &fakeCap{frames: frames, closed: &closes}, nil }, 1000, time.Second, quiet)
+	br := NewBroker(func() (Capturer, error) { return &fakeCap{frames: frames, closed: &closes}, nil }, 1000, time.Second, quiet())
 	br.SetMaxFPS(100)
 	s := br.Subscribe()
 	defer s.Close()
@@ -331,8 +336,8 @@ func TestSubscribeAllGetsDuplicates(t *testing.T) {
 	var closed atomic.Int32
 	a, b := jpeg(1, 50), jpeg(2, 50)
 	frames := [][]byte{a, a, a, a, b, b, b, b}
-	cap := &fakeCap{frames: frames, closed: &closed}
-	br := NewBroker(func() (Capturer, error) { return cap, nil }, 100, time.Second, quiet)
+	fc := &fakeCap{frames: frames, closed: &closed}
+	br := NewBroker(func() (Capturer, error) { return fc, nil }, 100, time.Second, quiet())
 	all := br.SubscribeAll()
 	defer all.Close()
 	if br.Viewers() != 0 {
@@ -370,7 +375,7 @@ func TestOfferKeepsChange(t *testing.T) {
 }
 
 func TestSubscribeAllIsPaced(t *testing.T) {
-	b := NewBroker(func() (Capturer, error) { return &pacedCap{period: 20 * time.Millisecond}, nil }, 30, time.Second, quiet)
+	b := NewBroker(func() (Capturer, error) { return &pacedCap{period: 20 * time.Millisecond}, nil }, 30, time.Second, quiet())
 	b.SetMaxFPS(25)
 	s := b.SubscribeAll()
 	defer s.Close()
@@ -407,7 +412,7 @@ func (p *sameCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
 // fps with 25 fps pacing, SubscribeAll gets about 25 frames a second, not
 // every captured duplicate.
 func TestSubscribeAllDuplicatesArePaced(t *testing.T) {
-	b := NewBroker(func() (Capturer, error) { return &sameCap{pacedCap{period: 20 * time.Millisecond}}, nil }, 1000, time.Second, quiet)
+	b := NewBroker(func() (Capturer, error) { return &sameCap{pacedCap{period: 20 * time.Millisecond}}, nil }, 1000, time.Second, quiet())
 	b.SetMaxFPS(25)
 	s := b.SubscribeAll()
 	defer s.Close()
@@ -454,11 +459,11 @@ func (s *scriptCap) Close() error { return nil }
 
 // TestSubscribeAllGetsLastChange: a change that comes right after a
 // duplicate took the encoder's slot, as the last frame before the capture
-// goes quiet, still reaches SubscribeAll at once and marked as changed.
+// goes quiet(), still reaches SubscribeAll at once and marked as changed.
 func TestSubscribeAllGetsLastChange(t *testing.T) {
 	a, b := jpeg(1, 64), jpeg(2, 64)
 	frames := [][]byte{a, a, a, a, a, b}
-	br := NewBroker(func() (Capturer, error) { return &scriptCap{frames: frames, period: 10 * time.Millisecond}, nil }, 1000, time.Second, quiet)
+	br := NewBroker(func() (Capturer, error) { return &scriptCap{frames: frames, period: 10 * time.Millisecond}, nil }, 1000, time.Second, quiet())
 	br.SetMaxFPS(25)
 	s := br.SubscribeAll()
 	defer s.Close()
@@ -482,7 +487,7 @@ func TestSubscribeAllGetsLastChange(t *testing.T) {
 // capture paced to 25 fps, the stats report the rate MJPEG viewers would
 // get, 25 frames of 64 bytes a second.
 func TestSentBitrateWithoutViewers(t *testing.T) {
-	b := NewBroker(func() (Capturer, error) { return &pacedCap{period: 20 * time.Millisecond}, nil }, 30, time.Second, quiet)
+	b := NewBroker(func() (Capturer, error) { return &pacedCap{period: 20 * time.Millisecond}, nil }, 30, time.Second, quiet())
 	b.SetMaxFPS(25)
 	s := b.SubscribeAll()
 	defer s.Close()
