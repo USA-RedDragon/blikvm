@@ -319,7 +319,7 @@ func (h *Helper) setSSH(ctx context.Context, a SetSSHArgs) (func(), error) {
 	}, nil
 }
 
-func (h *Helper) writeKeys(keys []sshkeys.Key) error {
+func (h *Helper) writeKeys(keys []sshkeys.Key, kept []string) error {
 	f, err := h.keysFile()
 	if err != nil {
 		return err
@@ -327,7 +327,7 @@ func (h *Helper) writeKeys(keys []sshkeys.Key) error {
 	if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
 		return err
 	}
-	return h.writeFile(f, sshkeys.Format(keys), 0o644, 0, 0)
+	return h.writeFile(f, sshkeys.Format(keys, kept), 0o644, 0, 0)
 }
 
 func (h *Helper) addKey(ctx context.Context, a AddKeyArgs) error {
@@ -342,7 +342,7 @@ func (h *Helper) addKey(ctx context.Context, a AddKeyArgs) error {
 	if err != nil {
 		return err
 	}
-	keys, _, err := sshkeys.Read(f)
+	keys, kept, err := sshkeys.ReadKept(f)
 	if err != nil {
 		return err
 	}
@@ -350,7 +350,7 @@ func (h *Helper) addKey(ctx context.Context, a AddKeyArgs) error {
 		return invalid(err)
 	}
 	h.log.Warn("ssh key added", "fingerprint", k.Fingerprint, "type", k.Type, "comment", k.Comment)
-	return h.writeKeys(keys)
+	return h.writeKeys(keys, kept)
 }
 
 func (h *Helper) removeKey(ctx context.Context, a RemoveKeyArgs) error {
@@ -361,7 +361,7 @@ func (h *Helper) removeKey(ctx context.Context, a RemoveKeyArgs) error {
 	if err != nil {
 		return err
 	}
-	keys, _, err := sshkeys.Read(f)
+	keys, kept, err := sshkeys.ReadKept(f)
 	if err != nil {
 		return err
 	}
@@ -369,7 +369,7 @@ func (h *Helper) removeKey(ctx context.Context, a RemoveKeyArgs) error {
 		return opError{CodeNotFound, err}
 	}
 	h.log.Warn("ssh key removed", "fingerprint", a.Fingerprint)
-	return h.writeKeys(keys)
+	return h.writeKeys(keys, kept)
 }
 
 // ImportKeys adds the valid keys from an authorized_keys file, for example
@@ -392,7 +392,7 @@ func (h *Helper) ImportKeys(path string) (added, bad int, err error) {
 	if err != nil {
 		return 0, bad, err
 	}
-	keys, _, err := sshkeys.Read(f)
+	keys, kept, err := sshkeys.ReadKept(f)
 	if err != nil {
 		return 0, bad, err
 	}
@@ -404,7 +404,7 @@ func (h *Helper) ImportKeys(path string) (added, bad int, err error) {
 		}
 	}
 	if added > 0 {
-		err = h.writeKeys(keys)
+		err = h.writeKeys(keys, kept)
 	}
 	return added, bad, err
 }

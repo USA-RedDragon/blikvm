@@ -2,7 +2,6 @@
 package sshkeys
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/rsa"
 	"errors"
@@ -100,33 +99,63 @@ func Parse(line string) (Key, error) {
 	return k, nil
 }
 
-// Read reads a file. Lines that do not parse are dropped and reported in bad.
+// Read reads a file. Lines that do not parse are reported in bad.
 func Read(path string) (keys []Key, bad int, err error) {
+	keys, kept, err := ReadKept(path)
+	for _, l := range kept {
+		if !strings.HasPrefix(l, keptPrefix) {
+			bad++
+		}
+	}
+	return keys, bad, err
+}
+
+// ReadKept reads a file for a rewrite. kept holds the lines that do not
+// parse, for Format to keep as comments.
+func ReadKept(path string) (keys []Key, kept []string, err error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, 0, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
-	keys, bad = ParseAll(b)
-	return keys, bad, nil
+	keys, kept = parse(b)
+	return keys, kept, nil
 }
 
 // ParseAll parses every line of an authorized_keys file, skipping blank
 // lines and comments. Duplicates are dropped.
 func ParseAll(b []byte) (keys []Key, bad int) {
+	keys, kept := parse(b)
+	for _, l := range kept {
+		if !strings.HasPrefix(l, keptPrefix) {
+			bad++
+		}
+	}
+	return keys, bad
+}
+
+// keptPrefix starts a line that Format kept as a comment because it does
+// not parse, for example a key with options added by hand.
+const keptPrefix = "# blikvmd cannot use this line: "
+
+// parse returns the keys of b and the lines that do not parse, with the
+// lines kept by an earlier Format. Lines of any length are read.
+func parse(b []byte) (keys []Key, kept []string) {
 	seen := map[string]bool{}
-	sc := bufio.NewScanner(bytes.NewReader(b))
-	sc.Buffer(make([]byte, 64<<10), 64<<10)
-	for sc.Scan() {
-		l := strings.TrimSpace(sc.Text())
+	for _, raw := range bytes.Split(b, []byte("\n")) {
+		l := strings.TrimSpace(string(raw))
+		if strings.HasPrefix(l, keptPrefix) {
+			kept = append(kept, l)
+			continue
+		}
 		if l == "" || strings.HasPrefix(l, "#") {
 			continue
 		}
 		k, err := Parse(l)
 		if err != nil {
-			bad++
+			kept = append(kept, l)
 			continue
 		}
 		if !seen[k.Fingerprint] {
@@ -134,15 +163,24 @@ func ParseAll(b []byte) (keys []Key, bad int) {
 			keys = append(keys, k)
 		}
 	}
-	return keys, bad
+	return keys, kept
 }
 
-// Format returns the file content for keys.
-func Format(keys []Key) []byte {
+// Format returns the file content for keys. The kept lines from ReadKept
+// follow as comments, so a rewrite does not lose a line that blikvmd
+// cannot read, and does not make it work either.
+func Format(keys []Key, kept []string) []byte {
 	var b bytes.Buffer
 	b.WriteString("# Managed by blikvmd (Settings > SSH keys). Edits here are kept but reformatted.\n")
 	for _, k := range keys {
 		b.WriteString(k.line)
+		b.WriteByte('\n')
+	}
+	for _, l := range kept {
+		if !strings.HasPrefix(l, keptPrefix) {
+			l = keptPrefix + l
+		}
+		b.WriteString(l)
 		b.WriteByte('\n')
 	}
 	return b.Bytes()

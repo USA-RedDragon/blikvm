@@ -4,6 +4,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -72,7 +74,7 @@ func TestAddRemoveFormat(t *testing.T) {
 	if _, err := Add(keys, a); err == nil {
 		t.Error("duplicate accepted")
 	}
-	text := Format(keys)
+	text := Format(keys, nil)
 	text = append(text, []byte("garbage line\n"+`command="x" `+a.line+"\n"+a.line+"\n")...)
 	got, bad := ParseAll(text)
 	if len(got) != 2 || bad != 2 {
@@ -91,5 +93,38 @@ func TestAddRemoveFormat(t *testing.T) {
 	}
 	if _, err := Add(many, a); err == nil {
 		t.Error("more than MaxKeys accepted")
+	}
+}
+
+func TestRewriteKeepsUnreadableLines(t *testing.T) {
+	a, b, c := edLine(t, "a"), edLine(t, "b"), edLine(t, "c")
+	restricted := `from="192.0.2.1" ` + a
+	long := "ssh-ed25519 " + strings.Repeat("A", 70<<10)
+	in := strings.Join([]string{b, restricted, long, c}, "\n") + "\n"
+	keys, bad := ParseAll([]byte(in))
+	if len(keys) != 2 || bad != 2 {
+		t.Fatalf("%d keys, %d bad lines; want 2 and 2 (a line over 64 KiB must not hide the keys after it)", len(keys), bad)
+	}
+	p := filepath.Join(t.TempDir(), "authorized_keys")
+	if err := os.WriteFile(p, []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		keys, kept, err := ReadKept(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, Format(keys, kept), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, _ := os.ReadFile(p)
+	for _, l := range []string{restricted, long} {
+		if !strings.Contains(string(out), keptPrefix+l+"\n") {
+			t.Fatalf("rewrite lost or kept active the line %.40q...", l)
+		}
+	}
+	if keys, bad := ParseAll(out); len(keys) != 2 || bad != 0 {
+		t.Fatalf("after rewrite: %d keys, %d bad lines", len(keys), bad)
 	}
 }
