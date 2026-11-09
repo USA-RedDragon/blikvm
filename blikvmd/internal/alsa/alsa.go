@@ -164,7 +164,7 @@ func (d fdDevice) ioctl(req uintptr, arg unsafe.Pointer) error {
 func (d fdDevice) wait(timeout time.Duration) error {
 	fds := []unix.PollFd{{Fd: int32(d), Events: unix.POLLIN}}
 	_, err := unix.Poll(fds, int(timeout/time.Millisecond))
-	if err == unix.EINTR {
+	if errors.Is(err, unix.EINTR) {
 		return nil
 	}
 	if err == nil && fds[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 && fds[0].Revents&unix.POLLIN == 0 {
@@ -399,7 +399,7 @@ func (c *Capture) Read(buf []int16) (int, time.Time, error) {
 		}
 		x := xferi{Buf: unsafe.Pointer(&buf[0]), Frames: uint64(frames)}
 		err := c.dev.ioctl(pcmReadIFrms, unsafe.Pointer(&x))
-		if err == unix.EAGAIN {
+		if errors.Is(err, unix.EAGAIN) {
 			if waitStart.IsZero() {
 				waitStart = time.Now()
 			} else if time.Since(waitStart) >= c.stallAfter {
@@ -442,15 +442,15 @@ func (c *Capture) fault(op string, err error) error {
 	if c.closed.Load() {
 		return ErrClosed
 	}
-	switch err {
-	case unix.EPIPE, unix.ESTRPIPE:
+	switch {
+	case errors.Is(err, unix.EPIPE), errors.Is(err, unix.ESTRPIPE):
 		if e := c.restart(); e != nil {
 			return e
 		}
 		return ErrOverrun
-	case unix.ENODEV, unix.EBADFD:
+	case errors.Is(err, unix.ENODEV), errors.Is(err, unix.EBADFD):
 		var st status
-		if c.dev.ioctl(pcmStatus, unsafe.Pointer(&st)) != nil || st.State == stateDisconnected || err == unix.ENODEV {
+		if c.dev.ioctl(pcmStatus, unsafe.Pointer(&st)) != nil || st.State == stateDisconnected || errors.Is(err, unix.ENODEV) {
 			return ErrDisconnected
 		}
 		if st.State == stateXrun || st.State == stateSuspended {
@@ -465,7 +465,7 @@ func (c *Capture) fault(op string, err error) error {
 
 func (c *Capture) restart() error {
 	if err := c.dev.ioctl(pcmPrepare, nil); err != nil {
-		if err == unix.ENODEV {
+		if errors.Is(err, unix.ENODEV) {
 			return ErrDisconnected
 		}
 		return fmt.Errorf("alsa prepare: %w", err)
