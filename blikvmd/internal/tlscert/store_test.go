@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -102,11 +103,11 @@ func TestStore(t *testing.T) {
 		t.Fatal("custom certificate not loaded after a restart", err)
 	}
 	_, k2 := mkCert(t)
-	os.WriteFile(filepath.Join(dir, "custom", "key.pem"), k2, 0o600)
+	mustWrite(t, filepath.Join(dir, "custom", "key.pem"), k2, 0o600)
 	if s4, _, err := Open("", "", dir, "kvm", nil); err != nil || s4.Info().Source != SourceSelfSigned || s4.CustomError == nil {
 		t.Fatalf("a torn custom pair must fall back to self-signed: %v", err)
 	}
-	os.WriteFile(filepath.Join(dir, "custom", "key.pem"), k, 0o600)
+	mustWrite(t, filepath.Join(dir, "custom", "key.pem"), k, 0o600)
 	if _, err := s.SetCustom([]byte("x"), k); err == nil {
 		t.Error("bad upload accepted")
 	}
@@ -114,13 +115,20 @@ func TestStore(t *testing.T) {
 		t.Fatal(inf, err)
 	}
 	cf, kf := filepath.Join(dir, "c.pem"), filepath.Join(dir, "k.pem")
-	os.WriteFile(cf, c, 0o644)
-	os.WriteFile(kf, k, 0o600)
+	mustWrite(t, cf, c, 0o644)
+	mustWrite(t, kf, k, 0o600)
 	s3, _, err := Open(cf, kf, dir, "kvm", nil)
 	if err != nil || s3.Info().Source != SourceConfig {
 		t.Fatal(err)
 	}
-	if _, err := s3.SetCustom(c, k); err != ErrFromConfig {
+	if _, err := s3.SetCustom(c, k); !errors.Is(err, ErrFromConfig) {
 		t.Error("config certificate replaced")
+	}
+}
+
+func mustWrite(t *testing.T, path string, data []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, data, mode); err != nil {
+		t.Fatal(err)
 	}
 }
