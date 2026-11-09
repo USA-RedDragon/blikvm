@@ -27,7 +27,7 @@ start() {
 		chmod 0700 /data/blikvmd
 	fi
 
-	for f in /dev/video* /dev/sun50i-ve /dev/fb0 /dev/gpiochip*; do
+	for f in /dev/video* /dev/sun50i-ve /dev/fb0 /dev/gpiochip* /dev/snd/pcmC*D*c /dev/snd/controlC*; do
 		give "$f" "root:$daemon_user" 0660
 	done
 	for f in /sys/class/input/event*; do
