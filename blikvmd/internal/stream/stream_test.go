@@ -427,3 +427,53 @@ func TestSubscribeAllDuplicatesArePaced(t *testing.T) {
 		t.Fatalf("%d frames in 2 s at 25 fps pacing", n)
 	}
 }
+
+// scriptCap returns the scripted frames every period, then times out.
+type scriptCap struct {
+	frames [][]byte
+	period time.Duration
+	next   time.Time
+	i      int
+}
+
+func (s *scriptCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
+	if s.i >= len(s.frames) {
+		time.Sleep(50 * time.Millisecond)
+		return dst, time.Time{}, ErrTimeout
+	}
+	if s.next.IsZero() {
+		s.next = time.Now()
+	}
+	s.next = s.next.Add(s.period)
+	time.Sleep(time.Until(s.next))
+	f := s.frames[s.i]
+	s.i++
+	return append(dst, f...), time.Now(), nil
+}
+func (s *scriptCap) Close() error { return nil }
+
+// TestSubscribeAllGetsLastChange: a change that comes right after a
+// duplicate took the encoder's slot, as the last frame before the capture
+// goes quiet, still reaches SubscribeAll at once and marked as changed.
+func TestSubscribeAllGetsLastChange(t *testing.T) {
+	a, b := jpeg(1, 64), jpeg(2, 64)
+	frames := [][]byte{a, a, a, a, a, b}
+	br := NewBroker(func() (Capturer, error) { return &scriptCap{frames: frames, period: 10 * time.Millisecond}, nil }, 1000, time.Second, quiet)
+	br.SetMaxFPS(25)
+	s := br.SubscribeAll()
+	defer s.Close()
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case f := <-s.C():
+			if f.Data[2] == 2 {
+				if f.Dup {
+					t.Fatal("the change was marked as a duplicate")
+				}
+				return
+			}
+		case <-timeout:
+			t.Fatal("the last change never reached SubscribeAll")
+		}
+	}
+}
