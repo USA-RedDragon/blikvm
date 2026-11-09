@@ -7,7 +7,7 @@
 // played by an AudioWorklet that keeps the buffer at a target delay.
 //
 // The target delay is the capture-to-heard latency the page aims for:
-// enough for the network jitter of the last 10 s, and never less than the
+// enough for the largest network delay of the last 10 s (a late packet is a gap in the sound), and never less than the
 // video's capture-to-display latency, so the sound does not lead the
 // picture. The video is never delayed for the sound.
 
@@ -259,9 +259,9 @@ const blikvmdAudio = {
     const v = latencyMedian();
     if (this.transport === "ws" && this.delays.length >= AUDIO_FIRST) {
       const s = this.delays.map((x) => x.ms).sort((a, b) => a - b);
-      const p95 = s[Math.floor(s.length * 0.95)];
+      const worst = s[s.length - 1];
       const out = this.outputMs();
-      let t = Math.max(AUDIO_MIN_TARGET, p95 + this.decodeMs + AUDIO_MARGIN) + out;
+      let t = Math.max(AUDIO_MIN_TARGET, worst + this.decodeMs + AUDIO_MARGIN) + out;
       if (v !== null) t = Math.max(t, v);
       t = Math.min(AUDIO_MAX_TARGET, t);
       // Raise at once; lower only when the lower target held for 5 s, so

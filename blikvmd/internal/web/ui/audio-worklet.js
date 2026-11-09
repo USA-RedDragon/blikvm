@@ -47,6 +47,7 @@ class Player extends AudioWorkletProcessor {
     this.ratio = 1;
     this.ratioAvg = 1;
     this.integ = 0;
+    this.hold = 0;
     this.err = 0;
     this.playing = false;
     this.underruns = 0;
@@ -92,7 +93,7 @@ class Player extends AudioWorkletProcessor {
     if (!head) {
       L.fill(0);
       R.fill(0);
-      if (this.playing) { this.underruns++; this.playing = false; }
+      if (this.playing) { this.underruns++; this.playing = false; this.hold = currentTime + 1; }
       this.report();
       return true;
     }
@@ -110,11 +111,12 @@ class Player extends AudioWorkletProcessor {
       this.report();
       return true;
     }
-    if (this.err < -RESYNC) {
-      // Skip what is already too late.
+    if (this.err < -RESYNC || !this.playing && this.err < 0) {
+      // Skip what is already too late. After an underrun, playout
+      // resumes on schedule rather than behind it.
       this.pos += Math.round(-this.err * sampleRate);
       this.trim();
-      this.resyncs++;
+      if (this.playing) this.resyncs++;
       this.err = 0;
     }
     this.playing = true;
@@ -122,7 +124,9 @@ class Player extends AudioWorkletProcessor {
     // drift, so the player ends up on schedule rather than a fixed
     // distance behind it.
     const dt = n / sampleRate;
-    this.integ = Math.max(-MAX_DRIFT / GAIN_I, Math.min(MAX_DRIFT / GAIN_I, this.integ + this.err * dt));
+    // Only small errors teach the drift; a late packet or an underrun
+    // would wind the integral up.
+    if (Math.abs(this.err) < 0.005 && currentTime > this.hold) this.integ = Math.max(-MAX_DRIFT / GAIN_I, Math.min(MAX_DRIFT / GAIN_I, this.integ + this.err * dt));
     this.ratio = 1 + Math.max(-MAX_STRETCH, Math.min(MAX_STRETCH, -this.err * GAIN)) - this.integ * GAIN_I;
     this.ratioAvg += 0.0005 * (this.ratio - this.ratioAvg);
     this.render(L, R, 0, n, this.ratio);
