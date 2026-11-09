@@ -519,7 +519,7 @@ func TestDeviceAndPower(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 	after()
-	if !e.os.took("rc-service blikvmd stop") || !e.os.took("rc-service blikvmd-prepare restart") || !e.os.took("rc-service blikvmd start") {
+	if !e.os.took("rc-service blikvmd stop") || !e.os.took("rc-service blikvmd-gadget restart") || !e.os.took("rc-service blikvmd start") {
 		t.Errorf("%v", e.os.cmds)
 	}
 	sec := 30

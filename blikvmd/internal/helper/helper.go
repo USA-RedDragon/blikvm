@@ -461,7 +461,7 @@ func (h *Helper) restartDaemon(ctx context.Context, gadget bool) {
 		return
 	}
 	rc("blikvmd", "stop")
-	rc("blikvmd-prepare", "restart")
+	rc("blikvmd-gadget", "restart")
 	rc("blikvmd", "start")
 }
 

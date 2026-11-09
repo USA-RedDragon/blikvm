@@ -1,0 +1,33 @@
+#!/sbin/openrc-run
+
+description="Set up the USB gadget and hand it to the blikvmd user"
+
+# blikvmd logs plain text, without color codes (https://no-color.org).
+export NO_COLOR=1
+
+daemon_user=blikvmd
+
+# After blikvmd, so that the web UI does not wait for the gadget: blikvmd
+# attaches to the gadget when it is ready.
+depend() {
+	need localmount
+	after blikvmd-prepare blikvmd
+}
+
+start() {
+	[ -x /usr/sbin/blikvmd ] || return 0
+	ebegin "Setting up the USB gadget for $daemon_user"
+	/usr/sbin/blikvmd gadget-up --owner "$daemon_user" >/dev/null 2>/run/blikvmd-gadget.log
+	eend $? "USB gadget setup failed: $(tail -n 1 /run/blikvmd-gadget.log)"
+	return 0
+}
+
+# While blikvmd runs it holds the gadget's device nodes, so the gadget
+# stays; this is the case at shutdown, where blikvmd stops after this
+# service. The helper stops blikvmd before it restarts this service.
+stop() {
+	[ -x /usr/sbin/blikvmd ] || return 0
+	service_started blikvmd && return 0
+	/usr/sbin/blikvmd gadget-down >/dev/null 2>&1
+	return 0
+}

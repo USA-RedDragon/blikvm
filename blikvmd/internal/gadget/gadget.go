@@ -121,7 +121,7 @@ func SerialFromSeed(seed []byte) string {
 
 // Setup creates and binds the gadget and opens its endpoints.
 func Setup(o Options, log *slog.Logger) (*Gadget, error) {
-	g, err := bind(o, log)
+	g, err := bind(o, log, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -137,38 +137,47 @@ func Setup(o Options, log *slog.Logger) (*Gadget, error) {
 // device nodes and the mass storage attributes that the daemon writes, so
 // that a daemon without root can Attach to it.
 func Prepare(o Options, uid, gid int, log *slog.Logger) error {
-	g, err := bind(o, log)
-	if err != nil {
-		return err
-	}
-	var paths []string
-	for _, fn := range g.hidFunctions() {
-		p, err := g.devNode(fn)
-		if err != nil {
-			return err
-		}
-		paths = append(paths, p)
-	}
-	if o.MassStorage {
-		lun := filepath.Join(g.dir, "functions", "mass_storage.disk", "lun.0")
-		for _, a := range []string{"file", "cdrom", "ro", "forced_eject"} {
-			paths = append(paths, filepath.Join(lun, a))
-		}
-	}
-	for _, p := range paths {
+	give := func(p string) error {
 		if err := os.Chown(p, uid, gid); err != nil {
 			return fmt.Errorf("chown %s: %w", p, err)
 		}
 		if err := os.Chmod(p, 0o660); err != nil {
 			return fmt.Errorf("chmod %s: %w", p, err)
 		}
+		return nil
 	}
-	if o.RemoteWakeup {
-		// Writing 1 to srp signals remote wakeup. It is write-only for
-		// its owner; the UDC device and its owner stay until reboot.
-		srp := filepath.Join("/sys/class/udc", g.udc, "srp")
-		if err := os.Chown(srp, uid, gid); err != nil {
-			log.Warn("remote wakeup will not work", "err", err)
+	// The mass storage attributes and srp are handed over before the UDC
+	// is bound: a daemon that waits for the gadget can attach as soon as
+	// it is bound and must then find them writable.
+	g, err := bind(o, log, func(g *Gadget) error {
+		if o.MassStorage {
+			lun := filepath.Join(g.dir, "functions", "mass_storage.disk", "lun.0")
+			for _, a := range []string{"file", "cdrom", "ro", "forced_eject"} {
+				if err := give(filepath.Join(lun, a)); err != nil {
+					return err
+				}
+			}
+		}
+		if o.RemoteWakeup {
+			// Writing 1 to srp signals remote wakeup. It is write-only for
+			// its owner; the UDC device and its owner stay until reboot.
+			srp := filepath.Join("/sys/class/udc", g.udc, "srp")
+			if err := os.Chown(srp, uid, gid); err != nil {
+				log.Warn("remote wakeup will not work", "err", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, fn := range g.hidFunctions() {
+		p, err := g.devNode(fn)
+		if err != nil {
+			return err
+		}
+		if err := give(p); err != nil {
+			return err
 		}
 	}
 	log.Info("usb gadget prepared", "udc", g.udc, "serial", g.opts.Serial, "uid", uid, "gid", gid)
@@ -209,7 +218,9 @@ func Remove(o Options, log *slog.Logger) {
 	}
 }
 
-func bind(o Options, log *slog.Logger) (*Gadget, error) {
+// bind creates the gadget and binds it to the UDC. beforeBind, if set,
+// runs after the gadget is created and before it is bound.
+func bind(o Options, log *slog.Logger, beforeBind func(*Gadget) error) (*Gadget, error) {
 	if o.Root == "" {
 		o.Root = DefaultRoot
 	}
@@ -243,6 +254,13 @@ func bind(o Options, log *slog.Logger) (*Gadget, error) {
 		g.teardown()
 		g.restore()
 		return nil, err
+	}
+	if beforeBind != nil {
+		if err := beforeBind(g); err != nil {
+			g.teardown()
+			g.restore()
+			return nil, err
+		}
 	}
 	if err := writeAttr(filepath.Join(g.dir, "UDC"), udc); err != nil {
 		g.teardown()
