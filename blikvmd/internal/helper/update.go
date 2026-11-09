@@ -140,66 +140,91 @@ func ExtractBundle(r io.Reader, dir string, free func() int64) error {
 	tr := tar.NewReader(bufio.NewReaderSize(r, 1<<20))
 	sums := map[string]string{}
 	heads := map[string][]byte{}
-	var sumsText []byte
 	for {
 		hd, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("not a valid tar file: %v", err)
+			return fmt.Errorf("not a valid tar file: %w", err)
 		}
 		name := strings.TrimPrefix(hd.Name, "./")
 		if hd.Typeflag == tar.TypeDir && (name == "" || name == ".") {
 			continue
 		}
-		limit, ok := bundleFiles[name]
-		if !ok {
-			return fmt.Errorf("unexpected entry %q in the bundle; it must hold only root.sqfs, Image, board.dtb and SHA256SUMS", hd.Name)
-		}
-		if hd.Typeflag != tar.TypeReg {
-			return fmt.Errorf("%s is not a regular file", name)
+		if err := checkEntry(hd, name, free); err != nil {
+			return err
 		}
 		if _, dup := heads[name]; dup {
 			return fmt.Errorf("%s appears twice", name)
 		}
-		if hd.Size < 0 || hd.Size > limit {
-			return fmt.Errorf("%s is %d bytes, more than the %d allowed", name, hd.Size, limit)
-		}
-		if f := free(); f >= 0 && hd.Size+16<<20 > f {
-			return fmt.Errorf("not enough free space on /data for %s", name)
-		}
-		f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		head, sum, err := extractEntry(tr, filepath.Join(dir, name), hd.Size)
 		if err != nil {
-			return err
+			return fmt.Errorf("writing %s: %w", name, err)
 		}
-		hash := sha256.New()
-		head := &limitedBuf{n: 64}
-		w := io.MultiWriter(f, hash, head)
-		n, err := io.Copy(w, io.LimitReader(tr, hd.Size))
-		if err == nil && n != hd.Size {
-			err = io.ErrUnexpectedEOF
-		}
-		if err == nil {
-			err = f.Sync()
-		}
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return fmt.Errorf("writing %s: %v", name, err)
-		}
-		heads[name] = head.b
-		sums[name] = hex.EncodeToString(hash.Sum(nil))
-		if name == "SHA256SUMS" {
-			sumsText, _ = os.ReadFile(filepath.Join(dir, name))
-		}
+		heads[name] = head
+		sums[name] = sum
 	}
 	for name := range bundleFiles {
 		if _, ok := heads[name]; !ok {
 			return fmt.Errorf("the bundle has no %s", name)
 		}
 	}
+	sumsText, err := os.ReadFile(filepath.Join(dir, "SHA256SUMS"))
+	if err != nil {
+		return err
+	}
+	if err := checkSums(sumsText, sums); err != nil {
+		return err
+	}
+	return checkMagic(heads)
+}
+
+// checkEntry checks the name, type and size of one bundle entry.
+func checkEntry(hd *tar.Header, name string, free func() int64) error {
+	limit, ok := bundleFiles[name]
+	if !ok {
+		return fmt.Errorf("unexpected entry %q in the bundle; it must hold only root.sqfs, Image, board.dtb and SHA256SUMS", hd.Name)
+	}
+	if hd.Typeflag != tar.TypeReg {
+		return fmt.Errorf("%s is not a regular file", name)
+	}
+	if hd.Size < 0 || hd.Size > limit {
+		return fmt.Errorf("%s is %d bytes, more than the %d allowed", name, hd.Size, limit)
+	}
+	if f := free(); f >= 0 && hd.Size+16<<20 > f {
+		return fmt.Errorf("not enough free space on /data for %s", name)
+	}
+	return nil
+}
+
+// extractEntry writes size bytes from r to a new file at path and returns
+// the first bytes and the SHA-256 of the content.
+func extractEntry(r io.Reader, path string, size int64) (head []byte, sum string, err error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, "", err
+	}
+	hash := sha256.New()
+	hb := &limitedBuf{n: 64}
+	n, err := io.Copy(io.MultiWriter(f, hash, hb), io.LimitReader(r, size))
+	if err == nil && n != size {
+		err = io.ErrUnexpectedEOF
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return hb.b, hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// checkSums checks the SHA256SUMS text against the checksums of the files.
+func checkSums(sumsText []byte, sums map[string]string) error {
 	want := map[string]string{}
 	for _, l := range strings.Split(strings.TrimRight(string(sumsText), "\n"), "\n") {
 		m := sumLine.FindStringSubmatch(strings.TrimRight(l, "\r"))
@@ -219,6 +244,11 @@ func ExtractBundle(r io.Reader, dir string, free func() int64) error {
 			return fmt.Errorf("checksum mismatch for %s", name)
 		}
 	}
+	return nil
+}
+
+// checkMagic checks the magic numbers at the start of the files.
+func checkMagic(heads map[string][]byte) error {
 	if !bytes.HasPrefix(heads["root.sqfs"], []byte("hsqs")) {
 		return errors.New("root.sqfs is not a squashfs image")
 	}

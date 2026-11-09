@@ -71,43 +71,62 @@ func (h *Helper) dispatch(ctx context.Context, req Request, file *os.File) (any,
 	defer h.mu.Unlock()
 	switch req.Op {
 	case OpGet:
-		r, err := h.get()
-		return r, nil, err
+		return h.get(), nil, nil
+	case OpSetInitial, OpChangePassword:
+		st, err := h.dispatchPassword(ctx, req)
+		return st, nil, err
+	case OpSetWiFi, OpSetRegion, OpSetNetwork, OpConfirmNetwork, OpRevertNetwork:
+		return h.dispatchNetwork(ctx, req)
+	case OpSetSSH, OpAddKey, OpRemoveKey:
+		after, err := h.dispatchSSH(ctx, req)
+		return nil, after, err
+	case OpSetDevice, OpSetAdvanced, OpUpdateInstall, OpReboot, OpPoweroff, OpFactoryReset:
+		return h.dispatchSystem(ctx, req, file)
+	}
+	return nil, nil, invalidf("unknown op %q", req.Op)
+}
+
+func (h *Helper) dispatchPassword(ctx context.Context, req Request) (AuthState, error) {
+	switch req.Op {
 	case OpSetInitial:
 		var a SetInitialArgs
 		if err := decodeArgs(req.Args, &a); err != nil {
-			return nil, nil, err
+			return AuthState{}, err
 		}
 		st, err := h.authState()
 		if err != nil {
-			return nil, nil, err
+			return AuthState{}, err
 		}
 		if st.HasPassword {
-			return nil, nil, opError{CodeDenied, errors.New("a password is already set")}
+			return AuthState{}, opError{CodeDenied, errors.New("a password is already set")}
 		}
 		if err := h.setPassword(ctx, a.Password); err != nil {
-			return nil, nil, err
+			return AuthState{}, err
 		}
 		h.log.Warn("initial password set from the web UI setup", "user", st.User)
-		st, err = h.authState()
-		return st, nil, err
 	case OpChangePassword:
 		var a ChangePasswordArgs
 		if err := decodeArgs(req.Args, &a); err != nil {
-			return nil, nil, err
+			return AuthState{}, err
 		}
 		if err := CheckPasswordText(a.New); err != nil {
-			return nil, nil, invalid(err)
+			return AuthState{}, invalid(err)
 		}
 		if err := h.requirePassword(ctx, a.Current); err != nil {
-			return nil, nil, err
+			return AuthState{}, err
 		}
 		if err := h.setPassword(ctx, a.New); err != nil {
-			return nil, nil, err
+			return AuthState{}, err
 		}
 		h.log.Warn("password changed from the web UI")
-		st, err := h.authState()
-		return st, nil, err
+	default:
+		return AuthState{}, invalidf("unknown op %q", req.Op)
+	}
+	return h.authState()
+}
+
+func (h *Helper) dispatchNetwork(ctx context.Context, req Request) (any, func(), error) {
+	switch req.Op {
 	case OpSetWiFi:
 		var a SetWiFiArgs
 		if err := decodeArgs(req.Args, &a); err != nil {
@@ -120,8 +139,11 @@ func (h *Helper) dispatch(ctx context.Context, req Request, file *os.File) (any,
 		if err := decodeArgs(req.Args, &a); err != nil {
 			return nil, nil, err
 		}
-		after, err := h.setRegion(ctx, a)
-		return nil, after, err
+		wifi, err := h.setRegion(ctx, a)
+		if err != nil || !wifi {
+			return nil, nil, err
+		}
+		return nil, later(ctx, h.restartWiFi), nil
 	case OpSetNetwork:
 		var a SetNetworkArgs
 		if err := decodeArgs(req.Args, &a); err != nil {
@@ -147,25 +169,36 @@ func (h *Helper) dispatch(ctx context.Context, req Request, file *os.File) (any,
 			defer h.mu.Unlock()
 			apply()
 		}, nil
+	}
+	return nil, nil, invalidf("unknown op %q", req.Op)
+}
+
+func (h *Helper) dispatchSSH(ctx context.Context, req Request) (func(), error) {
+	switch req.Op {
 	case OpSetSSH:
 		var a SetSSHArgs
 		if err := decodeArgs(req.Args, &a); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		after, err := h.setSSH(ctx, a)
-		return nil, after, err
+		return h.setSSH(ctx, a)
 	case OpAddKey:
 		var a AddKeyArgs
 		if err := decodeArgs(req.Args, &a); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		return nil, nil, h.addKey(ctx, a)
+		return nil, h.addKey(ctx, a)
 	case OpRemoveKey:
 		var a RemoveKeyArgs
 		if err := decodeArgs(req.Args, &a); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		return nil, nil, h.removeKey(ctx, a)
+		return nil, h.removeKey(ctx, a)
+	}
+	return nil, invalidf("unknown op %q", req.Op)
+}
+
+func (h *Helper) dispatchSystem(ctx context.Context, req Request, file *os.File) (any, func(), error) {
+	switch req.Op {
 	case OpSetDevice:
 		var a SetDeviceArgs
 		if err := decodeArgs(req.Args, &a); err != nil {
