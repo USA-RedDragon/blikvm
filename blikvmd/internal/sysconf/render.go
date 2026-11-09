@@ -3,7 +3,7 @@ package sysconf
 import (
 	"bytes"
 	"crypto/pbkdf2"
-	"crypto/sha1"
+	"crypto/sha1" //nolint:gosec // WPA-PSK is PBKDF2-HMAC-SHA1 by the 802.11 standard
 	"encoding/hex"
 	"errors"
 	"fmt"

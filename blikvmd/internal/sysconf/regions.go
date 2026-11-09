@@ -15,7 +15,7 @@ const iso3166 = "00 AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE 
 // Regions returns the valid region codes in order.
 func Regions() []string { return strings.Fields(iso3166) }
 
-var regionSet = func() map[string]bool {
+var regionSet = func() map[string]bool { //nolint:gochecknoglobals // lookup table built once from iso3166
 	m := map[string]bool{}
 	for _, r := range Regions() {
 		m[r] = true

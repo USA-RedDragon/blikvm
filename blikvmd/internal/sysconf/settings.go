@@ -6,6 +6,7 @@ package sysconf
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,7 +151,7 @@ func ValidHostname(h string) bool {
 		}
 		for i := 0; i < len(label); i++ {
 			c := label[i]
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' {
 				return false
 			}
 		}
@@ -186,32 +187,46 @@ func (n *Network) Validate() error {
 			return errors.New("address, prefix and gateway are only for a static setup")
 		}
 	case ModeStatic:
-		a, err := netip.ParseAddr(n.Address)
-		if err != nil || !unicastV4(a) || a.Zone() != "" {
-			return fmt.Errorf("address %q is not a usable IPv4 address", n.Address)
-		}
-		if n.Prefix < 1 || n.Prefix > 32 {
-			return errors.New("the prefix length must be between 1 and 32")
-		}
-		pfx := netip.PrefixFrom(a, n.Prefix).Masked()
-		if n.Prefix <= 30 && (a == pfx.Addr() || a == lastAddr(pfx)) {
-			return fmt.Errorf("%s is the network or broadcast address of %s", a, pfx)
-		}
-		if n.Gateway != "" {
-			g, err := netip.ParseAddr(n.Gateway)
-			if err != nil || !unicastV4(g) || g.Zone() != "" {
-				return fmt.Errorf("gateway %q is not a usable IPv4 address", n.Gateway)
-			}
-			if g == a {
-				return errors.New("the gateway must not be the address itself")
-			}
-			if n.Prefix < 32 && !pfx.Contains(g) {
-				return fmt.Errorf("gateway %s is not in %s", g, pfx)
-			}
+		if err := n.validateStatic(); err != nil {
+			return err
 		}
 	default:
 		return errors.New(`mode must be "dhcp" or "static"`)
 	}
+	return n.validateServers()
+}
+
+// validateStatic checks the address, prefix and gateway of a static setup.
+func (n *Network) validateStatic() error {
+	a, err := netip.ParseAddr(n.Address)
+	if err != nil || !unicastV4(a) || a.Zone() != "" {
+		return fmt.Errorf("address %q is not a usable IPv4 address", n.Address)
+	}
+	if n.Prefix < 1 || n.Prefix > 32 {
+		return errors.New("the prefix length must be between 1 and 32")
+	}
+	pfx := netip.PrefixFrom(a, n.Prefix).Masked()
+	if n.Prefix <= 30 && (a == pfx.Addr() || a == lastAddr(pfx)) {
+		return fmt.Errorf("%s is the network or broadcast address of %s", a, pfx)
+	}
+	if n.Gateway == "" {
+		return nil
+	}
+	g, err := netip.ParseAddr(n.Gateway)
+	if err != nil || !unicastV4(g) || g.Zone() != "" {
+		return fmt.Errorf("gateway %q is not a usable IPv4 address", n.Gateway)
+	}
+	if g == a {
+		return errors.New("the gateway must not be the address itself")
+	}
+	if n.Prefix < 32 && !pfx.Contains(g) {
+		return fmt.Errorf("gateway %s is not in %s", g, pfx)
+	}
+	return nil
+}
+
+// validateServers checks the DNS and NTP servers.
+func (n *Network) validateServers() error {
 	if len(n.DNS) > 3 {
 		return errors.New("at most 3 DNS servers")
 	}
@@ -241,9 +256,8 @@ func (n *Network) Validate() error {
 func lastAddr(p netip.Prefix) netip.Addr {
 	b := p.Addr().As4()
 	host := uint32(1)<<(32-p.Bits()) - 1
-	v := uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
-	v |= host
-	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
+	binary.BigEndian.PutUint32(b[:], binary.BigEndian.Uint32(b[:])|host)
+	return netip.AddrFrom4(b)
 }
 
 // Validate checks the Wi-Fi settings without the passphrase.
@@ -284,8 +298,14 @@ func ValidPassphrase(p string) error {
 	return nil
 }
 
-// ATX modes the UI may choose.
-var atxModes = map[string]bool{"enabled": true, "disabled": true, "dry-run": true}
+// validATXMode reports whether m is an ATX mode the UI may choose.
+func validATXMode(m string) bool {
+	switch m {
+	case "enabled", "disabled", "dry-run":
+		return true
+	}
+	return false
+}
 
 // Validate checks the device overrides.
 func (d *Device) Validate() error {
@@ -301,7 +321,7 @@ func (d *Device) Validate() error {
 	if v := d.ProductID; v != nil && *v == 0 {
 		return errors.New("the USB product ID must not be 0")
 	}
-	if v := d.ATX; v != nil && !atxModes[*v] {
+	if v := d.ATX; v != nil && !validATXMode(*v) {
 		return errors.New(`atx must be "enabled", "dry-run" or "disabled"`)
 	}
 	if v := d.PasteLayout; v != nil {
