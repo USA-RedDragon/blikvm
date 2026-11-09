@@ -475,6 +475,12 @@ func (c *Config) ApplyDevice(d sysconf.Device) error {
 	if d.ATX != nil {
 		c.ATX.Mode = *d.ATX
 	}
+	if d.PasteLayout != nil {
+		c.HID.PasteLayout = *d.PasteLayout
+	}
+	if d.RemoteWakeup != nil {
+		c.HID.RemoteWakeup = *d.RemoteWakeup
+	}
 	return c.finish()
 }
 

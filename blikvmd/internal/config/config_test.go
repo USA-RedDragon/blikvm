@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysconf"
 )
 
 func TestDefaultsValid(t *testing.T) {
@@ -155,5 +157,19 @@ func TestLoadWithSettings(t *testing.T) {
 	}
 	if c, err := LoadWithSettings(DefaultPath, filepath.Join(dir, "none"), nil); err != nil || !c.Screen.StartOn {
 		t.Fatal(err)
+	}
+}
+
+func TestApplyDeviceHID(t *testing.T) {
+	c := Default()
+	if err := Parse(&c, ""); err != nil {
+		t.Fatal(err)
+	}
+	l, w := "fr", false
+	if err := c.ApplyDevice(sysconf.Device{PasteLayout: &l, RemoteWakeup: &w}); err != nil {
+		t.Fatal(err)
+	}
+	if c.HID.PasteLayout != "fr" || c.HID.RemoteWakeup {
+		t.Fatalf("got layout %q wakeup %v", c.HID.PasteLayout, c.HID.RemoteWakeup)
 	}
 }

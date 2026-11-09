@@ -243,3 +243,18 @@ func TestImageTemplateMatches(t *testing.T) {
 		t.Fatal("rootfs/overlay/etc/blikvm/wpa_supplicant.conf.tmpl differs from DefaultWPATemplate")
 	}
 }
+
+func TestDeviceHIDSettings(t *testing.T) {
+	if err := (&Device{PasteLayout: ptr("de")}).Validate(); err != nil {
+		t.Fatalf("de: %v", err)
+	}
+	if err := (&Device{PasteLayout: ptr("klingon")}).Validate(); err == nil {
+		t.Fatal("unknown layout accepted")
+	}
+	if !(Device{}).NeedsGadget(Device{RemoteWakeup: ptr(false)}) {
+		t.Fatal("remote wakeup change does not rebuild the gadget")
+	}
+	if (Device{}).NeedsGadget(Device{PasteLayout: ptr("fr")}) {
+		t.Fatal("paste layout change rebuilds the gadget")
+	}
+}

@@ -401,6 +401,11 @@
     };
     const atx = el("select", { id: "s-dev-atx" }, el("option", { value: "", text: "Default (config.toml)" }), el("option", { value: "enabled", text: "On" }), el("option", { value: "dry-run", text: "Dry run (log only)" }), el("option", { value: "disabled", text: "Off" }));
     atx.value = d.atx || "";
+    const layout = el("select", { id: "s-dev-layout" }, el("option", { value: "", text: "Default (config.toml)" }));
+    api("GET", "/api/hid/layouts").then((r) => {
+      for (const l of r.layouts || []) layout.append(el("option", { value: l.id, text: l.name }));
+      layout.value = d.paste_layout || "";
+    }).catch(() => {});
     return section("Device",
       el("p", { class: "hint", text: "Saving restarts blikvmd; the page reconnects by itself. USB changes also reconnect the keyboard and mouse on the host." }),
       field("Front screen turns off after (seconds)", el("input", { id: "s-dev-timeout", type: "number", min: "0", max: "86400", value: d.screen_timeout ?? "", placeholder: "default" }), "0 keeps it on."),
@@ -410,6 +415,8 @@
       field("USB vendor ID (hex)", el("input", { id: "s-dev-vid", value: hex(d.vendor_id), placeholder: "1d6b", maxlength: "4", spellcheck: "false" })),
       field("USB product ID (hex)", el("input", { id: "s-dev-pid", value: hex(d.product_id), placeholder: "0104", maxlength: "4", spellcheck: "false" })),
       field("ATX power control", atx),
+      field("Host keyboard layout for paste", layout, "The layout the host is set to. Paste uses it to type each character; live typing does not depend on it."),
+      field("Wake the host from sleep", tri("s-dev-wake", d.remote_wakeup, "On", "Off"), "A key press or click wakes a sleeping host, like a real keyboard. The host must allow USB wakeup."),
       el("div", { class: "row" }, el("button", { text: "Save device settings", onclick: saveDevice })),
       msg("s-dev-msg"),
     );
@@ -432,6 +439,8 @@
     tri("s-dev-rel", "relative_mouse");
     if (!hexv("s-dev-vid", "vendor_id") || !hexv("s-dev-pid", "product_id")) { setMsg("s-dev-msg", "USB IDs are 1 to 4 hex digits.", true); return; }
     if (val("s-dev-atx")) d.atx = val("s-dev-atx");
+    if (val("s-dev-layout")) d.paste_layout = val("s-dev-layout");
+    tri("s-dev-wake", "remote_wakeup");
     if (!await confirmDialog("Save the device settings and restart blikvmd?")) return;
     try {
       await api("PUT", "/api/settings/device", { device: d });

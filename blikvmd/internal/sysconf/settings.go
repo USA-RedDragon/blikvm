@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
 )
 
 // Version is the settings file format version.
@@ -79,6 +81,8 @@ type Device struct {
 	VendorID         *uint16 `json:"vendor_id,omitempty"`
 	ProductID        *uint16 `json:"product_id,omitempty"`
 	ATX              *string `json:"atx,omitempty"`
+	PasteLayout      *string `json:"paste_layout,omitempty"`
+	RemoteWakeup     *bool   `json:"remote_wakeup,omitempty"`
 }
 
 // Secrets is the content of /data/system/secrets.json (root only).
@@ -280,12 +284,18 @@ func (d *Device) Validate() error {
 	if v := d.ATX; v != nil && !atxModes[*v] {
 		return errors.New(`atx must be "enabled", "dry-run" or "disabled"`)
 	}
+	if v := d.PasteLayout; v != nil {
+		if _, ok := hid.LayoutByID(*v); !ok {
+			return fmt.Errorf("unknown paste layout %q", *v)
+		}
+	}
 	return nil
 }
 
 // NeedsGadget reports whether going from d to n changes the USB gadget.
 func (d Device) NeedsGadget(n Device) bool {
-	return !eqPtr(d.RelativeMouse, n.RelativeMouse) || !eqPtr(d.VendorID, n.VendorID) || !eqPtr(d.ProductID, n.ProductID)
+	return !eqPtr(d.RelativeMouse, n.RelativeMouse) || !eqPtr(d.VendorID, n.VendorID) || !eqPtr(d.ProductID, n.ProductID) ||
+		!eqPtr(d.RemoteWakeup, n.RemoteWakeup)
 }
 
 func eqPtr[T comparable](a, b *T) bool {
