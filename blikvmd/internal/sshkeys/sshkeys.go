@@ -26,7 +26,8 @@ type Key struct {
 	line        string
 }
 
-var allowed = map[string]bool{
+// allowed lists the accepted key types.
+var allowed = map[string]bool{ //nolint:gochecknoglobals // read-only lookup table
 	ssh.KeyAlgoED25519:    true,
 	ssh.KeyAlgoECDSA256:   true,
 	ssh.KeyAlgoECDSA384:   true,
