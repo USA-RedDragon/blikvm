@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"image"
 	"image/jpeg"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,11 +78,72 @@ func demoBus() hid.BusStatus {
 	return st
 }
 
+// demoStill makes the busy picture stand still (the same JPEG every time).
+var demoStill atomic.Bool
+
+// demoBusyCap captures a 960x540 picture, half of it fixed noise, which
+// makes every JPEG large (like a busy screen for MJPEG), with a box that
+// moves (so the software H.264 engine codes only a few macroblocks per
+// frame).
+type demoBusyCap struct {
+	frames [][]byte
+	i      int
+}
+
+func newDemoBusyCap() *demoBusyCap {
+	const w, h = 960, 540
+	r := rand.New(rand.NewPCG(1, 2))
+	bg := image.NewYCbCr(image.Rect(0, 0, w, h), image.YCbCrSubsampleRatio420)
+	for i := range bg.Y {
+		bg.Y[i] = byte(40 + (i%w)/8)
+		if i < len(bg.Y)/2 {
+			bg.Y[i] = byte(r.IntN(256))
+		}
+	}
+	for i := range bg.Cb {
+		bg.Cb[i], bg.Cr[i] = 128, 128
+		if i < len(bg.Cb)/2 {
+			bg.Cb[i], bg.Cr[i] = byte(r.IntN(256)), byte(r.IntN(256))
+		}
+	}
+	d := &demoBusyCap{}
+	for n := range 60 {
+		img := image.NewYCbCr(bg.Rect, bg.SubsampleRatio)
+		copy(img.Y, bg.Y)
+		copy(img.Cb, bg.Cb)
+		copy(img.Cr, bg.Cr)
+		bx := n * 14
+		for y := 200; y < 264; y++ {
+			for x := bx; x < bx+64; x++ {
+				img.Y[y*img.YStride+x] = 235
+			}
+		}
+		var b bytes.Buffer
+		_ = jpeg.Encode(&b, img, &jpeg.Options{Quality: 85})
+		d.frames = append(d.frames, b.Bytes())
+	}
+	return d
+}
+
+func (d *demoBusyCap) Read(dst []byte, _ int) ([]byte, time.Time, error) {
+	time.Sleep(time.Second / 30)
+	if !demoStill.Load() {
+		d.i = (d.i + 1) % len(d.frames)
+	}
+	return append(dst, d.frames[d.i]...), time.Now(), nil
+}
+
+func (d *demoBusyCap) Close() error { return nil }
+
 // originToHTTPS lets the demo run on plain http://localhost: the server
 // accepts only HTTPS origins.
 type originToHTTPS struct{ h http.Handler }
 
 func (o originToHTTPS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/demo/still" {
+		demoStill.Store(r.URL.Query().Get("on") == "1")
+		return
+	}
 	if v := r.Header.Get("Origin"); strings.HasPrefix(v, "http://") {
 		r.Header.Set("Origin", "https://"+strings.TrimPrefix(v, "http://"))
 	}
@@ -99,6 +162,9 @@ func (o originToHTTPS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // the page records each click's capture-to-heard latency in
 // blikvmdAudio.clicks. BLIKVMD_UI_DEMO_PPM makes the fake audio clock run
 // that many parts per million fast (or slow, if negative).
+// BLIKVMD_UI_DEMO_PICTURE=busy uses a 960x540
+// picture whose JPEG frames are large; /demo/still?on=1 and ?on=0 stop
+// and start its motion.
 func TestUIDemo(t *testing.T) {
 	addr := os.Getenv("BLIKVMD_UI_DEMO")
 	if addr == "" {
@@ -109,7 +175,15 @@ func TestUIDemo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	broker := stream.NewBroker(func() (stream.Capturer, error) { return &demoCap{start: time.Now()}, nil }, 30, 3*time.Second, quiet)
+	open := func() (stream.Capturer, error) { return &demoCap{start: time.Now()}, nil }
+	w, h := 320, 180
+	if os.Getenv("BLIKVMD_UI_DEMO_PICTURE") == "busy" {
+		busy := newDemoBusyCap()
+		t.Logf("busy picture: %d KB per frame", len(busy.frames[0])/1024)
+		open = func() (stream.Capturer, error) { return &demoBusyCap{frames: busy.frames}, nil }
+		w, h = 960, 540
+	}
+	broker := stream.NewBroker(open, 30, 3*time.Second, quiet)
 	hub := h264enc.NewHub(h264enc.BrokerSource(broker), func() (ve.Engine, error) { return ve.NewSoft(), nil },
 		h264enc.Options{Entropy: h264.CABAC, MaxBitrate: 50_000_000}, quiet)
 	r, err := rtc.New(rtc.Config{Loopback: true, Log: quiet, MaxBitrate: 50_000_000, Audio: true})
@@ -120,7 +194,7 @@ func TestUIDemo(t *testing.T) {
 	s := New(Deps{
 		Log: quiet, Helper: newFakeHelper("demo-password"), TLS: certs, DataDir: dir, Sessions: auth.NewSessions(time.Hour, time.Hour),
 		Limiter: auth.NewLimiter(100, time.Minute, time.Minute), SessionMax: time.Hour,
-		Video: broker, VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: 320, Height: 180, FPS: 30} },
+		Video: broker, VideoInfo: func() VideoInfo { return VideoInfo{Enabled: true, Width: w, Height: h, FPS: 30} },
 		Version: "demo", H264: hub, RTC: r, H264Preset: "default", H264Profile: "main", H264StartBitrate: 20_000_000,
 		H264Presets: map[string]int{"default": 50_000_000, "low": 8_000_000, "high": 20_000_000}, H264FrameTransfer: 8 * time.Millisecond,
 		HID: hid.NewController(&rec{}, &rec{}, nil, 0), USBState: func() string { return "configured" },
