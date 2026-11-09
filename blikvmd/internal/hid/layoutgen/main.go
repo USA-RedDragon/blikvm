@@ -47,6 +47,7 @@ type pkg struct {
 	member            string
 }
 
+//nolint:gochecknoglobals // pinned source packages
 var (
 	xkbPkg = pkg{
 		name:   "xkeyboard-config 2.48 (Arch package xkeyboard-config-2.48-1)",
@@ -69,35 +70,38 @@ type layout struct {
 	ansi bool
 }
 
-var layouts = []layout{
-	{"us", "English (US)", "pc105", "us", "", true},
-	{"us-intl", "English (US, international with dead keys)", "pc105", "us", "intl", true},
-	{"uk", "English (UK)", "pc105", "gb", "", false},
-	{"de", "German", "pc105", "de", "", false},
-	{"de-ch", "German (Switzerland)", "pc105", "ch", "", false},
-	{"fr", "French", "pc105", "fr", "", false},
-	{"fr-ch", "French (Switzerland)", "pc105", "ch", "fr", false},
-	{"be", "Belgian", "pc105", "be", "", false},
-	{"it", "Italian", "pc105", "it", "", false},
-	{"es", "Spanish", "pc105", "es", "", false},
-	{"pt", "Portuguese", "pc105", "pt", "", false},
+// modelPC105 is the XKB model of the generic 105-key PC keyboard.
+const modelPC105 = "pc105"
+
+var layouts = []layout{ //nolint:gochecknoglobals // layout table
+	{"us", "English (US)", modelPC105, "us", "", true},
+	{"us-intl", "English (US, international with dead keys)", modelPC105, "us", "intl", true},
+	{"uk", "English (UK)", modelPC105, "gb", "", false},
+	{"de", "German", modelPC105, "de", "", false},
+	{"de-ch", "German (Switzerland)", modelPC105, "ch", "", false},
+	{"fr", "French", modelPC105, "fr", "", false},
+	{"fr-ch", "French (Switzerland)", modelPC105, "ch", "fr", false},
+	{"be", "Belgian", modelPC105, "be", "", false},
+	{"it", "Italian", modelPC105, "it", "", false},
+	{"es", "Spanish", modelPC105, "es", "", false},
+	{"pt", "Portuguese", modelPC105, "pt", "", false},
 	{"br", "Portuguese (Brazil, ABNT2)", "abnt2", "br", "", false},
-	{"se", "Swedish", "pc105", "se", "", false},
-	{"no", "Norwegian", "pc105", "no", "", false},
-	{"dk", "Danish", "pc105", "dk", "", false},
-	{"fi", "Finnish", "pc105", "fi", "", false},
-	{"nl", "Dutch", "pc105", "nl", "", false},
-	{"pl", "Polish", "pc105", "pl", "", false},
-	{"cz", "Czech", "pc105", "cz", "", false},
-	{"hu", "Hungarian", "pc105", "hu", "", false},
-	{"ru", "Russian", "pc105", "ru", "", false},
+	{"se", "Swedish", modelPC105, "se", "", false},
+	{"no", "Norwegian", modelPC105, "no", "", false},
+	{"dk", "Danish", modelPC105, "dk", "", false},
+	{"fi", "Finnish", modelPC105, "fi", "", false},
+	{"nl", "Dutch", modelPC105, "nl", "", false},
+	{"pl", "Polish", modelPC105, "pl", "", false},
+	{"cz", "Czech", modelPC105, "cz", "", false},
+	{"hu", "Hungarian", modelPC105, "hu", "", false},
+	{"ru", "Russian", modelPC105, "ru", "", false},
 	{"jp", "Japanese (106 keys)", "jp106", "jp", "", false},
-	{"dvorak", "English (Dvorak)", "pc105", "us", "dvorak", true},
-	{"colemak", "English (Colemak)", "pc105", "us", "colemak", true},
+	{"dvorak", "English (Dvorak)", modelPC105, "us", "dvorak", true},
+	{"colemak", "English (Colemak)", modelPC105, "us", "colemak", true},
 }
 
 // keyUsages maps XKB key names of the main key block to HID usages.
-var keyUsages = map[string]byte{
+var keyUsages = map[string]byte{ //nolint:gochecknoglobals // lookup table
 	"TLDE": 0x35, "AE01": 0x1e, "AE02": 0x1f, "AE03": 0x20, "AE04": 0x21, "AE05": 0x22,
 	"AE06": 0x23, "AE07": 0x24, "AE08": 0x25, "AE09": 0x26, "AE10": 0x27, "AE11": 0x2d,
 	"AE12": 0x2e, "AE13": 0x89,
@@ -113,7 +117,7 @@ var keyUsages = map[string]byte{
 }
 
 // candidates are the code points the generator asks about.
-var candidates = [][2]rune{
+var candidates = [][2]rune{ //nolint:gochecknoglobals // code point ranges
 	{0x0020, 0x007e},
 	{0x00a0, 0x036f},
 	{0x0370, 0x052f},
