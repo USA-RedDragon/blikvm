@@ -24,12 +24,13 @@ const Version = 1
 
 // Settings is the content of /data/system/settings.yaml. It holds no secrets.
 type Settings struct {
-	Version int     `json:"version" yaml:"version"`
-	Network Network `json:"network" yaml:"network"`
-	Region  string  `json:"region" yaml:"region"`
-	WiFi    WiFi    `json:"wifi" yaml:"wifi"`
-	SSH     SSH     `json:"ssh" yaml:"ssh"`
-	Device  Device  `json:"device" yaml:"device"`
+	Version  int      `json:"version" yaml:"version"`
+	Network  Network  `json:"network" yaml:"network"`
+	Region   string   `json:"region" yaml:"region"`
+	WiFi     WiFi     `json:"wifi" yaml:"wifi"`
+	SSH      SSH      `json:"ssh" yaml:"ssh"`
+	Device   Device   `json:"device" yaml:"device"`
+	Advanced Advanced `json:"advanced" yaml:"advanced"`
 }
 
 // Network modes.
@@ -84,6 +85,21 @@ type Device struct {
 	ATX              *string `json:"atx,omitempty" yaml:"atx,omitempty"`
 	PasteLayout      *string `json:"paste_layout,omitempty" yaml:"paste_layout,omitempty"`
 	RemoteWakeup     *bool   `json:"remote_wakeup,omitempty" yaml:"remote_wakeup,omitempty"`
+	AudioEnabled     *bool   `json:"audio_enabled,omitempty" yaml:"audio_enabled,omitempty"`
+	AudioBitrate     *int    `json:"audio_bitrate,omitempty" yaml:"audio_bitrate,omitempty"`
+}
+
+// Advanced holds blikvmd settings that are rarely changed. Nil means "use
+// the default". Durations are in milliseconds.
+type Advanced struct {
+	AudioComplexity *int `json:"audio_complexity,omitempty" yaml:"audio_complexity,omitempty"`
+	FrameTransfer   *int `json:"frame_transfer_ms,omitempty" yaml:"frame_transfer_ms,omitempty"`
+	CaptureFPS      *int `json:"capture_fps,omitempty" yaml:"capture_fps,omitempty"`
+	HTTPSPort       *int `json:"https_port,omitempty" yaml:"https_port,omitempty"`
+	// HTTPPort is the plain HTTP redirect port; 0 turns the redirect off.
+	HTTPPort *int `json:"http_port,omitempty" yaml:"http_port,omitempty"`
+	// WebRTCPort is the UDP port of WebRTC; 0 uses a random port per session.
+	WebRTCPort *int `json:"webrtc_udp_port,omitempty" yaml:"webrtc_udp_port,omitempty"`
 }
 
 // Secrets is the content of /data/system/secrets.yaml (root only).
@@ -115,6 +131,9 @@ func (s *Settings) Validate() error {
 	}
 	if err := s.Device.Validate(); err != nil {
 		return fmt.Errorf("device: %w", err)
+	}
+	if err := s.Advanced.Validate(); err != nil {
+		return fmt.Errorf("advanced: %w", err)
 	}
 	return nil
 }
@@ -289,6 +308,35 @@ func (d *Device) Validate() error {
 		if _, ok := hid.LayoutByID(*v); !ok {
 			return fmt.Errorf("unknown paste layout %q", *v)
 		}
+	}
+	if v := d.AudioBitrate; v != nil && (*v < 6 || *v > 510) {
+		return errors.New("the audio bit rate must be between 6 and 510 kbit/s")
+	}
+	return nil
+}
+
+// Validate checks the advanced settings.
+func (a *Advanced) Validate() error {
+	if v := a.AudioComplexity; v != nil && (*v < 0 || *v > 10) {
+		return errors.New("the audio complexity must be between 0 and 10")
+	}
+	if v := a.FrameTransfer; v != nil && (*v < 0 || *v > 1000) {
+		return errors.New("the frame transfer time must be between 0 (off) and 1000 ms")
+	}
+	if v := a.CaptureFPS; v != nil && (*v < 0 || *v > 240) {
+		return errors.New("the capture rate must be between 0 (the highest the device offers) and 240")
+	}
+	if v := a.HTTPSPort; v != nil && (*v < 1 || *v > 65535) {
+		return errors.New("the HTTPS port must be between 1 and 65535")
+	}
+	if v := a.HTTPPort; v != nil && (*v < 0 || *v > 65535) {
+		return errors.New("the HTTP port must be between 0 (off) and 65535")
+	}
+	if v := a.WebRTCPort; v != nil && (*v < 0 || *v > 65535) {
+		return errors.New("the WebRTC UDP port must be between 0 (random) and 65535")
+	}
+	if a.HTTPSPort != nil && a.HTTPPort != nil && *a.HTTPSPort == *a.HTTPPort {
+		return errors.New("the HTTPS and HTTP ports must differ")
 	}
 	return nil
 }

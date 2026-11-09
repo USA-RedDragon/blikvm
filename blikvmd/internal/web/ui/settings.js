@@ -76,6 +76,7 @@
       wifiSection(s),
       securitySection(s),
       deviceSection(s.device || {}),
+      advancedSection(s.advanced || {}),
       updateSection(),
       systemSection(),
     );
@@ -291,7 +292,7 @@
       msg("s-key-msg"),
 
       el("h4", { text: "HTTPS certificate" }),
-      tls ? el("p", { class: "hint", text: `${tls.source === "self-signed" ? "Self-signed" : tls.source === "custom" ? "Uploaded" : "From config.toml"}: ${tls.subject}, valid until ${new Date(tls.not_after).toLocaleDateString()}. SHA-256 ${tls.sha256}` }) : null,
+      tls ? el("p", { class: "hint", text: `${tls.source === "self-signed" ? "Self-signed" : tls.source === "custom" ? "Uploaded" : "From the configuration"}: ${tls.subject}, valid until ${new Date(tls.not_after).toLocaleDateString()}. SHA-256 ${tls.sha256}` }) : null,
       tls && tls.warnings ? el("p", { class: "hint", text: tls.warnings.join(" ") }) : null,
       danger("Use my own certificate",
         el("p", { class: "hint", text: "Only upload a certificate if you know you need it. A wrong certificate can make browsers refuse the page; you can always go back to the self-signed one here or with a factory reset." }),
@@ -401,13 +402,13 @@
   function deviceSection(d) {
     const hex = (v) => (v === undefined || v === null ? "" : v.toString(16).padStart(4, "0"));
     const tri = (id, v, on, off) => {
-      const s = el("select", { id }, el("option", { value: "", text: "Default (config.toml)" }), el("option", { value: "1", text: on }), el("option", { value: "0", text: off }));
+      const s = el("select", { id }, el("option", { value: "", text: "Default" }), el("option", { value: "1", text: on }), el("option", { value: "0", text: off }));
       s.value = v === undefined || v === null ? "" : v ? "1" : "0";
       return s;
     };
-    const atx = el("select", { id: "s-dev-atx" }, el("option", { value: "", text: "Default (config.toml)" }), el("option", { value: "enabled", text: "On" }), el("option", { value: "dry-run", text: "Dry run (log only)" }), el("option", { value: "disabled", text: "Off" }));
+    const atx = el("select", { id: "s-dev-atx" }, el("option", { value: "", text: "Default" }), el("option", { value: "enabled", text: "On" }), el("option", { value: "dry-run", text: "Dry run (log only)" }), el("option", { value: "disabled", text: "Off" }));
     atx.value = d.atx || "";
-    const layout = el("select", { id: "s-dev-layout" }, el("option", { value: "", text: "Default (config.toml)" }));
+    const layout = el("select", { id: "s-dev-layout" }, el("option", { value: "", text: "Default" }));
     api("GET", "/api/hid/layouts").then((r) => {
       for (const l of r.layouts || []) layout.append(el("option", { value: l.id, text: l.name }));
       layout.value = d.paste_layout || "";
@@ -423,6 +424,8 @@
       field("ATX power control", atx),
       field("Host keyboard layout for paste", layout, "The layout the host is set to. Paste uses it to type each character; live typing does not depend on it."),
       field("Wake the host from sleep", tri("s-dev-wake", d.remote_wakeup, "On", "Off"), "A key press or click wakes a sleeping host, like a real keyboard. The host must allow USB wakeup."),
+      field("HDMI audio", tri("s-dev-audio", d.audio_enabled, "On", "Off"), "Off removes audio for everyone. To mute only your own browser, use the speaker button in the top bar."),
+      field("Audio bit rate (kbit/s)", el("input", { id: "s-dev-abr", type: "number", min: "6", max: "510", value: d.audio_bitrate ?? "", placeholder: "128" }), "6 to 510. Higher sounds better and uses more of the network."),
       el("div", { class: "row" }, el("button", { text: "Save device settings", onclick: saveDevice })),
       msg("s-dev-msg"),
     );
@@ -447,12 +450,59 @@
     if (val("s-dev-atx")) d.atx = val("s-dev-atx");
     if (val("s-dev-layout")) d.paste_layout = val("s-dev-layout");
     tri("s-dev-wake", "remote_wakeup");
+    tri("s-dev-audio", "audio_enabled");
+    num("s-dev-abr", "audio_bitrate");
     if (!await confirmDialog("Save the device settings and restart blikvmd?")) return;
     try {
       await api("PUT", "/api/settings/device", { device: d });
       setMsg("s-dev-msg", "Saved. blikvmd restarts now.");
     } catch (e) {
       setMsg("s-dev-msg", e.message, true);
+    }
+  }
+
+  /* Advanced */
+
+  function advancedSection(a) {
+    const num = (id, v, min, max, placeholder) => el("input", { id, type: "number", min, max, value: v ?? "", placeholder });
+    return section("Advanced",
+      el("p", { class: "hint", text: "Most boxes never need these. Leave a field empty to use the default. Saving restarts blikvmd." }),
+      field("Audio encoder effort (0 to 10)", num("s-adv-cx", a.audio_complexity, "0", "10", "10"), "Lower uses less CPU and sounds a little worse."),
+      field("H.264 latency guard (ms)", num("s-adv-ft", a.frame_transfer_ms, "0", "1000", "8"),
+        "Longest time one frame may take on the network. Higher gives a sharper moving picture and more delay. 0 turns the guard off, which can add a lot of delay on a slow link."),
+      field("Capture rate (frames a second)", num("s-adv-fps", a.capture_fps, "0", "240", "0"), "The rate asked of the capture chip. 0 uses the highest it offers, which gives the freshest picture."),
+      field("HTTPS port", num("s-adv-https", a.https_port, "1", "65535", "443"), "Warning: the web page moves to this port. Write it down: you need it to open the page again."),
+      field("HTTP redirect port", num("s-adv-http", a.http_port, "0", "65535", "80"), "Plain HTTP on this port only sends the browser to HTTPS. 0 turns it off."),
+      field("WebRTC UDP port", num("s-adv-udp", a.webrtc_udp_port, "0", "65535", "0"), "0 uses a new random port for each viewer. Set a fixed port only when a firewall between you and the box needs one."),
+      el("div", { class: "row" }, el("button", { text: "Save advanced settings", onclick: saveAdvanced })),
+      msg("s-adv-msg"),
+    );
+  }
+
+  async function saveAdvanced() {
+    const a = {};
+    const keys = { "s-adv-cx": "audio_complexity", "s-adv-ft": "frame_transfer_ms", "s-adv-fps": "capture_fps", "s-adv-https": "https_port", "s-adv-http": "http_port", "s-adv-udp": "webrtc_udp_port" };
+    for (const [id, key] of Object.entries(keys)) {
+      const v = val(id).trim();
+      if (v === "") continue;
+      if (!/^\d+$/.test(v)) { setMsg("s-adv-msg", "Use whole numbers only.", true); return; }
+      a[key] = Number(v);
+    }
+    const old = (data.settings.advanced || {}).https_port || 443;
+    const port = a.https_port || 443;
+    let text = "Save the advanced settings and restart blikvmd?";
+    if (port !== old) text = `Move the web page to port ${port}? After the restart, open https://${location.hostname}${port === 443 ? "" : ":" + port}/ . This page stops working.`;
+    if (!await confirmDialog(text)) return;
+    try {
+      await api("PUT", "/api/settings/advanced", { advanced: a });
+      if (port !== old) {
+        const url = `https://${location.hostname}${port === 443 ? "" : ":" + port}/`;
+        setMsg("s-adv-msg", `Saved. blikvmd restarts now. Open ${url}`);
+      } else {
+        setMsg("s-adv-msg", "Saved. blikvmd restarts now.");
+      }
+    } catch (e) {
+      setMsg("s-adv-msg", e.message, true);
     }
   }
 

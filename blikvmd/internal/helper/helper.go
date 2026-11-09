@@ -426,6 +426,22 @@ func (h *Helper) setDevice(a SetDeviceArgs) (SetDeviceResult, func(), error) {
 	return SetDeviceResult{Restart: true, Gadget: gadget}, func() { h.restartDaemon(gadget) }, nil
 }
 
+func (h *Helper) setAdvanced(a SetAdvancedArgs) (SetDeviceResult, func(), error) {
+	if err := a.Advanced.Validate(); err != nil {
+		return SetDeviceResult{}, nil, invalid(err)
+	}
+	s, err := h.settings()
+	if err != nil {
+		return SetDeviceResult{}, nil, err
+	}
+	s.Advanced = a.Advanced
+	if err := h.saveSettings(s); err != nil {
+		return SetDeviceResult{}, nil, err
+	}
+	h.log.Info("advanced settings changed; restarting blikvmd")
+	return SetDeviceResult{Restart: true}, func() { h.restartDaemon(false) }, nil
+}
+
 func (h *Helper) restartDaemon(gadget bool) {
 	ctx := context.Background()
 	rc := func(args ...string) {

@@ -28,6 +28,7 @@ func (s *Server) settingsRoutes() {
 	s.mux.Handle("PUT /api/settings/wifi", ac(s.handleWiFiSet))
 	s.mux.Handle("PUT /api/settings/region", ac(s.handleRegionSet))
 	s.mux.Handle("PUT /api/settings/device", ac(s.handleDeviceSet))
+	s.mux.Handle("PUT /api/settings/advanced", ac(s.handleAdvancedSet))
 	s.mux.Handle("PUT /api/settings/ssh", ac(s.handleSSHSet))
 	s.mux.Handle("POST /api/settings/ssh/keys", ac(s.handleKeyAdd))
 	s.mux.Handle("POST /api/settings/ssh/keys/remove", ac(s.handleKeyRemove))
@@ -171,6 +172,13 @@ func (s *Server) handleRegionSet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeviceSet(w http.ResponseWriter, r *http.Request) {
 	var res helper.SetDeviceResult
 	if s.simple(w, r, helper.OpSetDevice, &helper.SetDeviceArgs{}, &res) {
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func (s *Server) handleAdvancedSet(w http.ResponseWriter, r *http.Request) {
+	var res helper.SetDeviceResult
+	if s.simple(w, r, helper.OpSetAdvanced, &helper.SetAdvancedArgs{}, &res) {
 		writeJSON(w, http.StatusOK, res)
 	}
 }

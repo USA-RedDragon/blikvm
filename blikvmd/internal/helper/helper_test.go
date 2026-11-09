@@ -772,6 +772,27 @@ func TestStaleRevertApplyIsSkipped(t *testing.T) {
 	}
 }
 
+func TestAdvanced(t *testing.T) {
+	e := newEnv(t)
+	port, cx := 8443, 4
+	var r SetDeviceResult
+	after := e.ok(OpSetAdvanced, SetAdvancedArgs{Advanced: sysconf.Advanced{HTTPSPort: &port, AudioComplexity: &cx}}, &r)
+	if !r.Restart || r.Gadget {
+		t.Fatalf("%+v", r)
+	}
+	after()
+	if !e.os.took("rc-service blikvmd restart") {
+		t.Errorf("%v", e.os.cmds)
+	}
+	s, err := sysconf.Load(e.path(SettingsFile))
+	if err != nil || *s.Advanced.HTTPSPort != 8443 || *s.Advanced.AudioComplexity != 4 {
+		t.Fatal(s, err)
+	}
+	bad := 0
+	e.fails(OpSetAdvanced, SetAdvancedArgs{Advanced: sysconf.Advanced{HTTPSPort: &bad}}, CodeInvalid)
+	e.fails(OpSetAdvanced, json.RawMessage(`{"advanced":{"https_port":443,"bogus":1}}`), CodeInvalid)
+}
+
 func TestBootConvertsJSON(t *testing.T) {
 	e := newEnv(t)
 	write(t, e.path(LegacySettingsFile), `{"version":1,"network":{"mode":"dhcp","hostname":"oldbox"},"region":"DE","device":{"atx":"disabled"}}`, 0o640)

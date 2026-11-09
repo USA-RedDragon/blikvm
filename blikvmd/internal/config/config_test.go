@@ -190,8 +190,17 @@ device:
   vendor_id: 4660
   product_id: 22136
   atx: disabled
+  audio_enabled: false
+  audio_bitrate: 32
+advanced:
+  audio_complexity: 3
+  frame_transfer_ms: 20
+  capture_fps: 30
+  https_port: 8443
+  http_port: 0
+  webrtc_udp_port: 40000
 `)
-	c, err := Load(loader(t, ""), sp, func(err error) { t.Fatal(err) })
+	c, err := Load(loader(t, "server:\n  listen: 10.0.0.1:443\n"), sp, func(err error) { t.Fatal(err) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,16 +208,26 @@ device:
 		c.HID.VendorID != 0x1234 || c.HID.ProductID != 0x5678 || c.ATX.Mode != ATXDisabled {
 		t.Fatalf("%+v %+v %+v", c.Screen, c.HID, c.ATX)
 	}
+	if c.Audio.Enabled || c.Audio.Bitrate != 32 || c.Audio.LowBitrate != 32 || c.Audio.Complexity != 3 {
+		t.Fatalf("%+v", c.Audio)
+	}
+	if c.Video.H264.FrameTransfer != 20*time.Millisecond || c.Video.CaptureFPS != 30 || c.Video.WebRTC.UDPPort != 40000 {
+		t.Fatalf("%+v", c.Video)
+	}
+	if c.Server.Listen != "10.0.0.1:8443" || c.Server.HTTPRedirect != "" {
+		t.Fatalf("%+v", c.Server)
+	}
 
 	for _, bad := range []string{
 		"version: 1\nnetwork: {mode: dhcp}\ndevice: {screen_brightness: 400}\n",
 		"version: 1\nnetwork: {mode: dhcp}\ndevice: {screen_brightnes: 40}\n",
+		"version: 1\nnetwork: {mode: dhcp}\ndevice: {screen_brightness: 40}\nadvanced: {https_port: 80}\n",
 	} {
 		write(t, sp, bad)
 		var warned error
 		c, err = Load(loader(t, ""), sp, func(err error) { warned = err })
-		if err != nil || warned == nil || c.Screen.Brightness != 100 {
-			t.Fatal(bad, err, warned, c.Screen.Brightness)
+		if err != nil || warned == nil || c.Screen.Brightness != 100 || c.Server.Listen != ":443" {
+			t.Fatal(bad, err, warned, c.Screen.Brightness, c.Server)
 		}
 	}
 	if c, err := Load(loader(t, ""), filepath.Join(dir, "none"), func(err error) { t.Fatal(err) }); err != nil || !c.Screen.StartOn {
@@ -227,3 +246,22 @@ func TestApplyDeviceHID(t *testing.T) {
 	}
 }
 
+func TestApplyAdvancedPorts(t *testing.T) {
+	c := Default()
+	https, http := 8443, 8080
+	if err := c.ApplyAdvanced(sysconf.Advanced{HTTPSPort: &https, HTTPPort: &http}); err != nil {
+		t.Fatal(err)
+	}
+	if c.Server.Listen != ":8443" || c.Server.HTTPRedirect != ":8080" {
+		t.Fatalf("%+v", c.Server)
+	}
+	c = Default()
+	if err := c.ApplySettings(sysconf.Settings{Advanced: sysconf.Advanced{HTTPSPort: ptr(80)}}); err == nil {
+		t.Fatal("HTTPS on the redirect port accepted")
+	}
+	if c.Server.Listen != ":443" {
+		t.Fatal("a failed ApplySettings changed the config")
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

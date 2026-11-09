@@ -167,6 +167,29 @@ func TestDecodeLegacy(t *testing.T) {
 	}
 }
 
+func TestAdvancedValidate(t *testing.T) {
+	good := Advanced{AudioComplexity: ptr(5), FrameTransfer: ptr(0), CaptureFPS: ptr(60), HTTPSPort: ptr(8443), HTTPPort: ptr(0), WebRTCPort: ptr(40000)}
+	if err := good.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []Advanced{{AudioComplexity: ptr(11)}, {FrameTransfer: ptr(-1)}, {FrameTransfer: ptr(1001)}, {CaptureFPS: ptr(-1)},
+		{HTTPSPort: ptr(0)}, {HTTPSPort: ptr(70000)}, {HTTPPort: ptr(-1)}, {WebRTCPort: ptr(65536)}, {HTTPSPort: ptr(8080), HTTPPort: ptr(8080)}} {
+		if a.Validate() == nil {
+			t.Errorf("%+v accepted", a)
+		}
+	}
+	for _, d := range []Device{{AudioBitrate: ptr(5)}, {AudioBitrate: ptr(511)}} {
+		if d.Validate() == nil {
+			t.Errorf("%+v accepted", d)
+		}
+	}
+	s := Default()
+	s.Advanced.HTTPSPort = ptr(0)
+	if s.Validate() == nil {
+		t.Error("settings with a bad advanced value accepted")
+	}
+}
+
 func TestPassphrase(t *testing.T) {
 	for _, p := range []string{"12345678", `a"b\c'd e$f` + "`", strings.Repeat("x", 63)} {
 		if err := ValidPassphrase(p); err != nil {

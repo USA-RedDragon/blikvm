@@ -27,7 +27,7 @@ func TestSettingsNeedLoginAndCSRF(t *testing.T) {
 		t.Fatalf("no login: %d", resp.StatusCode)
 	}
 	csrf := e.login(t)
-	for _, p := range []string{"/api/settings/region", "/api/settings/ssh", "/api/settings/device", "/api/settings/wifi"} {
+	for _, p := range []string{"/api/settings/region", "/api/settings/ssh", "/api/settings/device", "/api/settings/advanced", "/api/settings/wifi"} {
 		if resp, _ := e.do(t, "PUT", p, "", map[string]any{}, nil); resp.StatusCode != 403 {
 			t.Errorf("%s without CSRF: %d", p, resp.StatusCode)
 		}
@@ -46,6 +46,13 @@ func TestSettingsNeedLoginAndCSRF(t *testing.T) {
 	}
 	if resp, _ := e.do(t, "PUT", "/api/settings/region", csrf, map[string]any{"region": "DE"}, nil); resp.StatusCode != 200 || string(e.h.args[helper.OpSetRegion]) != `{"region":"DE"}` {
 		t.Errorf("region: %d %s", resp.StatusCode, e.h.args[helper.OpSetRegion])
+	}
+	if resp, _ := e.do(t, "PUT", "/api/settings/advanced", csrf, map[string]any{"advanced": map[string]any{"https_port": 8443}}, nil); resp.StatusCode != 200 ||
+		string(e.h.args[helper.OpSetAdvanced]) != `{"advanced":{"https_port":8443}}` {
+		t.Errorf("advanced: %d %s", resp.StatusCode, e.h.args[helper.OpSetAdvanced])
+	}
+	if resp, _ := e.do(t, "PUT", "/api/settings/advanced", csrf, map[string]any{"advanced": map[string]any{"https_prot": 8443}}, nil); resp.StatusCode != 400 {
+		t.Errorf("advanced with an unknown field: %d", resp.StatusCode)
 	}
 	e.h.failNext = &helper.Error{Code: helper.CodeInvalid, Msg: "unknown region"}
 	if resp, m := e.do(t, "PUT", "/api/settings/region", csrf, map[string]any{"region": "ZZ"}, nil); resp.StatusCode != 400 || m["error"] != "unknown region" {

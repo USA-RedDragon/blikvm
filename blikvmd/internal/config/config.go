@@ -15,6 +15,7 @@ import (
 	"net"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
@@ -23,8 +24,8 @@ import (
 )
 
 // SettingsFile is the system settings file that the web UI changes
-// through the root helper. Its device settings override the rest of the
-// configuration.
+// through the root helper. Its device and advanced settings override the
+// rest of the configuration.
 const SettingsFile = "/data/system/settings.yaml"
 
 // OverrideFile is the optional override file, a tool for development and
@@ -487,16 +488,66 @@ func (c *Config) ApplyDevice(d sysconf.Device) error {
 	if d.RemoteWakeup != nil {
 		c.HID.RemoteWakeup = *d.RemoteWakeup
 	}
+	if d.AudioEnabled != nil {
+		c.Audio.Enabled = *d.AudioEnabled
+	}
+	if d.AudioBitrate != nil {
+		c.Audio.Bitrate = *d.AudioBitrate
+		c.Audio.LowBitrate = min(c.Audio.LowBitrate, c.Audio.Bitrate)
+	}
 	return c.check()
 }
 
-// ApplySettings puts the device settings over c. On an error c is
-// unchanged.
+// ApplyAdvanced puts the advanced settings from the web UI over c. Unset
+// fields keep their values. A port replaces the port of a listen address
+// and keeps its host.
+func (c *Config) ApplyAdvanced(a sysconf.Advanced) error {
+	if err := a.Validate(); err != nil {
+		return err
+	}
+	if a.AudioComplexity != nil {
+		c.Audio.Complexity = *a.AudioComplexity
+	}
+	if a.FrameTransfer != nil {
+		c.Video.H264.FrameTransfer = time.Duration(*a.FrameTransfer) * time.Millisecond
+	}
+	if a.CaptureFPS != nil {
+		c.Video.CaptureFPS = *a.CaptureFPS
+	}
+	if a.HTTPSPort != nil {
+		c.Server.Listen = withPort(c.Server.Listen, *a.HTTPSPort)
+	}
+	if a.HTTPPort != nil {
+		if *a.HTTPPort == 0 {
+			c.Server.HTTPRedirect = ""
+		} else {
+			c.Server.HTTPRedirect = withPort(c.Server.HTTPRedirect, *a.HTTPPort)
+		}
+	}
+	if a.WebRTCPort != nil {
+		c.Video.WebRTC.UDPPort = *a.WebRTCPort
+	}
+	return c.check()
+}
+
+func withPort(addr string, port int) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = ""
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// ApplySettings puts the device and advanced settings over c. On an error
+// c is unchanged.
 func (c *Config) ApplySettings(s sysconf.Settings) error {
 	n := *c
 	n.Video.H264.Presets = maps.Clone(c.Video.H264.Presets)
 	if err := n.ApplyDevice(s.Device); err != nil {
 		return fmt.Errorf("device settings: %w", err)
+	}
+	if err := n.ApplyAdvanced(s.Advanced); err != nil {
+		return fmt.Errorf("advanced settings: %w", err)
 	}
 	*c = n
 	return nil

@@ -60,6 +60,7 @@ const (
 	OpAddKey         = "add-key"
 	OpRemoveKey      = "remove-key"
 	OpSetDevice      = "set-device"
+	OpSetAdvanced    = "set-advanced"
 	OpUpdateInstall  = "update-install"
 	OpUpdateStatus   = "update-status"
 	OpReboot         = "reboot"
@@ -157,6 +158,11 @@ type RemoveKeyArgs struct {
 // SetDeviceArgs are the arguments of OpSetDevice.
 type SetDeviceArgs struct {
 	Device sysconf.Device `json:"device"`
+}
+
+// SetAdvancedArgs are the arguments of OpSetAdvanced.
+type SetAdvancedArgs struct {
+	Advanced sysconf.Advanced `json:"advanced"`
 }
 
 // SetDeviceResult tells blikvmd what the helper will restart.

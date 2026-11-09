@@ -173,6 +173,13 @@ func (h *Helper) dispatch(ctx context.Context, req Request, file *os.File) (any,
 		}
 		r, after, err := h.setDevice(a)
 		return r, after, err
+	case OpSetAdvanced:
+		var a SetAdvancedArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		r, after, err := h.setAdvanced(a)
+		return r, after, err
 	case OpUpdateInstall:
 		var a Password
 		if err := decodeArgs(req.Args, &a); err != nil {
