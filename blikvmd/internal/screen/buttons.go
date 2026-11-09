@@ -81,6 +81,7 @@ func (b *Buttons) Event(code int, down bool, now time.Time) []Action {
 				return []Action{ActInfoOff}
 			}
 			return []Action{ActToggle}
+		case Pressed, Holding, Rebooting:
 		}
 	case KeyInfo:
 		if down {
@@ -92,6 +93,7 @@ func (b *Buttons) Event(code int, down bool, now time.Time) []Action {
 			case Idle:
 				b.phase, b.pressAt = Pressed, now
 				b.infoShown = now.Before(b.infoUntil)
+			case Pressed, Holding, Rebooting:
 			}
 			return nil
 		}
@@ -115,6 +117,7 @@ func (b *Buttons) Event(code int, down bool, now time.Time) []Action {
 		case Holding:
 			b.phase = Idle
 			return []Action{ActCancel}
+		case Idle, Countdown, Rebooting:
 		}
 	}
 	return nil
@@ -139,6 +142,7 @@ func (b *Buttons) Tick(now time.Time) []Action {
 			b.phase, b.phaseAt = Rebooting, now
 			return []Action{ActReboot}
 		}
+	case Idle, Rebooting:
 	}
 	return nil
 }

@@ -213,6 +213,7 @@ func (s *Screen) render(v view, setup SetupView, now time.Time, w, h int) *image
 		return RenderCountdown(s.buttons.CountdownLeft(now), w, h)
 	case viewRebooting:
 		return RenderRebooting(s.opt.RebootMode != RebootEnabled || s.opt.Reboot == nil, w, h)
+	case viewStatus:
 	}
 	return Render(s.src.Status(), w, h)
 }
