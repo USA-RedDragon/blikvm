@@ -181,6 +181,10 @@ type LinkStats struct {
 	// SendMs is the time to hand one frame to the network (WebRTC:
 	// packetize, encrypt and send; WebSocket: write both messages).
 	SendMs float64 `json:"send_ms"`
+	// DriftPPM is how fast the one-way delay drifts with no queue (the
+	// receiver's clock against the board's), as the queue estimate removes
+	// it.
+	DriftPPM float64 `json:"drift_ppm"`
 }
 
 // ErrTooManyViewers is returned by Join when MaxViewers are connected.

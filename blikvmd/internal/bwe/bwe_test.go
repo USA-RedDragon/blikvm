@@ -1,7 +1,9 @@
 package bwe
 
 import (
+	"math"
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 )
@@ -35,6 +37,8 @@ type result struct {
 	nearKey []bool
 	sent    []float64
 	cap_    []float64
+	// read is the queue delay the sender measured from each report.
+	read []time.Duration
 }
 
 type scenario struct {
@@ -47,6 +51,9 @@ type scenario struct {
 	// data message of a frame (uniform from 1 ms up to it). It makes the
 	// header-to-data gap of a small frame mostly noise.
 	recvNoise time.Duration
+	// skew is how much faster the receiver's clock runs than the
+	// sender's (3e-4 is 300 ppm).
+	skew float64
 }
 
 // run simulates a viewer. With gcc false the receiver reports the header
@@ -77,6 +84,9 @@ func runCfg(t *testing.T, sc scenario, cfg Config) result {
 	debt := 0.0
 	var worst time.Duration
 	var lastKey time.Duration = -time.Hour
+	recv := func(t time.Time) int64 {
+		return t.Add(offset + time.Duration(sc.skew*float64(t.Sub(t0)))).UnixMicro()
+	}
 	for ms := time.Duration(0); ms < sc.length; ms += time.Millisecond {
 		l.drain(ms, time.Millisecond)
 		if ms%(time.Second/30) < time.Millisecond {
@@ -102,7 +112,7 @@ func runCfg(t *testing.T, sc scenario, cfg Config) result {
 			if sc.recvNoise > 0 {
 				last += time.Millisecond + time.Duration(r.Int63n(int64(sc.recvNoise-time.Millisecond)+1))
 			}
-			arrivals = append(arrivals, Arrival{Seq: seq, Header: at.Add(first + offset).UnixMicro(), Frame: at.Add(last + offset).UnixMicro()})
+			arrivals = append(arrivals, Arrival{Seq: seq, Header: recv(at.Add(first)), Frame: recv(at.Add(last))})
 			sentBits += bits
 			for i := 0; i < int(bits/12000)+1; i++ {
 				packets++
@@ -128,7 +138,7 @@ func runCfg(t *testing.T, sc scenario, cfg Config) result {
 				var ready []Arrival
 				var later []Arrival
 				for _, a := range arrivals {
-					if a.Frame <= now.Add(offset).UnixMicro() {
+					if a.Frame <= recv(now) {
 						ready = append(ready, a)
 					} else {
 						later = append(later, a)
@@ -144,6 +154,7 @@ func runCfg(t *testing.T, sc scenario, cfg Config) result {
 			res.nearKey = append(res.nearKey, ms-lastKey <= 600*time.Millisecond)
 			res.sent = append(res.sent, sentBits*10)
 			res.cap_ = append(res.cap_, sc.capacity(ms))
+			res.read = append(res.read, f.QueueDelay)
 			sentBits, lost, packets, worst = 0, 0, 0, 0
 		}
 	}
@@ -307,6 +318,61 @@ func TestDelayTracker(t *testing.T) {
 	}
 }
 
+// TestDelayTrackerDrift: with reports every 100 ms whose smallest delay
+// jitters by up to 4 ms and drifts by 300 ppm, the tracker learns the
+// drift and reads no standing queue; a real 8 ms queue that then stands
+// for 20 s, or a queue that builds by 2 ms a second, still reads in full.
+func TestDelayTrackerDrift(t *testing.T) {
+	r := rand.New(rand.NewSource(2))
+	t0 := time.Unix(0, 0)
+	const drift = 3e-4
+	delay := func(i int, queue time.Duration) (time.Time, time.Duration) {
+		at := t0.Add(time.Duration(i) * 100 * time.Millisecond)
+		return at, 20*time.Millisecond + time.Duration(drift*float64(at.Sub(t0))) +
+			time.Duration(r.Int63n(int64(4*time.Millisecond))) + queue
+	}
+	run := func(name string, queue func(i int) time.Duration, check func(i int, q time.Duration)) {
+		var d DelayTracker
+		var worst time.Duration
+		for i := 0; i < 3000; i++ {
+			q := d.Add(delay(i, queue(i)))
+			if i >= 1200 {
+				check(i, q)
+				if queue(i) == 0 {
+					worst = max(worst, q)
+				}
+			}
+		}
+		t.Logf("%s: drift %.0f ppm, largest reading without a queue %v", name, d.Drift()*1e6, worst)
+		if math.Abs(d.Drift()-drift) > 1e-4 {
+			t.Errorf("%s: drift %.0f ppm, want 300", name, d.Drift()*1e6)
+		}
+		if worst > 5*time.Millisecond {
+			t.Errorf("%s: reads %v with no queue, enough to hold the estimate", name, worst)
+		}
+	}
+	run("standing", func(i int) time.Duration {
+		if i >= 2000 && i < 2200 {
+			return 8 * time.Millisecond
+		}
+		return 0
+	}, func(i int, q time.Duration) {
+		if i >= 2000 && i < 2200 && q < 4*time.Millisecond {
+			t.Errorf("standing 8 ms queue read as %v %.1f s after it began", q, float64(i-2000)/10)
+		}
+	})
+	run("building", func(i int) time.Duration {
+		if i >= 2000 && i < 2050 {
+			return time.Duration(i-2000) * 200 * time.Microsecond
+		}
+		return 0
+	}, func(i int, q time.Duration) {
+		if i == 2049 && q < 6*time.Millisecond {
+			t.Errorf("a queue built to 9.8 ms read as %v", q)
+		}
+	})
+}
+
 // TestOneLateReport: a single report with a large queue (a busy receiver)
 // does not cut; two in a row do.
 func TestOneLateReport(t *testing.T) {
@@ -386,5 +452,44 @@ func TestRecoversAfterDeepCongestion(t *testing.T) {
 	}
 	if maxQ > 30*time.Millisecond {
 		t.Errorf("queue %v", maxQ)
+	}
+}
+
+// TestClockSkew runs a link that steps from 4 to 10 Mbit/s at 90 s while
+// the receiver's clock runs 300 ppm fast or slow, as it can while ntpd
+// slews one of the two clocks. The one-way delay then grows or shrinks by
+// 0.3 ms a second with no queue at all. The queue reading must stay near
+// 0, and the estimate must follow the step up as fast as without skew.
+func TestClockSkew(t *testing.T) {
+	cfg := MeasuredConfig(2_000_000, 100_000, 50_000_000, 0)
+	sc := scenario{capacity: func(t time.Duration) float64 {
+		if t < 90*time.Second {
+			return 4_000_000
+		}
+		return 10_000_000
+	}, moving: always, length: 150 * time.Second}
+	const step = 900
+	base := runCfg(t, sc, cfg)
+	want := reach(base, step, 0.75)
+	for _, skew := range []float64{3e-4, -3e-4} {
+		sc.skew = skew
+		r := runCfg(t, sc, cfg)
+		var reads []time.Duration
+		for i := 400; i < len(r.read); i++ {
+			if !r.nearKey[i] && (i < step || i > step+100) {
+				reads = append(reads, r.read[i])
+			}
+		}
+		slices.Sort(reads)
+		p50, p90 := reads[len(reads)/2], reads[len(reads)*9/10]
+		got := reach(r, step, 0.75)
+		t.Logf("skew %+.0f ppm: queue reading p50 %v p90 %v; 75%% of 10 Mbit/s %.1f s after the step, %.1f s without skew",
+			skew*1e6, p50, p90, float64(got-step)/10, float64(want-step)/10)
+		if p90 > 3*time.Millisecond {
+			t.Errorf("skew %+.0f ppm: queue reading p90 %v with no queue", skew*1e6, p90)
+		}
+		if got < 0 || got > want+10 {
+			t.Errorf("skew %+.0f ppm: the estimate follows the step up %.1f s late", skew*1e6, float64(got-want)/10)
+		}
 	}
 }

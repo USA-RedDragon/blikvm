@@ -547,6 +547,6 @@ func (v *videoConn) updateLocked(f bwe.Feedback) {
 	v.viewer.Report(h264enc.LinkStats{
 		Transport: "webcodecs", Preset: v.preset, Ceiling: v.ceiling, Estimate: e, Reason: v.est.Reason(),
 		QueueMs: float64(v.queue.Microseconds()) / 1000, LinkRate: int(v.linkRate), SentRate: int(v.sentRate),
-		Feedback: !v.lastFB.IsZero() && f.Now.Sub(v.lastFB) < time.Second, SendMs: v.sendMs,
+		Feedback: !v.lastFB.IsZero() && f.Now.Sub(v.lastFB) < time.Second, SendMs: v.sendMs, DriftPPM: v.flog.Drift() * 1e6,
 	})
 }

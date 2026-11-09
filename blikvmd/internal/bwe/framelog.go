@@ -109,6 +109,10 @@ func (l *FrameLog) Sent(seq uint32, at time.Time, bytes int, key bool) {
 	}
 }
 
+// Drift returns the delay drift the queue estimate removes, in seconds
+// per second.
+func (l *FrameLog) Drift() float64 { return l.tracker.Drift() }
+
 // Report applies a receiver report received at now. It returns the
 // standing queue delay (valid if ok), the median link rate of this report
 // and the conservative rate of the last 2 s (each 0 if unknown).

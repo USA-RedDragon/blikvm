@@ -461,7 +461,7 @@ func (c *Session) updateLocked(f bwe.Feedback) {
 	c.viewer.SetLimit(max(e-c.audioRate(f.Now), c.s.cfg.MinBitrate))
 	c.viewer.Report(h264enc.LinkStats{Transport: "webrtc", Preset: c.rates.Preset, Ceiling: c.rates.Ceiling, Estimate: e,
 		Reason: c.ctl.Reason(), SentRate: int(f.Sent), LinkRate: int(c.rate),
-		QueueMs: float64(c.queue.Microseconds()) / 1000, Feedback: f.Now.Sub(c.lastFB) < time.Second, SendMs: c.sendMs})
+		QueueMs: float64(c.queue.Microseconds()) / 1000, Feedback: f.Now.Sub(c.lastFB) < time.Second, SendMs: c.sendMs, DriftPPM: c.delays.Drift() * 1e6})
 }
 
 // control updates the estimate every 250 ms while no feedback arrives, so

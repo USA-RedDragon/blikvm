@@ -8,6 +8,7 @@
 package bwe
 
 import (
+	"sort"
 	"time"
 )
 
@@ -333,17 +334,44 @@ func (c *Controller) Update(f Feedback) int {
 // minus the smallest delay of the last Window. A queue that empties
 // within a report interval, such as one large frame on a link with spare
 // capacity, does not count.
+//
+// The two clocks also run at slightly different rates (ntpd slews a
+// clock by up to 500 ppm), so with no queue the delay drifts by up to a
+// millisecond a second; the smallest delay of 30 s ago would then make a
+// steady queue of drift times 30 s appear. The tracker takes the smallest
+// delay of every 5 s over the last 2 minutes, estimates the drift as the
+// median slope between them (Theil-Sen, so a queue that stands for less
+// than about a third of that time does not move it), and moves the old
+// samples by the drift before it takes the base. Jitter and real queues
+// change the delay within seconds and are not taken for drift.
 type DelayTracker struct {
-	// Window is how long the base delay is remembered; it also absorbs
-	// clock drift. 0 means 30 s.
+	// Window is how long the base delay is remembered. 0 means 30 s.
 	Window time.Duration
-	mins   []delaySample
+	s      []delaySample
+	// buckets holds the smallest sample of each driftBucket, the last one
+	// still open; drift is their median slope, updated when one closes.
+	buckets []delaySample
+	epoch   time.Time
+	drift   float64
 }
 
 type delaySample struct {
 	t time.Time
 	d time.Duration
 }
+
+const (
+	driftBucket  = 5 * time.Second
+	driftHistory = 2 * time.Minute
+	// driftPairGap is the shortest time between two buckets whose slope
+	// counts; shorter pairs mostly measure jitter.
+	driftPairGap = 10 * time.Second
+	// driftMin is how many closed buckets the estimate needs.
+	driftMin = 6
+	// maxDrift bounds the estimate: two clocks that ntpd slews in opposite
+	// directions at its 500 ppm limit.
+	maxDrift = 1e-3
+)
 
 // Add records the smallest one-way delay of a report received at now and
 // returns the standing queue delay.
@@ -353,15 +381,63 @@ func (d *DelayTracker) Add(now time.Time, minDelay time.Duration) time.Duration 
 		w = 30 * time.Second
 	}
 	cut := 0
-	for cut < len(d.mins) && now.Sub(d.mins[cut].t) > w {
+	for cut < len(d.s) && now.Sub(d.s[cut].t) > w {
 		cut++
 	}
-	d.mins = d.mins[cut:]
-	for len(d.mins) > 0 && d.mins[len(d.mins)-1].d >= minDelay {
-		d.mins = d.mins[:len(d.mins)-1]
+	d.s = append(d.s[cut:], delaySample{now, minDelay})
+	d.addBucket(now, minDelay)
+	base := minDelay
+	for _, x := range d.s {
+		base = min(base, x.d+time.Duration(d.drift*float64(now.Sub(x.t))))
 	}
-	d.mins = append(d.mins, delaySample{now, minDelay})
-	return minDelay - d.mins[0].d
+	return minDelay - base
+}
+
+// Drift returns the estimated rate at which the delay drifts with no
+// queue, in seconds per second (3e-4 is 300 ppm).
+func (d *DelayTracker) Drift() float64 { return d.drift }
+
+func (d *DelayTracker) addBucket(now time.Time, delay time.Duration) {
+	if d.epoch.IsZero() {
+		d.epoch = now
+	}
+	open := d.epoch.Add(now.Sub(d.epoch).Truncate(driftBucket))
+	if n := len(d.buckets); n > 0 && !d.buckets[n-1].t.Before(open) {
+		if delay < d.buckets[n-1].d {
+			d.buckets[n-1] = delaySample{now, delay}
+		}
+		return
+	}
+	cut := 0
+	for cut < len(d.buckets) && now.Sub(d.buckets[cut].t) > driftHistory {
+		cut++
+	}
+	d.buckets = d.buckets[cut:]
+	d.drift = medianSlope(d.buckets)
+	d.buckets = append(d.buckets, delaySample{now, delay})
+}
+
+func medianSlope(b []delaySample) float64 {
+	if len(b) < driftMin {
+		return 0
+	}
+	var slopes []float64
+	for i := range b {
+		for j := i + 1; j < len(b); j++ {
+			if dt := b[j].t.Sub(b[i].t); dt >= driftPairGap {
+				slopes = append(slopes, float64(b[j].d-b[i].d)/float64(dt))
+			}
+		}
+	}
+	if len(slopes) == 0 {
+		return 0
+	}
+	sort.Float64s(slopes)
+	m := slopes[len(slopes)/2]
+	if len(slopes)%2 == 0 {
+		m = (m + slopes[len(slopes)/2-1]) / 2
+	}
+	return max(-maxDrift, min(maxDrift, m))
 }
 
 // MeasuredConfig returns the settings for a transport that measures the
