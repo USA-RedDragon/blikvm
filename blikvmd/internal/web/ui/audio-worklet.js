@@ -5,9 +5,11 @@
 // blikvmd-player plays the decoded packets of the audio socket. Each chunk
 // comes with the AudioContext time at which its first sample should be
 // heard. The player follows that schedule: when it runs early or late it
-// plays slightly slower or faster (at most MAX_STRETCH), so the buffer
-// absorbs network jitter and the drift between the board's clock and the
-// sound card's without clicks; when it is more than RESYNC seconds off,
+// plays slightly slower or faster, so the buffer absorbs network jitter
+// and the drift between the board's clock and the sound card's without
+// clicks. The correction for an error is at most MAX_STRETCH (3.5 cents,
+// as a slow wobble); the learned drift may reach MAX_DRIFT, since a
+// constant pitch offset is not heard; when it is more than RESYNC seconds off,
 // for example after lost packets, it waits in silence or skips ahead.
 //
 // blikvmd-tap passes its input through (the WebRTC path).
@@ -16,6 +18,7 @@
 // context time at which they are played, for the latency test.
 
 const MAX_STRETCH = 0.002;
+const MAX_DRIFT = 0.01;
 const GAIN = 0.05;
 const GAIN_I = 0.005;
 const RESYNC = 0.06;
@@ -119,8 +122,8 @@ class Player extends AudioWorkletProcessor {
     // drift, so the player ends up on schedule rather than a fixed
     // distance behind it.
     const dt = n / sampleRate;
-    this.integ = Math.max(-MAX_STRETCH / GAIN_I, Math.min(MAX_STRETCH / GAIN_I, this.integ + this.err * dt));
-    this.ratio = 1 + Math.max(-MAX_STRETCH, Math.min(MAX_STRETCH, -this.err * GAIN - this.integ * GAIN_I));
+    this.integ = Math.max(-MAX_DRIFT / GAIN_I, Math.min(MAX_DRIFT / GAIN_I, this.integ + this.err * dt));
+    this.ratio = 1 + Math.max(-MAX_STRETCH, Math.min(MAX_STRETCH, -this.err * GAIN)) - this.integ * GAIN_I;
     this.ratioAvg += 0.0005 * (this.ratio - this.ratioAvg);
     this.render(L, R, 0, n, this.ratio);
     this.report();

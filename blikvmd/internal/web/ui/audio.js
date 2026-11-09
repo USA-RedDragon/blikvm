@@ -12,7 +12,9 @@
 // picture. The video is never delayed for the sound.
 
 const AUDIO_HDR = 24;
-const AUDIO_MIN_TARGET = 30;
+const AUDIO_MIN_TARGET = 12;
+const AUDIO_MARGIN = 3;
+const AUDIO_FIRST = 10;
 const AUDIO_MAX_TARGET = 400;
 const audioTest = new URLSearchParams(location.search).has("audiotest");
 
@@ -27,6 +29,10 @@ const blikvmdAudio = {
   transport: "",
   rtc: null,
   target: 120,
+  targetSet: false,
+  lowSince: 0,
+  decodeMs: 0,
+  arrivals: new Map(),
   delays: [],
   stats: null,
   server: null,
@@ -94,6 +100,9 @@ const blikvmdAudio = {
     if (this.transport === "webrtc") this.stopRTC();
     this.transport = "";
     this.delays = [];
+    this.targetSet = false;
+    this.decodeMs = 0;
+    this.arrivals = new Map();
   },
 
   preset() { return wantPreset() === "low" ? "low" : ""; },
@@ -167,6 +176,7 @@ const blikvmdAudio = {
     const data = new Uint8Array(buf, AUDIO_HDR);
     if (this.format === "opus") {
       if (!this.dec) return;
+      this.arrivals.set(capUs, now);
       this.dec.decode(new EncodedAudioChunk({ type: "key", timestamp: capUs, data }));
       return;
     }
@@ -185,6 +195,13 @@ const blikvmdAudio = {
     ad.copyTo(l, { planeIndex: 0, format: "f32-planar" });
     ad.copyTo(r, { planeIndex: ad.numberOfChannels > 1 ? 1 : 0, format: "f32-planar" });
     const capMs = ad.timestamp / 1000;
+    const arr = this.arrivals.get(ad.timestamp);
+    if (arr !== undefined) {
+      this.arrivals.delete(ad.timestamp);
+      const d = performance.now() - arr;
+      this.decodeMs = this.decodeMs ? this.decodeMs + 0.05 * (d - this.decodeMs) : d;
+    }
+    if (this.arrivals.size > 100) this.arrivals.clear();
     ad.close();
     this.schedule(l, r, capMs);
   },
@@ -205,6 +222,12 @@ const blikvmdAudio = {
 
   schedule(l, r, capMs) {
     if (!this.player || clock.offset === null) return;
+    // Start at the target: the first packets only measure the delay.
+    if (!this.targetSet) {
+      if (this.delays.length < AUDIO_FIRST) return;
+      this.retarget(true);
+      this.targetSet = true;
+    }
     const at = this.serverToCtx(capMs + this.target);
     this.player.port.postMessage({ l, r, at }, [l.buffer, r.buffer]);
   },
@@ -231,17 +254,23 @@ const blikvmdAudio = {
   },
 
   // retarget sets the target delay from the jitter and the video latency.
-  retarget() {
+  retarget(now) {
     if (!this.on) return;
     const v = latencyMedian();
-    if (this.transport === "ws" && this.delays.length > 20) {
+    if (this.transport === "ws" && this.delays.length >= AUDIO_FIRST) {
       const s = this.delays.map((x) => x.ms).sort((a, b) => a - b);
       const p95 = s[Math.floor(s.length * 0.95)];
       const out = this.outputMs();
-      let t = Math.max(AUDIO_MIN_TARGET + out, p95 + 5 + out);
+      let t = Math.max(AUDIO_MIN_TARGET, p95 + this.decodeMs + AUDIO_MARGIN) + out;
       if (v !== null) t = Math.max(t, v);
       t = Math.min(AUDIO_MAX_TARGET, t);
-      if (Math.abs(t - this.target) > 3) this.target = t;
+      // Raise at once; lower only when the lower target held for 5 s, so
+      // the delay does not wobble.
+      if (now === true || t > this.target + 1) { this.target = t; this.lowSince = 0; }
+      else if (t < this.target - 3) {
+        if (!this.lowSince) this.lowSince = performance.now();
+        else if (performance.now() - this.lowSince > 5000) { this.target = t; this.lowSince = 0; }
+      } else this.lowSince = 0;
     }
     if (this.transport === "webrtc") this.rtcRetarget(v);
   },
