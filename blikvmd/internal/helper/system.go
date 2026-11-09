@@ -38,6 +38,7 @@ const (
 	RunNTPD       = RunDir + "/ntpd.conf"
 	RunSSHD       = RunDir + "/sshd.conf"
 	RunWPA        = RunDir + "/wpa_supplicant.conf"
+	RunWiFiOff    = RunDir + "/wifi-off"
 	RunSudoersDir = RunDir + "/sudoers.d"
 	RunNoPasswd   = RunSudoersDir + "/nopasswd"
 	RunResolv     = "/run/resolv.conf"

@@ -16,6 +16,10 @@ depend() {
 }
 
 start() {
+	if [ -e /run/blikvm/wifi-off ]; then
+		einfo "Wi-Fi is turned off in the settings"
+		return 0
+	fi
 	if [ ! -s "$conf" ]; then
 		einfo "Wi-Fi is not set up"
 		return 0

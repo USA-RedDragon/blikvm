@@ -332,6 +332,9 @@ func TestWiFiAndRegion(t *testing.T) {
 	if _, err := os.Stat(e.path(RunWPA)); !errors.Is(err, os.ErrNotExist) {
 		t.Error("wpa conf kept with Wi-Fi off")
 	}
+	if _, err := os.Stat(e.path(RunWiFiOff)); err != nil {
+		t.Error("no wifi-off marker, so a hand-written config would still start Wi-Fi")
+	}
 }
 
 func TestNetworkConfirmRevert(t *testing.T) {

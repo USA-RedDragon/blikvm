@@ -172,7 +172,17 @@ func (h *Helper) wpaTemplate() string {
 // removes it when Wi-Fi is off. It reports whether Wi-Fi is configured.
 func (h *Helper) renderWiFi(s sysconf.Settings) (bool, error) {
 	if !s.WiFi.Enabled {
+		off := ""
+		if s.WiFi.SSID != "" {
+			off = "Wi-Fi is turned off in the settings\n"
+		}
+		if err := h.writeRun(RunWiFiOff, off, 0o644); err != nil {
+			return false, err
+		}
 		return false, h.writeRun(RunWPA, "", 0)
+	}
+	if err := h.writeRun(RunWiFiOff, "", 0); err != nil {
+		return false, err
 	}
 	sec, err := h.secrets()
 	if err != nil {
