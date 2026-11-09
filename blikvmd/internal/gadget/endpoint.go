@@ -94,7 +94,7 @@ func (e *Endpoint) addCarry(b []byte) {
 	e.carryMu.Lock()
 	for i, o := range e.deltas {
 		if o < len(b) {
-			e.carry[i] = max(-maxCarry, min(maxCarry, e.carry[i]+int(int8(b[o]))))
+			e.carry[i] = max(-maxCarry, min(maxCarry, e.carry[i]+int(int8(b[o])))) //nolint:gosec // two's complement decoding of a signed HID field
 		}
 	}
 	e.carryMu.Unlock()
@@ -113,9 +113,9 @@ func (e *Endpoint) withCarry(b []byte) ([]byte, bool) {
 		if e.carry[i] == 0 || o >= len(b) {
 			continue
 		}
-		v := int(int8(b[o])) + e.carry[i]
+		v := int(int8(b[o])) + e.carry[i] //nolint:gosec // two's complement decoding of a signed HID field
 		c := max(-127, min(127, v))
-		b[o] = byte(int8(c))
+		b[o] = byte(int8(c)) //nolint:gosec // c is in [-127, 127], encoded in two's complement
 		e.carry[i] = v - c
 		left = left || e.carry[i] != 0
 	}
@@ -252,7 +252,7 @@ func (e *Endpoint) reader() {
 			fn := e.onLEDs
 			e.ledMu.Unlock()
 			if fn != nil {
-				fn(buf[n-1])
+				fn(buf[n-1]) //nolint:gosec // 0 < n <= len(buf) after a successful Read
 			}
 		}
 	}

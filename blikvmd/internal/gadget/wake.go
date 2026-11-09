@@ -98,7 +98,7 @@ func (b *Bus) start() {
 			if err == nil {
 				b.setState(strings.TrimSpace(string(buf[:n])))
 			}
-			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLPRI | unix.POLLERR}, {Fd: int32(ev), Events: unix.POLLIN}}
+			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLPRI | unix.POLLERR}, {Fd: int32(ev), Events: unix.POLLIN}} //nolint:gosec // file descriptors fit in int32
 			if _, err := unix.Poll(fds, 2000); err != nil && !errors.Is(err, unix.EINTR) {
 				time.Sleep(time.Second)
 			}

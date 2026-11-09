@@ -409,7 +409,7 @@ func (g *Gadget) devNode(fn string) (string, error) {
 			for _, l := range strings.Split(string(ue), "\n") {
 				if name, ok := strings.CutPrefix(l, "DEVNAME="); ok {
 					p := filepath.Join("/dev", name)
-					if _, err := os.Stat(p); err == nil {
+					if _, err := os.Stat(p); err == nil { //nolint:gosec // DEVNAME comes from the kernel uevent in sysfs
 						return p, nil
 					}
 				}
