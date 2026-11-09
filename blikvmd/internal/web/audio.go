@@ -26,6 +26,11 @@ import (
 //	4  uint32 sequence number (low 32 bits; lost packets count)
 //	8  int64  capture time of the first sample
 //	16 int64  send time
+//
+// From the browser: {"t":"start","format":"opus"|"pcm","preset":"low"} (or
+// "bitrate" in bit/s), {"t":"bitrate",...} with the same fields, {"t":"stop"}
+// and {"t":"ping","id":N}. From the server: hello, started, stopped, stats
+// every second while started, pong, and error.
 const (
 	AudioPacketVersion = 1
 	AudioHeaderLen     = 24
@@ -59,6 +64,7 @@ type audioIn struct {
 	T       string `json:"t"`
 	Format  string `json:"format"`
 	Bitrate int    `json:"bitrate"`
+	Preset  string `json:"preset"`
 	ID      uint32 `json:"id"`
 }
 
@@ -119,7 +125,8 @@ func (s *Server) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 		formats = []string{"opus", "pcm"}
 	}
 	if a.send(map[string]any{"t": "hello", "formats": formats, "rate": o.Rate, "channels": o.Channels,
-		"frame_ms": float64(o.Frame.Microseconds()) / 1000, "bitrate": o.Bitrate, "header_len": AudioHeaderLen}) != nil {
+		"frame_ms": float64(o.Frame.Microseconds()) / 1000, "bitrate": o.Bitrate,
+		"presets": map[string]int{"default": o.Bitrate, "low": o.LowBitrate}, "header_len": AudioHeaderLen}) != nil {
 		return
 	}
 	go func() {
@@ -171,7 +178,7 @@ func (s *Server) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 				_ = a.send(map[string]string{"t": "error", "error": "unknown format " + m.Format})
 				continue
 			}
-			if err := a.start(f, m.Bitrate); err != nil {
+			if err := a.start(f, audioBitrate(o, m)); err != nil {
 				_ = a.send(map[string]string{"t": "error", "error": err.Error()})
 				continue
 			}
@@ -186,7 +193,7 @@ func (s *Server) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 		case "bitrate":
 			a.mu.Lock()
 			if a.l != nil {
-				a.l.SetBitrate(m.Bitrate)
+				a.l.SetBitrate(audioBitrate(o, m))
 			}
 			a.mu.Unlock()
 		case "stop":
@@ -196,6 +203,15 @@ func (s *Server) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// audioBitrate is the rate a start or bitrate message asks for: the
+// "low" preset's rate, or an explicit bit rate, or 0 for the default.
+func audioBitrate(o audio.Options, m audioIn) int {
+	if m.Preset == "low" {
+		return o.LowBitrate
+	}
+	return m.Bitrate
 }
 
 func (a *audioConn) start(f audio.Format, bitrate int) error {

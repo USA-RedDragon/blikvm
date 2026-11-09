@@ -62,7 +62,7 @@ func TestAudioWebSocket(t *testing.T) {
 	if hub.Stats().Running {
 		t.Fatal("capture runs before a listener starts")
 	}
-	sendJSON(t, ctx, c, map[string]any{"t": "start", "format": "opus", "bitrate": 64000})
+	sendJSON(t, ctx, c, map[string]any{"t": "start", "format": "opus", "preset": "low"})
 	if m, _ := next(t, ctx, c); m["t"] != "started" || m["format"] != "opus" || m["frame_samples"] != 480.0 {
 		t.Fatalf("started %v", m)
 	}
@@ -83,7 +83,7 @@ func TestAudioWebSocket(t *testing.T) {
 			t.Fatalf("packet %d sent %v after capture", i, d)
 		}
 	}
-	if s := hub.Stats(); !s.Running || s.Bitrate != 64000 {
+	if s := hub.Stats(); !s.Running || s.Bitrate != 48000 {
 		t.Fatalf("stats %+v", s)
 	}
 	sendJSON(t, ctx, c, map[string]any{"t": "start", "format": "pcm"})
