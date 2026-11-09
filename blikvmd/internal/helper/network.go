@@ -106,40 +106,50 @@ func (h *Helper) applyNetwork(ctx context.Context, old, n sysconf.Network) error
 	return errors.Join(errs...)
 }
 
-func (h *Helper) setNetwork(ctx context.Context, a SetNetworkArgs) (*Pending, error) {
+// setNetwork saves the change as pending and returns a function that
+// applies it. The caller runs it after the answer is sent, because the
+// change can cut the connection the request came on.
+func (h *Helper) setNetwork(ctx context.Context, a SetNetworkArgs) (*Pending, func(), error) {
 	if err := a.Network.Validate(); err != nil {
-		return nil, invalid(err)
+		return nil, nil, invalid(err)
 	}
 	if a.Timeout == 0 {
 		a.Timeout = DefaultConfirm
 	}
 	if a.Timeout < MinConfirm || a.Timeout > MaxConfirm {
-		return nil, invalidf("the confirm window must be between %d and %d seconds", MinConfirm, MaxConfirm)
+		return nil, nil, invalidf("the confirm window must be between %d and %d seconds", MinConfirm, MaxConfirm)
 	}
 	if h.pending != nil {
-		return nil, busyf("a network change is waiting for confirmation; keep or revert it first")
+		return nil, nil, busyf("a network change is waiting for confirmation; keep or revert it first")
 	}
 	s, err := h.settings()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now := h.now()
 	p := &Pending{Previous: s.Network, Next: a.Network, Applied: now, Deadline: now.Add(time.Duration(a.Timeout) * time.Second)}
 	if err := h.savePending(p); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.Network = a.Network
 	if err := h.saveSettings(s); err != nil {
 		_ = h.savePending(nil)
-		return nil, err
+		return nil, nil, err
 	}
 	h.pending = p
 	h.armRevert(p)
-	h.log.Info("network change applied, waiting for confirmation", "deadline", p.Deadline.Format(time.RFC3339), "mode", a.Network.Mode, "address", a.Network.Address)
-	if err := h.applyNetwork(ctx, p.Previous, p.Next); err != nil {
-		h.log.Warn("network change applied with errors; it reverts unless confirmed", "err", err)
+	h.log.Info("network change saved, waiting for confirmation", "deadline", p.Deadline.Format(time.RFC3339), "mode", a.Network.Mode, "address", a.Network.Address)
+	apply := func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.pending != p {
+			return
+		}
+		if err := h.applyNetwork(context.Background(), p.Previous, p.Next); err != nil {
+			h.log.Warn("network change applied with errors; it reverts unless confirmed", "err", err)
+		}
 	}
-	return p, nil
+	return p, apply, nil
 }
 
 func (h *Helper) armRevert(p *Pending) {
@@ -154,7 +164,10 @@ func (h *Helper) armRevert(p *Pending) {
 			return
 		}
 		h.log.Warn("network change was not confirmed in time; reverting")
-		if err := h.revertNetwork(context.Background()); err != nil {
+		apply, err := h.revertNetwork()
+		if err == nil {
+			apply()
+		} else {
 			h.log.Error("network revert failed", "err", err)
 		}
 	})
@@ -175,10 +188,12 @@ func (h *Helper) confirmNetwork() error {
 	return nil
 }
 
-func (h *Helper) revertNetwork(ctx context.Context) error {
+// revertNetwork restores the previous settings and returns a function that
+// applies them; h.mu must be held for both.
+func (h *Helper) revertNetwork() (func(), error) {
 	p := h.pending
 	if p == nil {
-		return notFoundf("no network change is waiting for confirmation")
+		return nil, notFoundf("no network change is waiting for confirmation")
 	}
 	if h.revertTimer != nil {
 		h.revertTimer.Stop()
@@ -189,14 +204,18 @@ func (h *Helper) revertNetwork(ctx context.Context) error {
 	}
 	s.Network = p.Previous
 	if err := h.saveSettings(s); err != nil {
-		return err
+		return nil, err
 	}
 	if err := h.savePending(nil); err != nil {
-		return err
+		return nil, err
 	}
 	h.pending = nil
 	h.log.Info("network settings reverted")
-	return h.applyNetwork(ctx, p.Next, p.Previous)
+	return func() {
+		if err := h.applyNetwork(context.Background(), p.Next, p.Previous); err != nil {
+			h.log.Error("applying the reverted network settings", "err", err)
+		}
+	}, nil
 }
 
 // resumePending re-arms the revert timer for a change that was pending when

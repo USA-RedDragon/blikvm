@@ -337,7 +337,11 @@ func TestNetworkConfirmRevert(t *testing.T) {
 	e.fails(OpSetNetwork, SetNetworkArgs{Network: sysconf.Network{Mode: sysconf.ModeStatic, Address: "10.0.2.15"}}, CodeInvalid)
 	e.fails(OpSetNetwork, SetNetworkArgs{Network: static, Timeout: 5}, CodeInvalid)
 	var p Pending
-	e.ok(OpSetNetwork, SetNetworkArgs{Network: static}, &p)
+	apply := e.ok(OpSetNetwork, SetNetworkArgs{Network: static}, &p)
+	if e.os.took("ifdown") {
+		t.Fatal("network applied before the answer")
+	}
+	apply()
 	if !p.Deadline.Equal(e.clock.Add(60*time.Second)) || p.Previous.Mode != sysconf.ModeDHCP {
 		t.Fatalf("%+v", p)
 	}
@@ -372,7 +376,7 @@ func TestNetworkConfirmRevert(t *testing.T) {
 	}
 	e.fails(OpConfirmNetwork, nil, CodeNotFound)
 
-	e.ok(OpSetNetwork, SetNetworkArgs{Network: static, Timeout: 120}, nil)
+	e.ok(OpSetNetwork, SetNetworkArgs{Network: static, Timeout: 120}, nil)()
 	e.ok(OpConfirmNetwork, nil, nil)
 	if !e.timer.stopped {
 		t.Error("timer not stopped")
@@ -382,11 +386,11 @@ func TestNetworkConfirmRevert(t *testing.T) {
 	}
 
 	e.os.reset()
-	e.ok(OpSetNetwork, SetNetworkArgs{Network: sysconf.Network{Hostname: "kvm1", Mode: sysconf.ModeStatic, Address: "10.0.2.15", Prefix: 24, Gateway: "10.0.2.2", DNS: []string{"1.1.1.1"}, NTP: []string{"10.0.2.2"}}}, nil)
+	e.ok(OpSetNetwork, SetNetworkArgs{Network: sysconf.Network{Hostname: "kvm1", Mode: sysconf.ModeStatic, Address: "10.0.2.15", Prefix: 24, Gateway: "10.0.2.2", DNS: []string{"1.1.1.1"}, NTP: []string{"10.0.2.2"}}}, nil)()
 	if e.os.took("ifdown") || e.os.took("ntpd") {
 		t.Errorf("a DNS-only change bounced eth0 or ntpd: %v", e.os.cmds)
 	}
-	e.ok(OpRevertNetwork, nil, nil)
+	e.ok(OpRevertNetwork, nil, nil)()
 	if !strings.Contains(e.read(RunResolv), "10.0.2.3") {
 		t.Error("revert did not restore DNS")
 	}

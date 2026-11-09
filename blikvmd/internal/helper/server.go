@@ -127,8 +127,8 @@ func (h *Helper) dispatch(ctx context.Context, req Request, file *os.File) (any,
 		if err := decodeArgs(req.Args, &a); err != nil {
 			return nil, nil, err
 		}
-		p, err := h.setNetwork(ctx, a)
-		return p, nil, err
+		p, after, err := h.setNetwork(ctx, a)
+		return p, after, err
 	case OpConfirmNetwork:
 		if err := decodeArgs(req.Args, &struct{}{}); err != nil {
 			return nil, nil, err
@@ -138,7 +138,15 @@ func (h *Helper) dispatch(ctx context.Context, req Request, file *os.File) (any,
 		if err := decodeArgs(req.Args, &struct{}{}); err != nil {
 			return nil, nil, err
 		}
-		return nil, nil, h.revertNetwork(ctx)
+		apply, err := h.revertNetwork()
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			apply()
+		}, nil
 	case OpSetSSH:
 		var a SetSSHArgs
 		if err := decodeArgs(req.Args, &a); err != nil {
