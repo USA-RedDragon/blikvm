@@ -211,7 +211,7 @@
       el("option", { value: "wpa2", text: "WPA2 only" }),
       el("option", { value: "open", text: "Open (no password, not recommended)" }));
     sec.value = w.security || "wpa2-wpa3";
-    const region = el("select", { id: "s-region" }, el("option", { value: "", text: "Not set (the kernel default, US)" }));
+    const region = el("select", { id: "s-region" }, el("option", { value: "", text: "Not set (world, 00)" }));
     for (const r of data.regions) region.append(el("option", { value: r, text: r === "00" ? "00 (world)" : r }));
     region.value = s.region || "";
     return section("Wi-Fi",

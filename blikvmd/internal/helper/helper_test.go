@@ -312,6 +312,11 @@ func TestWiFiAndRegion(t *testing.T) {
 	if !e.os.took("iw reg set DE") || !strings.Contains(e.read(RunWPA), "country=DE\n") {
 		t.Errorf("region not applied: %v\n%s", e.os.cmds, e.read(RunWPA))
 	}
+	e.os.reset()
+	e.ok(OpSetRegion, SetRegionArgs{Region: ""}, nil)
+	if !e.os.took("iw reg set 00") || strings.Contains(e.read(RunWPA), "country=") {
+		t.Errorf("no region did not fall back to the world domain: %v\n%s", e.os.cmds, e.read(RunWPA))
+	}
 
 	write(t, e.path(WPAOverride), "network={\n\tssid={{.SSIDHex}}\n\tkey_mgmt=NONE\n}\n", 0o666)
 	e.ok(OpSetWiFi, SetWiFiArgs{WiFi: sysconf.WiFi{Enabled: true, SSID: "home net", Security: sysconf.SecWPA2}}, nil)

@@ -253,9 +253,12 @@ func (h *Helper) setWiFi(ctx context.Context, a SetWiFiArgs) (func(), error) {
 	return func() { h.restartWiFi(context.Background()) }, nil
 }
 
+// applyRegion sets the kernel's regulatory domain. No region means the
+// world domain 00, also on boxes whose older boot script still passes a
+// country on the kernel command line.
 func (h *Helper) applyRegion(ctx context.Context, region string) error {
 	if region == "" {
-		return nil
+		region = "00"
 	}
 	if !sysconf.ValidRegion(region) {
 		return invalidf("unknown region %q", region)

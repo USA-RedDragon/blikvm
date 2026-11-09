@@ -57,10 +57,8 @@ func (h *Helper) Boot(ctx context.Context) error {
 	if _, err := h.renderWiFi(s); err != nil {
 		note("wifi config", err)
 	}
-	if s.Region != "" {
-		if err := h.applyRegion(ctx, s.Region); err != nil {
-			h.log.Warn("could not set the regulatory region now; wpa_supplicant sets it when Wi-Fi starts", "region", s.Region, "err", err)
-		}
+	if err := h.applyRegion(ctx, s.Region); err != nil {
+		h.log.Warn("could not set the regulatory region now; wpa_supplicant sets it when Wi-Fi starts", "region", s.Region, "err", err)
 	}
 	return errors.Join(errs...)
 }
