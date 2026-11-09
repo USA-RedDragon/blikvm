@@ -82,10 +82,13 @@ func (c *Client) Call(ctx context.Context, op string, args any, file *os.File, o
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ECONNREFUSED) {
 			return ErrUnavailable
 		}
-		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	defer conn.Close()
-	uc := conn.(*net.UnixConn)
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		return fmt.Errorf("helper: %T is not a Unix socket connection", conn)
+	}
 	t := c.Timeout
 	if t == 0 {
 		t = 60 * time.Second

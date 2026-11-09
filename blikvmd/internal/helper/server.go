@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"time"
@@ -19,7 +20,6 @@ import (
 func (h *Helper) Handle(ctx context.Context, req Request, file *os.File) (resp Response, after func()) {
 	if file != nil && req.Op != OpUpdateInstall {
 		file.Close()
-		file = nil
 		return errResp(invalidf("this op takes no file")), nil
 	}
 	result, after, err := h.dispatch(ctx, req, file)
@@ -28,7 +28,11 @@ func (h *Helper) Handle(ctx context.Context, req Request, file *os.File) (resp R
 	}
 	resp.OK = true
 	if result != nil {
-		resp.Result, _ = json.Marshal(result)
+		b, err := json.Marshal(result)
+		if err != nil {
+			return errResp(fmt.Errorf("encoding the result: %w", err)), after
+		}
+		resp.Result = b
 	}
 	return resp, after
 }
@@ -306,7 +310,7 @@ func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
 		if err != nil {
 			<-sem
 			if ctx.Err() != nil {
-				return nil
+				return nil //nolint:nilerr // the accept error is the listener closed at shutdown
 			}
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() || errors.Is(err, unix.EMFILE) || errors.Is(err, unix.ENFILE) ||
@@ -367,7 +371,7 @@ func (s *Server) conn(ctx context.Context, c *net.UnixConn) {
 		if file != nil {
 			file.Close()
 		}
-		writeResponse(c, errResp(invalidf("bad request: %v", err)))
+		s.respond(c, errResp(invalidf("bad request: %v", err)))
 		return
 	}
 	var req Request
@@ -377,12 +381,12 @@ func (s *Server) conn(ctx context.Context, c *net.UnixConn) {
 		if file != nil {
 			file.Close()
 		}
-		writeResponse(c, errResp(invalidf("bad request: %v", err)))
+		s.respond(c, errResp(invalidf("bad request: %v", err)))
 		return
 	}
 	resp, after := s.H.Handle(ctx, req, file)
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
-	writeResponse(c, resp)
+	s.respond(c, resp)
 	if after != nil {
 		go func() {
 			time.Sleep(300 * time.Millisecond)
@@ -421,7 +425,10 @@ func readRequest(c *net.UnixConn) ([]byte, *os.File, error) {
 			return nil, file, errors.New("request too long")
 		}
 		if err != nil || m == 0 {
-			return nil, file, fmt.Errorf("incomplete request: %v", err)
+			if err == nil {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, file, fmt.Errorf("incomplete request: %w", err)
 		}
 	}
 }
@@ -453,7 +460,17 @@ func parseRights(oob []byte) (*os.File, error) {
 	return os.NewFile(uintptr(fds[0]), "passed"), nil
 }
 
-func writeResponse(c net.Conn, r Response) {
-	b, _ := json.Marshal(r)
-	_, _ = c.Write(append(b, '\n'))
+func (s *Server) respond(c net.Conn, r Response) {
+	if err := writeResponse(c, r); err != nil {
+		s.H.log.Warn("helper response", "err", err)
+	}
+}
+
+func writeResponse(c net.Conn, r Response) error {
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	_, err = c.Write(append(b, '\n'))
+	return err
 }
