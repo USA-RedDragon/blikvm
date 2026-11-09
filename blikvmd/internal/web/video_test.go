@@ -221,6 +221,39 @@ func TestVideoWSWebCodecs(t *testing.T) {
 			v.send(s, i%6)
 		}
 		_, f := next(t, ctx, c)
+	stream, seq := readWebCodecsFrames(t, ctx, c, v, s)
+	got := h264test.Decode(t, stream, 64, 48)
+	if len(got) != 8 {
+		t.Fatalf("%d pictures", len(got))
+	}
+	for i := range got {
+		w := picture(t, v.imgs[i])
+		if !bytes.Equal(got[i].Y, w.Y) || !bytes.Equal(got[i].Cb, w.Cb) || !bytes.Equal(got[i].Cr, w.Cr) {
+			t.Fatalf("picture %d differs", i)
+		}
+	}
+	_, st := v.do(t, "GET", "/api/status", "", nil, nil)
+	vs, _ := st["video"].(map[string]any)
+	h, ok := vs["h264"].(map[string]any)
+	if !ok || h["viewers"] != float64(1) || h["engine"] != "soft" {
+		t.Fatalf("status h264 %v", st["video"])
+	}
+	now := time.Now().UnixMicro()
+	sendJSON(t, ctx, c, map[string]any{"t": "fb", "f": [][3]int64{{int64(seq), now, now + 500}}})
+	waitOwnLink(t, ctx, c)
+	c.Close(websocket.StatusNormalClosure, "")
+	select {
+	case <-s.gone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("encoder still running after the viewer left")
+	}
+}
+
+// readWebCodecsFrames sends eight pictures (asking for a keyframe before the
+// sixth), checks each frame header and returns the H.264 stream and the last
+// sequence number.
+func readWebCodecsFrames(t *testing.T, ctx context.Context, c *websocket.Conn, v *videoEnv, s *chanSub) ([]byte, uint32) {
+	t.Helper()
 		if len(f) != VideoHeaderLen || f[0] != VideoFrameVersion {
 			t.Fatalf("frame header % x", f[:min(len(f), 24)])
 		}
@@ -245,23 +278,12 @@ func TestVideoWSWebCodecs(t *testing.T) {
 		}
 		stream = append(stream, data...)
 	}
-	got := h264test.Decode(t, stream, 64, 48)
-	if len(got) != 8 {
-		t.Fatalf("%d pictures", len(got))
-	}
-	for i := range got {
-		w := picture(t, v.imgs[i])
-		if !bytes.Equal(got[i].Y, w.Y) || !bytes.Equal(got[i].Cb, w.Cb) || !bytes.Equal(got[i].Cr, w.Cr) {
-			t.Fatalf("picture %d differs", i)
-		}
-	}
-	_, st := v.do(t, "GET", "/api/status", "", nil, nil)
-	h := st["video"].(map[string]any)["h264"].(map[string]any)
-	if h["viewers"] != float64(1) || h["engine"] != "soft" {
-		t.Fatalf("status h264 %v", h)
-	}
-	now := time.Now().UnixMicro()
-	sendJSON(t, ctx, c, map[string]any{"t": "fb", "f": [][3]int64{{int64(seq), now, now + 500}}})
+	return stream, seq
+}
+
+// waitOwnLink waits for a stats message that reports the viewer's own link.
+func waitOwnLink(t *testing.T, ctx context.Context, c *websocket.Conn) {
+	t.Helper()
 	for {
 		typ, data, err := c.Read(ctx)
 		if err != nil {
@@ -275,14 +297,8 @@ func TestVideoWSWebCodecs(t *testing.T) {
 			if l["transport"] != "webcodecs" || l["preset"] != "high" {
 				t.Fatalf("own link %v", l)
 			}
-			break
+			return
 		}
-	}
-	c.Close(websocket.StatusNormalClosure, "")
-	select {
-	case <-s.gone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("encoder still running after the viewer left")
 	}
 }
 
