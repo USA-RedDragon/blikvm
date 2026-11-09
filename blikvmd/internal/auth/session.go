@@ -44,8 +44,8 @@ func (s *Sessions) changedLocked() {
 }
 
 // NewSessions returns a store with the given idle and absolute lifetimes.
-func NewSessions(idle, max time.Duration) *Sessions {
-	return &Sessions{idle: idle, max: max, now: time.Now, m: map[[32]byte]*Session{}}
+func NewSessions(idle, maxAge time.Duration) *Sessions {
+	return &Sessions{idle: idle, max: maxAge, now: time.Now, m: map[[32]byte]*Session{}}
 }
 
 func randToken() string {
@@ -75,7 +75,7 @@ func (s *Sessions) Create(user, cred string) (string, *Session) {
 // monotonic reading taken at now, so a later step of the wall clock does
 // not change how old the session looks.
 func (sess *Session) onClock(now time.Time) {
-	if now.Round(0) == now {
+	if now.Round(0) == now { //nolint:staticcheck // == also compares the monotonic reading, which Round(0) strips; Equal does not
 		return
 	}
 	sess.Created = now.Add(sess.Created.Sub(now))

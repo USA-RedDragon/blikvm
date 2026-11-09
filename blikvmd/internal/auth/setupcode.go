@@ -19,10 +19,10 @@ const SetupCodeLen = 5
 
 // NewSetupCode returns a random code such as K7RWD.
 func NewSetupCode() string {
-	max := big.NewInt(int64(len(SetupAlphabet)))
+	limit := big.NewInt(int64(len(SetupAlphabet)))
 	var b strings.Builder
 	for i := 0; i < SetupCodeLen; i++ {
-		n, err := rand.Int(rand.Reader, max)
+		n, err := rand.Int(rand.Reader, limit)
 		if err != nil {
 			panic(err)
 		}

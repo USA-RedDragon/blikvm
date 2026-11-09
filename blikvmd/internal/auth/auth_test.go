@@ -9,9 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goccy/go-yaml"
-
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/clock/clocktest"
+	"github.com/goccy/go-yaml"
 )
 
 func TestSessions(t *testing.T) {
@@ -203,11 +202,15 @@ func TestSessionsPersist(t *testing.T) {
 	now = now.Add(3 * time.Hour)
 	c := NewSessions(time.Hour, 3*time.Hour)
 	c.now = func() time.Time { return now }
-	c.Persist(p, "")
+	if err := c.Persist(p, ""); err != nil {
+		t.Fatal(err)
+	}
 	if c.Len() != 0 {
 		t.Fatal("expired sessions loaded")
 	}
-	os.WriteFile(p, []byte("not: [yaml"), 0o600)
+	if err := os.WriteFile(p, []byte("not: [yaml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := NewSessions(time.Hour, time.Hour).Persist(p, ""); err == nil {
 		t.Fatal("corrupt file accepted")
 	}
@@ -245,8 +248,13 @@ func TestSessionsPersistLegacy(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &stored); err != nil {
 		t.Fatal(err)
 	}
-	j, _ := json.Marshal(stored)
-	os.WriteFile(legacy, j, 0o600)
+	j, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, j, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	b := NewSessions(time.Hour, 3*time.Hour)
 	b.now = func() time.Time { return now }
@@ -264,7 +272,9 @@ func TestSessionsPersistLegacy(t *testing.T) {
 	}
 
 	os.Remove(p)
-	os.WriteFile(legacy, []byte("{not json"), 0o600)
+	if err := os.WriteFile(legacy, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	c := NewSessions(time.Hour, 3*time.Hour)
 	if err := c.Persist(p, legacy); err == nil || c.Len() != 0 {
 		t.Fatal("corrupt JSON file accepted", err)
