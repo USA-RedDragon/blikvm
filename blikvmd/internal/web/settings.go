@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/base64"
 	"io"
 	"net"
@@ -183,12 +184,12 @@ func (s *Server) handleAdvancedSet(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) sensitiveJSON(w http.ResponseWriter, r *http.Request, op string, args any, out any) bool {
+func (s *Server) sensitiveJSON(w http.ResponseWriter, r *http.Request, op string, args any) bool {
 	if err := readJSON(r, args); err != nil {
 		writeErr(w, http.StatusBadRequest, "bad request: "+err.Error())
 		return false
 	}
-	ok := s.sensitive(w, r, func() error { return s.call(r.Context(), op, args, out) })
+	ok := s.sensitive(w, r, func(ctx context.Context) error { return s.call(ctx, op, args, nil) })
 	if ok {
 		s.d.Log.Warn("sensitive setting changed", "op", op, "user", sessionFrom(r).User, "ip", clientIP(r))
 	}
@@ -196,19 +197,19 @@ func (s *Server) sensitiveJSON(w http.ResponseWriter, r *http.Request, op string
 }
 
 func (s *Server) handleSSHSet(w http.ResponseWriter, r *http.Request) {
-	if s.sensitiveJSON(w, r, helper.OpSetSSH, &helper.SetSSHArgs{}, nil) {
+	if s.sensitiveJSON(w, r, helper.OpSetSSH, &helper.SetSSHArgs{}) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
 }
 
 func (s *Server) handleKeyAdd(w http.ResponseWriter, r *http.Request) {
-	if s.sensitiveJSON(w, r, helper.OpAddKey, &helper.AddKeyArgs{}, nil) {
+	if s.sensitiveJSON(w, r, helper.OpAddKey, &helper.AddKeyArgs{}) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
 }
 
 func (s *Server) handleKeyRemove(w http.ResponseWriter, r *http.Request) {
-	if s.sensitiveJSON(w, r, helper.OpRemoveKey, &helper.RemoveKeyArgs{}, nil) {
+	if s.sensitiveJSON(w, r, helper.OpRemoveKey, &helper.RemoveKeyArgs{}) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
 }
@@ -231,7 +232,9 @@ func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var st helper.AuthState
-	if !s.sensitive(w, r, func() error { return s.call(r.Context(), helper.OpChangePassword, req.ChangePasswordArgs, &st) }) {
+	if !s.sensitive(w, r, func(ctx context.Context) error {
+		return s.call(ctx, helper.OpChangePassword, req.ChangePasswordArgs, &st)
+	}) {
 		return
 	}
 	s.forgetAuth()
@@ -387,8 +390,8 @@ func (s *Server) handleUpdateUpload(w http.ResponseWriter, r *http.Request) {
 		helperErr(w, errNoHelper)
 		return
 	}
-	if !s.sensitive(w, r, func() error {
-		return s.d.Helper.Call(r.Context(), helper.OpUpdateInstall, helper.Password{Current: pw}, f, nil)
+	if !s.sensitive(w, r, func(ctx context.Context) error {
+		return s.d.Helper.Call(ctx, helper.OpUpdateInstall, helper.Password{Current: pw}, f, nil)
 	}) {
 		return
 	}
@@ -405,7 +408,7 @@ func (s *Server) handlePower(op string) http.HandlerFunc {
 }
 
 func (s *Server) handleFactoryReset(w http.ResponseWriter, r *http.Request) {
-	if s.sensitiveJSON(w, r, helper.OpFactoryReset, &helper.FactoryResetArgs{}, nil) {
+	if s.sensitiveJSON(w, r, helper.OpFactoryReset, &helper.FactoryResetArgs{}) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
 }

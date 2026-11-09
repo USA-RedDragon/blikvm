@@ -108,7 +108,7 @@ type Server struct {
 	authAt   time.Time
 	authSt   helper.AuthState
 	authErr  error
-	ctx      context.Context
+	ctx      context.Context //nolint:containedctx // the server's lifetime: a paste outlives its request and ends with Close
 	cancel   context.CancelFunc
 	pasteMu  sync.Mutex
 	pasteEnd context.CancelFunc
@@ -234,7 +234,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		h.Set("Cache-Control", "no-store")
 	}
-	st, err := s.authState()
+	st, err := s.authState(r.Context())
 	if err != nil {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			writeErr(w, http.StatusServiceUnavailable, "the settings helper is not available: "+err.Error())
@@ -255,8 +255,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-func (s *Server) passwordSet() bool {
-	st, err := s.authState()
+func (s *Server) passwordSet(ctx context.Context) bool {
+	st, err := s.authState(ctx)
 	return err == nil && st.HasPassword
 }
 
@@ -301,7 +301,7 @@ func (s *Server) authed(next http.Handler) http.Handler {
 			writeErr(w, http.StatusUnauthorized, "login required")
 			return
 		}
-		if !s.credValid(sess) {
+		if !s.credValid(r.Context(), sess) {
 			s.d.Sessions.Delete(c.Value)
 			writeErr(w, http.StatusUnauthorized, "login required")
 			return
@@ -312,8 +312,8 @@ func (s *Server) authed(next http.Handler) http.Handler {
 
 // credValid reports whether the user still has the password the session
 // logged in with, so a password change ends old sessions.
-func (s *Server) credValid(sess *auth.Session) bool {
-	st, err := s.authState()
+func (s *Server) credValid(ctx context.Context, sess *auth.Session) bool {
+	st, err := s.authState(ctx)
 	return err == nil && st.HasPassword && sess.User == st.User && sess.CredMatches(st.Cred)
 }
 
@@ -512,7 +512,7 @@ func (s *Server) endWithSession(ctx context.Context, end context.CancelFunc, r *
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if !s.sessionStillValid(r, sess) {
+			if !s.sessionStillValid(ctx, r, sess) {
 				end()
 				return
 			}
@@ -703,7 +703,7 @@ func (s *Server) handleLayouts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"default": def.ID(), "layouts": hid.Layouts()})
 }
 
-func (s *Server) handlePaste(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handlePaste(w http.ResponseWriter, r *http.Request) { //nolint:contextcheck // the paste outlives the request and ends with the server
 	if !s.hidOr404(w) {
 		return
 	}

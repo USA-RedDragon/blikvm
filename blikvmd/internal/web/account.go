@@ -24,14 +24,16 @@ func (s *Server) call(ctx context.Context, op string, args, out any) error {
 	return s.d.Helper.Call(ctx, op, args, nil, out)
 }
 
-// authState returns the admin account state from the helper, cached.
-func (s *Server) authState() (helper.AuthState, error) {
+// authState returns the admin account state from the helper, cached. The
+// result is shared by all callers, so the helper call does not end when
+// ctx is canceled: one closed request must not cache an error for others.
+func (s *Server) authState(ctx context.Context) (helper.AuthState, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	if !s.authAt.IsZero() && time.Since(s.authAt) < authCacheTTL {
 		return s.authSt, s.authErr
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	var st helper.AuthState
 	err := s.call(ctx, helper.OpAuthState, nil, &st)
@@ -79,14 +81,14 @@ func helperErr(w http.ResponseWriter, err error) {
 // sensitive runs fn, a helper call that carries the current password, with
 // the per-IP login limiter: a wrong password counts as a failed login.
 // It writes the error response and returns false when fn fails.
-func (s *Server) sensitive(w http.ResponseWriter, r *http.Request, fn func() error) bool {
+func (s *Server) sensitive(w http.ResponseWriter, r *http.Request, fn func(context.Context) error) bool {
 	ip := clientIP(r)
 	if ok, wait := s.d.Limiter.Attempt(ip); !ok {
 		w.Header().Set("Retry-After", itoa(int(wait.Seconds())+1))
 		writeErr(w, http.StatusTooManyRequests, "too many wrong passwords; try again later")
 		return false
 	}
-	err := fn()
+	err := fn(r.Context())
 	var he *helper.Error
 	if errors.As(err, &he) && he.Code == helper.CodeDenied {
 		s.d.Log.Warn("wrong current password", "ip", ip, "path", r.URL.Path)
@@ -104,8 +106,8 @@ func (s *Server) sensitive(w http.ResponseWriter, r *http.Request, fn func() err
 // checkCurrent verifies the current password for an op that blikvmd does
 // itself, such as the TLS certificate.
 func (s *Server) checkCurrent(w http.ResponseWriter, r *http.Request, pw string) bool {
-	return s.sensitive(w, r, func() error {
-		_, err := s.verify(r.Context(), sessionFrom(r).User, pw)
+	return s.sensitive(w, r, func(ctx context.Context) error {
+		_, err := s.verify(ctx, sessionFrom(r).User, pw)
 		return err
 	})
 }

@@ -138,7 +138,7 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 	srv := web.New(d.webDeps(certs, sessions))
 	defer srv.Close()
 	d.web.Store(srv)
-	srv.SetupCode()
+	srv.SetupCode(ctx)
 	if scr := d.screen.Load(); scr != nil {
 		scr.Poke()
 	}
@@ -308,12 +308,12 @@ func (d *daemon) screenStatus() screen.Status {
 	return st
 }
 
-func (d *daemon) setupView() (screen.SetupView, bool) {
+func (d *daemon) setupView(ctx context.Context) (screen.SetupView, bool) {
 	srv := d.web.Load()
 	if srv == nil {
 		return screen.SetupView{}, false
 	}
-	code, expires := srv.SetupState()
+	code, expires := srv.SetupState(ctx)
 	if code == "" {
 		return screen.SetupView{}, false
 	}
@@ -349,7 +349,7 @@ func (d *daemon) runScreen(ctx context.Context) {
 	}
 	fb.SetBrightness(sc.Brightness)
 	defer fb.Close()
-	scr := screen.New(fb, screen.Source{Status: d.screenStatus, Setup: d.setupView, Address: d.address}, screen.Options{
+	scr := screen.New(fb, screen.Source{Status: d.screenStatus, Setup: func() (screen.SetupView, bool) { return d.setupView(ctx) }, Address: d.address}, screen.Options{
 		Rotation: sc.Rotation, Interval: sc.Interval, RebootMode: sc.Reboot, Reboot: d.reboot,
 		Timeout: sc.Timeout, StartOff: !sc.StartOn,
 	}, d.log.With("sub", "screen"))

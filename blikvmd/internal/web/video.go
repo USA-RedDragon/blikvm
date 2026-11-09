@@ -87,7 +87,6 @@ type videoConfigMsg struct {
 type videoConn struct {
 	s      *Server
 	c      *websocket.Conn
-	ctx    context.Context
 	cancel context.CancelFunc
 	key    string
 
@@ -108,17 +107,19 @@ type videoConn struct {
 	sendMs   float64
 }
 
-func (v *videoConn) send(msg any) error {
+func (v *videoConn) send(ctx context.Context, msg any) error {
 	b, err := json.Marshal(msg)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(v.ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return v.c.Write(ctx, websocket.MessageText, b)
 }
 
-func (v *videoConn) fail(msg string) { _ = v.send(map[string]string{"t": "error", "error": msg}) }
+func (v *videoConn) fail(ctx context.Context, msg string) {
+	_ = v.send(ctx, map[string]string{"t": "error", "error": msg})
+}
 
 // presetBitrate returns the preset name and its ceiling in bit/s.
 func (s *Server) presetBitrate(name string) (string, int, bool) {
@@ -182,11 +183,11 @@ func (s *Server) handleVideoWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer c.CloseNow()
+	defer func() { _ = c.CloseNow() }()
 	c.SetReadLimit(64 << 10)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	v := &videoConn{s: s, c: c, ctx: ctx, cancel: cancel, key: clientIP(r) + "|" + sess.User}
+	v := &videoConn{s: s, c: c, cancel: cancel, key: clientIP(r) + "|" + sess.User}
 	defer v.stop()
 	s.d.Log.Info("video websocket connected", "ip", clientIP(r), "user", sess.User)
 	defer s.d.Log.Info("video websocket closed", "ip", clientIP(r))
@@ -202,51 +203,51 @@ func (s *Server) handleVideoWS(w http.ResponseWriter, r *http.Request) {
 	if profile == "" {
 		profile = "main"
 	}
-	if err := v.send(map[string]any{"t": "hello", "presets": presets, "preset": s.d.H264Preset,
+	if err := v.send(ctx, map[string]any{"t": "hello", "presets": presets, "preset": s.d.H264Preset,
 		"profile": profile, "webrtc": s.d.RTC != nil, "audio": s.d.Audio != nil, "header_len": VideoHeaderLen}); err != nil {
 		return
 	}
-	go v.housekeeping(r, sess)
+	go v.housekeeping(ctx, r, sess)
 	for {
 		_, data, err := c.Read(ctx)
 		if err != nil {
 			return
 		}
-		if !s.sessionStillValid(r, sess) {
-			c.Close(websocket.StatusPolicyViolation, "session expired")
+		if !s.sessionStillValid(ctx, r, sess) {
+			_ = c.Close(websocket.StatusPolicyViolation, "session expired")
 			return
 		}
 		var m videoIn
 		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
-		if !v.handle(m) {
+		if !v.handle(ctx, m) {
 			return
 		}
 	}
 }
 
-func (s *Server) sessionStillValid(r *http.Request, sess *auth.Session) bool {
+func (s *Server) sessionStillValid(ctx context.Context, r *http.Request, sess *auth.Session) bool {
 	cur, ok := s.d.Sessions.Get(cookieValue(r))
-	return ok && cur == sess && s.credValid(sess)
+	return ok && cur == sess && s.credValid(ctx, sess)
 }
 
 // housekeeping sends statistics every second and ends the connection when
 // the login session ends, also for a viewer that never sends anything.
-func (v *videoConn) housekeeping(r *http.Request, sess *auth.Session) {
+func (v *videoConn) housekeeping(ctx context.Context, r *http.Request, sess *auth.Session) {
 	defer v.cancel()
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	n := 0
 	for {
 		select {
-		case <-v.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
 		n++
-		if n%5 == 0 && !v.s.sessionStillValid(r, sess) {
-			v.c.Close(websocket.StatusPolicyViolation, "session expired")
+		if n%5 == 0 && !v.s.sessionStillValid(ctx, r, sess) {
+			_ = v.c.Close(websocket.StatusPolicyViolation, "session expired")
 			return
 		}
 		hub := v.s.d.H264
@@ -265,7 +266,7 @@ func (v *videoConn) housekeeping(r *http.Request, sess *auth.Session) {
 		if l, ok := v.link(); ok {
 			msg["link"] = l
 		}
-		if v.send(msg) != nil {
+		if v.send(ctx, msg) != nil {
 			return
 		}
 	}
@@ -298,26 +299,26 @@ func (v *videoConn) stop() {
 
 func (v *videoConn) started() bool { return v.viewer != nil || v.rtc != nil }
 
-func (v *videoConn) handle(m videoIn) bool {
+func (v *videoConn) handle(ctx context.Context, m videoIn) bool {
 	switch m.T {
 	case "ping":
-		return v.send(map[string]any{"t": "pong", "id": m.ID, "server_us": clock.NowMicros()}) == nil
+		return v.send(ctx, map[string]any{"t": "pong", "id": m.ID, "server_us": clock.NowMicros()}) == nil
 	case "webcodecs":
 		name, b, ok := v.s.presetBitrate(m.Preset)
 		if !ok {
-			v.fail("unknown preset")
+			v.fail(ctx, "unknown preset")
 			return true
 		}
 		v.mu.Lock()
 		if v.started() {
 			v.mu.Unlock()
-			v.fail("already streaming")
+			v.fail(ctx, "already streaming")
 			return true
 		}
 		vw, err := v.s.d.H264.Join(b)
 		if err != nil {
 			v.mu.Unlock()
-			v.fail(err.Error())
+			v.fail(ctx, err.Error())
 			return true
 		}
 		opt := v.s.d.H264.Options()
@@ -326,10 +327,10 @@ func (v *videoConn) handle(m videoIn) bool {
 		v.viewer, v.ceiling, v.preset = vw, b, name
 		v.sent = bwe.SentMeter{}
 		v.mu.Unlock()
-		go v.pump(vw)
-		return v.send(map[string]any{"t": "started", "transport": "webcodecs", "preset": name}) == nil
+		go v.pump(ctx, vw)
+		return v.send(ctx, map[string]any{"t": "started", "transport": "webcodecs", "preset": name}) == nil
 	case "offer":
-		return v.offer(m)
+		return v.offer(ctx, m)
 	case "fb":
 		v.feedback(m.F)
 	case "candidate":
@@ -344,7 +345,7 @@ func (v *videoConn) handle(m videoIn) bool {
 	case "preset":
 		name, b, ok := v.s.presetBitrate(m.Preset)
 		if !ok {
-			v.fail("unknown preset")
+			v.fail(ctx, "unknown preset")
 			return true
 		}
 		v.mu.Lock()
@@ -358,9 +359,9 @@ func (v *videoConn) handle(m videoIn) bool {
 			v.rtc.SetBitrate(b)
 		}
 		v.mu.Unlock()
-		return v.send(map[string]any{"t": "preset", "preset": name}) == nil
+		return v.send(ctx, map[string]any{"t": "preset", "preset": name}) == nil
 	case "audio":
-		return v.audio(m)
+		return v.audio(ctx, m)
 	case "keyframe":
 		v.mu.Lock()
 		if v.viewer != nil {
@@ -375,62 +376,62 @@ func (v *videoConn) handle(m videoIn) bool {
 }
 
 // audio turns the WebRTC session's audio track on or off.
-func (v *videoConn) audio(m videoIn) bool {
+func (v *videoConn) audio(ctx context.Context, m videoIn) bool {
 	v.mu.Lock()
 	sess := v.rtc
 	v.mu.Unlock()
 	if sess == nil || v.s.d.Audio == nil || !sess.HasAudio() {
-		v.fail("no WebRTC audio track")
+		v.fail(ctx, "no WebRTC audio track")
 		return true
 	}
 	if !m.On {
 		sess.StopAudio()
-		return v.send(map[string]any{"t": "audio", "on": false}) == nil
+		return v.send(ctx, map[string]any{"t": "audio", "on": false}) == nil
 	}
 	bitrate := 0
 	if m.Preset == "low" {
 		bitrate = v.s.d.Audio.Options().LowBitrate
 	}
 	if err := sess.StartAudio(v.s.d.Audio, bitrate); err != nil {
-		v.fail(err.Error())
+		v.fail(ctx, err.Error())
 		return true
 	}
-	return v.send(map[string]any{"t": "audio", "on": true}) == nil
+	return v.send(ctx, map[string]any{"t": "audio", "on": true}) == nil
 }
 
-func (v *videoConn) offer(m videoIn) bool {
+func (v *videoConn) offer(ctx context.Context, m videoIn) bool {
 	if v.s.d.RTC == nil {
-		v.fail("WebRTC is disabled")
+		v.fail(ctx, "WebRTC is disabled")
 		return true
 	}
 	name, b, ok := v.s.presetBitrate(m.Preset)
 	if !ok {
-		v.fail("unknown preset")
+		v.fail(ctx, "unknown preset")
 		return true
 	}
 	v.mu.Lock()
 	if v.started() {
 		v.mu.Unlock()
-		v.fail("already streaming")
+		v.fail(ctx, "already streaming")
 		return true
 	}
-	ctx, cancel := context.WithTimeout(v.ctx, 10*time.Second)
+	actx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	hubs := rtc.Hubs{Main: v.s.d.H264, Baseline: v.s.d.H264Baseline}
 	if v.s.d.H264Profile == "baseline" {
 		hubs = rtc.Hubs{Baseline: v.s.d.H264}
 	}
-	sess, answer, err := v.s.d.RTC.Answer(ctx, m.SDP, hubs, rtc.Rates{Ceiling: b, Start: v.s.startRate(v.key, b), Preset: name})
+	sess, answer, err := v.s.d.RTC.Answer(actx, m.SDP, hubs, rtc.Rates{Ceiling: b, Start: v.s.startRate(v.key, b), Preset: name})
 	cancel()
 	if err != nil {
 		v.mu.Unlock()
-		v.fail("webrtc: " + err.Error())
+		v.fail(ctx, "webrtc: "+err.Error())
 		return true
 	}
 	v.rtc, v.ceiling, v.preset = sess, b, name
 	v.mu.Unlock()
 	go func() {
 		select {
-		case <-v.ctx.Done():
+		case <-ctx.Done():
 		case <-sess.Done():
 			if e := sess.Estimate(); e > 0 {
 				v.s.rememberRate(v.key, e)
@@ -439,10 +440,10 @@ func (v *videoConn) offer(m videoIn) bool {
 			if err := sess.Err(); err != nil {
 				msg["error"] = err.Error()
 			}
-			_ = v.send(msg)
+			_ = v.send(ctx, msg)
 		}
 	}()
-	return v.send(map[string]any{"t": "answer", "sdp": answer, "preset": name}) == nil
+	return v.send(ctx, map[string]any{"t": "answer", "sdp": answer, "preset": name}) == nil
 }
 
 // pump sends access units to a WebCodecs viewer: the header and the data
@@ -450,7 +451,7 @@ func (v *videoConn) offer(m videoIn) bool {
 // connection. The link estimate is updated from browser feedback (see
 // feedback); without feedback for a second, it is updated every 250 ms
 // from the sender's backlog alone.
-func (v *videoConn) pump(vw *h264enc.Viewer) {
+func (v *videoConn) pump(ctx context.Context, vw *h264enc.Viewer) {
 	defer v.cancel()
 	defer func() {
 		v.mu.Lock()
@@ -465,7 +466,7 @@ func (v *videoConn) pump(vw *h264enc.Viewer) {
 	defer tick.Stop()
 	for {
 		select {
-		case <-v.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-tick.C:
 			v.mu.Lock()
@@ -479,7 +480,7 @@ func (v *videoConn) pump(vw *h264enc.Viewer) {
 		case au := <-vw.C():
 			if au.Config != nil && au.Config.ID != cfgID {
 				cfgID = au.Config.ID
-				if v.send(videoConfigMsg{T: "config", Format: "annexb", StreamConfig: au.Config}) != nil {
+				if v.send(ctx, videoConfigMsg{T: "config", Format: "annexb", StreamConfig: au.Config}) != nil {
 					return
 				}
 			}
@@ -488,10 +489,10 @@ func (v *videoConn) pump(vw *h264enc.Viewer) {
 			v.mu.Lock()
 			v.flog.Sent(uint32(au.Seq), now, len(au.Data), au.Key)
 			v.mu.Unlock()
-			ctx, cancel := context.WithTimeout(v.ctx, 5*time.Second)
-			err := v.c.Write(ctx, websocket.MessageBinary, hdr)
+			wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := v.c.Write(wctx, websocket.MessageBinary, hdr)
 			if err == nil {
-				err = v.c.Write(ctx, websocket.MessageBinary, au.Data)
+				err = v.c.Write(wctx, websocket.MessageBinary, au.Data)
 			}
 			cancel()
 			if err != nil {

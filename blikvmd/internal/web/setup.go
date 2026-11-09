@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -36,14 +37,14 @@ const (
 // SetupCode returns the current setup code while no password is set, and
 // "" once one is. The first call without a password creates the code and
 // logs it. The code lives only in memory and is never sent over HTTP.
-func (s *Server) SetupCode() string {
-	code, _ := s.SetupState()
+func (s *Server) SetupCode(ctx context.Context) string {
+	code, _ := s.SetupState(ctx)
 	return code
 }
 
 // SetupState returns the setup code and when it will be replaced.
-func (s *Server) SetupState() (string, time.Time) {
-	if st, err := s.authState(); err != nil || st.HasPassword {
+func (s *Server) SetupState(ctx context.Context) (string, time.Time) {
+	if st, err := s.authState(ctx); err != nil || st.HasPassword {
 		if err == nil {
 			s.clearSetup()
 		}
@@ -88,10 +89,10 @@ func (s *Server) clearSetup() {
 }
 
 func (s *Server) serveSetupMode(w http.ResponseWriter, r *http.Request) {
-	s.SetupCode()
+	s.SetupCode(r.Context())
 	switch {
 	case r.URL.Path == "/api/setup" && r.Method == http.MethodGet:
-		st, _ := s.authState()
+		st, _ := s.authState(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{"required": true, "min_password": MinPasswordLen, "code_length": auth.SetupCodeLen, "user": st.User})
 	case r.URL.Path == "/api/setup" && r.Method == http.MethodPost:
 		s.handleSetup(w, r)
@@ -140,7 +141,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "the passwords do not match")
 		return
 	}
-	if st, err := s.authState(); err != nil || req.User != st.User {
+	if st, err := s.authState(r.Context()); err != nil || req.User != st.User {
 		writeErr(w, http.StatusBadRequest, "the user name must be "+st.User)
 		return
 	}
@@ -157,7 +158,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	s.setupMu.Lock()
 	defer s.setupMu.Unlock()
 	s.forgetAuth()
-	if s.passwordSet() || s.setupCode == "" {
+	if s.passwordSet(r.Context()) || s.setupCode == "" {
 		writeErr(w, http.StatusNotFound, "setup is already done")
 		return
 	}

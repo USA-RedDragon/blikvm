@@ -178,7 +178,7 @@ func TestSetupModeServesOnlySetup(t *testing.T) {
 		t.Errorf("login in setup mode: %d", resp.StatusCode)
 	}
 	resp, m := e.do(t, "GET", "/api/setup", "", nil, nil)
-	code := e.s.SetupCode()
+	code := e.s.SetupCode(t.Context())
 	raw, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func (e *env) setup(t *testing.T, body any, hdr map[string]string) (int, map[str
 
 func TestSetupSuccess(t *testing.T) {
 	e := newEnv(t, false)
-	code := e.s.SetupCode()
+	code := e.s.SetupCode(t.Context())
 	if len(code) != auth.SetupCodeLen {
 		t.Fatalf("code %q", code)
 	}
@@ -231,7 +231,7 @@ func TestSetupSuccess(t *testing.T) {
 			t.Errorf("%s: %d %v, want %d", c.name, got, m, c.want)
 		}
 	}
-	if e.s.passwordSet() {
+	if e.s.passwordSet(t.Context()) {
 		t.Fatal("password set by a rejected request")
 	}
 	typed := strings.ToLower(code[:2]) + "-" + code[2:]
@@ -241,7 +241,7 @@ func TestSetupSuccess(t *testing.T) {
 	if e.h.pw != "longenough1" || !e.h.called(helper.OpSetInitial) {
 		t.Fatalf("password not set through the helper: %q", e.h.pw)
 	}
-	if e.s.SetupCode() != "" {
+	if e.s.SetupCode(t.Context()) != "" {
 		t.Fatal("code still valid after setup")
 	}
 	for _, m := range []string{"GET", "POST"} {
@@ -261,7 +261,7 @@ func TestSetupWrongCodeAndLockout(t *testing.T) {
 	now := time.Unix(1000, 0)
 	e.s.now = func() time.Time { return now }
 	e.s.setupIP = auth.NewLimiter(100, time.Hour, time.Minute)
-	code := e.s.SetupCode()
+	code := e.s.SetupCode(t.Context())
 	wrong := func() string {
 		for _, r := range auth.SetupAlphabet {
 			c := strings.Repeat(string(r), auth.SetupCodeLen)
@@ -283,7 +283,7 @@ func TestSetupWrongCodeAndLockout(t *testing.T) {
 			t.Fatalf("wrong code %d: %d", i, got)
 		}
 	}
-	newCode := e.s.SetupCode()
+	newCode := e.s.SetupCode(t.Context())
 	if newCode == code {
 		t.Fatal("code not replaced after the fifth wrong guess")
 	}
@@ -305,16 +305,16 @@ func TestSetupRotation(t *testing.T) {
 	e := newEnv(t, false)
 	now := time.Unix(1000, 0)
 	e.s.now = func() time.Time { return now }
-	first, exp := e.s.SetupState()
+	first, exp := e.s.SetupState(t.Context())
 	if !exp.Equal(now.Add(SetupRotate)) {
 		t.Fatalf("expiry %v", exp)
 	}
 	now = now.Add(SetupRotate - time.Second)
-	if e.s.SetupCode() != first {
+	if e.s.SetupCode(t.Context()) != first {
 		t.Fatal("rotated early")
 	}
 	now = now.Add(time.Second)
-	second := e.s.SetupCode()
+	second := e.s.SetupCode(t.Context())
 	if second == first {
 		t.Fatal("not rotated after 3 minutes")
 	}
@@ -323,7 +323,7 @@ func TestSetupRotation(t *testing.T) {
 		t.Fatalf("old code after the grace period: %d", got)
 	}
 	now = now.Add(SetupRotate)
-	e.s.SetupCode()
+	e.s.SetupCode(t.Context())
 	now = now.Add(setupGrace - time.Second)
 	e.s.setupNext = time.Time{}
 	if got, m := e.setup(t, setupReq(second, "longenough1"), nil); got != 201 {
@@ -341,7 +341,7 @@ func TestSetupPerIPLimit(t *testing.T) {
 		e.setup(t, setupReq("AAAAA", "longenough1"), nil)
 	}
 	now = now.Add(setupInterval)
-	if got, _ := e.setup(t, setupReq(e.s.SetupCode(), "longenough1"), nil); got != 429 {
+	if got, _ := e.setup(t, setupReq(e.s.SetupCode(t.Context()), "longenough1"), nil); got != 429 {
 		t.Fatalf("locked IP got %d", got)
 	}
 }
