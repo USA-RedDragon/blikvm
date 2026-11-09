@@ -221,8 +221,8 @@ func runLinkClient(t *testing.T, v *videoEnv, length time.Duration, schedule fun
 	}()
 	var mu sync.Mutex
 	var pending [][3]int64
-	var windowMin time.Duration = time.Hour
-	base := time.Duration(time.Hour)
+	windowMin := time.Hour
+	base := time.Hour
 	go func() {
 		var hdrAt time.Time
 		var seq uint32

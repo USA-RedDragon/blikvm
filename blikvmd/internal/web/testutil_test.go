@@ -132,6 +132,4 @@ func (f *fakeHelper) Call(_ context.Context, op string, args any, file *os.File,
 	return nil
 }
 
-func writeFile(p, s string) error { return os.WriteFile(p, []byte(s), 0o600) }
-
 func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
