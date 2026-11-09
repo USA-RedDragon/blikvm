@@ -26,6 +26,7 @@
 
   let data = null;
   let pendingTimer = null;
+  let pendingShown = null;
 
   const page = el("section", { id: "settings", class: "settings", hidden: true });
   const body = el("div", { class: "s-body" });
@@ -142,10 +143,15 @@
     return `https://${host}${location.port ? ":" + location.port : ""}/`;
   }
 
+  // showPending shows the banner of a pending network change. It opens the
+  // Settings page once per change, not at every refresh, so the page
+  // stays closed when the user closes it.
   function showPending(p) {
     const b = $("s-pending");
     clearInterval(pendingTimer);
-    if (!p) { b.hidden = true; return; }
+    if (!p) { b.hidden = true; pendingShown = null; return; }
+    const fresh = pendingShown !== p.deadline;
+    pendingShown = p.deadline;
     const url = newURL(p);
     const left = el("b");
     const tick = () => {
@@ -163,7 +169,7 @@
       msg("s-pending-msg"),
     );
     b.hidden = false;
-    page.hidden = false;
+    if (fresh) page.hidden = false;
     tick();
     pendingTimer = setInterval(tick, 1000);
   }

@@ -47,14 +47,14 @@ function load(extra = {}) {
     WebSocket: Object.assign(function () { return el("ws"); }, { OPEN: 1 }),
     fetch: () => new Promise(() => {}),
   };
-  const byId = new Map();
-  ctx.document.getElementById = (id) => { if (!byId.has(id)) byId.set(id, el("#" + id)); return byId.get(id); };
-  ctx.document.fonts = undefined;
   const win = el("window");
   ctx.addEventListener = win.addEventListener;
   ctx.removeEventListener = () => {};
   ctx.dispatchWindow = win.dispatch;
   Object.assign(ctx, extra);
+  const byId = new Map();
+  ctx.document.getElementById = (id) => { if (!byId.has(id)) byId.set(id, el("#" + id)); return byId.get(id); };
+  ctx.document.fonts = undefined;
   ctx.window = ctx;
   ctx.globalThis = ctx;
   vm.createContext(ctx);

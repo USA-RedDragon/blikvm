@@ -159,3 +159,28 @@ test("an incremental JPEG decoder is closed after the frame", async () => {
   await tick();
   assert.strictEqual(closed, 1);
 });
+
+test("a pending network change opens Settings once, not at every refresh", async () => {
+  const intervals = [];
+  let page = null;
+  const pending = { deadline: new Date(Date.now() + 60000).toISOString(), next: { mode: "dhcp" }, previous: {} };
+  const fetch = (url) => url !== "/api/settings" ? new Promise(() => {}) :
+    Promise.resolve({ status: 200, ok: true, json: async () => ({ settings: { ssh: {} }, pending }) });
+  const document = el("document");
+  document.createElement = (tag) => {
+    const e = el(tag);
+    e.setAttribute = (k, v) => { if (k === "id" && v === "settings") page = e; };
+    return e;
+  };
+  const ev = load({ fetch, document, setInterval: (f, d) => { intervals.push([f, d]); return 1; } });
+  ev("csrf = 'x'; $('app').hidden = false;");
+  const refresh = intervals.filter(([, d]) => d === 15000).pop()[0];
+  const settle = async () => { for (let i = 0; i < 10; i++) await tick(); };
+  refresh();
+  await settle();
+  assert.strictEqual(page.hidden, false);
+  page.hidden = true;
+  refresh();
+  await settle();
+  assert.strictEqual(page.hidden, true);
+});
