@@ -74,11 +74,13 @@ func (h *Helper) startUpdate(ctx context.Context, a Password, file *os.File) err
 	h.update = UpdateStatus{State: UpdExtracting, Message: "checking the bundle", Started: h.now()}
 	h.updMu.Unlock()
 	h.log.Warn("update upload received; installing into the spare slot", "bytes", fi.Size())
-	go h.runUpdate(file)
+	go h.runUpdate(context.WithoutCancel(ctx), file)
 	return nil
 }
 
-func (h *Helper) runUpdate(file *os.File) {
+// runUpdate installs the bundle in file and reboots. ctx must not end with
+// the request that started the update.
+func (h *Helper) runUpdate(ctx context.Context, file *os.File) {
 	defer file.Close()
 	dir := h.paths.P(UpdateDir)
 	if err := ExtractBundle(file, dir, h.freeBytes); err != nil {
@@ -87,7 +89,7 @@ func (h *Helper) runUpdate(file *os.File) {
 		return
 	}
 	h.setUpdate(UpdInstalling, "writing the spare slot", "")
-	out, err := h.os.Run(context.Background(), nil, BlikvmSlot, "install", dir)
+	out, err := h.os.Run(ctx, nil, BlikvmSlot, "install", dir)
 	os.RemoveAll(dir)
 	if err != nil {
 		h.setUpdate(UpdFailed, "blikvm-slot install failed", tail(string(out)+"\n"+err.Error(), 4000))
@@ -95,7 +97,7 @@ func (h *Helper) runUpdate(file *os.File) {
 	}
 	h.setUpdate(UpdRebooting, "installed; rebooting into the new slot", tail(string(out), 4000))
 	time.Sleep(2 * time.Second)
-	if _, err := h.os.Run(context.Background(), nil, "/sbin/reboot"); err != nil {
+	if _, err := h.os.Run(ctx, nil, "/sbin/reboot"); err != nil {
 		h.setUpdate(UpdFailed, "installed, but the reboot failed: "+err.Error(), "")
 	}
 }

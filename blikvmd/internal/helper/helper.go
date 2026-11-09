@@ -55,11 +55,13 @@ func New(paths Paths, o OS, log *slog.Logger) *Helper {
 	return h
 }
 
-// Start resumes a pending network change after a helper restart.
-func (h *Helper) Start() {
+// Start resumes a pending network change after a helper restart. The
+// revert timer that it arms keeps the values of ctx but not its
+// cancellation.
+func (h *Helper) Start(ctx context.Context) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.resumePending()
+	h.resumePending(ctx)
 }
 
 // opError is an error with a protocol code.
@@ -202,6 +204,13 @@ func (h *Helper) renderWiFi(s sysconf.Settings) (bool, error) {
 	return true, h.writeRun(RunWPA, out, 0o600)
 }
 
+// later returns f bound to ctx without its cancellation, for work that runs
+// after the response is sent and must not stop when the request ends.
+func later(ctx context.Context, f func(context.Context)) func() {
+	ctx = context.WithoutCancel(ctx)
+	return func() { f(ctx) }
+}
+
 func (h *Helper) restartWiFi(ctx context.Context) {
 	if _, err := h.os.Run(ctx, nil, "/sbin/rc-service", "blikvm-wifi", "restart"); err != nil {
 		h.log.Warn("restarting Wi-Fi", "err", err)
@@ -250,7 +259,7 @@ func (h *Helper) setWiFi(ctx context.Context, a SetWiFiArgs) (func(), error) {
 		return nil, err
 	}
 	h.log.Info("wifi settings changed", "enabled", s.WiFi.Enabled, "security", s.WiFi.Security)
-	return func() { h.restartWiFi(context.Background()) }, nil
+	return later(ctx, h.restartWiFi), nil
 }
 
 // applyRegion sets the kernel's regulatory domain. No region means the
@@ -312,11 +321,11 @@ func (h *Helper) setSSH(ctx context.Context, a SetSSHArgs) (func(), error) {
 		return nil, err
 	}
 	h.log.Warn("ssh settings changed", "disabled", s.SSH.Disabled, "password_login", s.SSH.PasswordLogin)
-	return func() {
-		if _, err := h.os.Run(context.Background(), nil, "/sbin/rc-service", "sshd", "restart"); err != nil {
+	return later(ctx, func(ctx context.Context) {
+		if _, err := h.os.Run(ctx, nil, "/sbin/rc-service", "sshd", "restart"); err != nil {
 			h.log.Error("restarting sshd", "err", err)
 		}
-	}, nil
+	}), nil
 }
 
 func (h *Helper) writeKeys(keys []sshkeys.Key, kept []string) error {
@@ -409,7 +418,7 @@ func (h *Helper) ImportKeys(path string) (added, bad int, err error) {
 	return added, bad, err
 }
 
-func (h *Helper) setDevice(a SetDeviceArgs) (SetDeviceResult, func(), error) {
+func (h *Helper) setDevice(ctx context.Context, a SetDeviceArgs) (SetDeviceResult, func(), error) {
 	if err := a.Device.Validate(); err != nil {
 		return SetDeviceResult{}, nil, invalid(err)
 	}
@@ -423,10 +432,10 @@ func (h *Helper) setDevice(a SetDeviceArgs) (SetDeviceResult, func(), error) {
 		return SetDeviceResult{}, nil, err
 	}
 	h.log.Info("device settings changed; restarting blikvmd", "gadget", gadget)
-	return SetDeviceResult{Restart: true, Gadget: gadget}, func() { h.restartDaemon(gadget) }, nil
+	return SetDeviceResult{Restart: true, Gadget: gadget}, later(ctx, func(ctx context.Context) { h.restartDaemon(ctx, gadget) }), nil
 }
 
-func (h *Helper) setAdvanced(a SetAdvancedArgs) (SetDeviceResult, func(), error) {
+func (h *Helper) setAdvanced(ctx context.Context, a SetAdvancedArgs) (SetDeviceResult, func(), error) {
 	if err := a.Advanced.Validate(); err != nil {
 		return SetDeviceResult{}, nil, invalid(err)
 	}
@@ -439,11 +448,10 @@ func (h *Helper) setAdvanced(a SetAdvancedArgs) (SetDeviceResult, func(), error)
 		return SetDeviceResult{}, nil, err
 	}
 	h.log.Info("advanced settings changed; restarting blikvmd")
-	return SetDeviceResult{Restart: true}, func() { h.restartDaemon(false) }, nil
+	return SetDeviceResult{Restart: true}, later(ctx, func(ctx context.Context) { h.restartDaemon(ctx, false) }), nil
 }
 
-func (h *Helper) restartDaemon(gadget bool) {
-	ctx := context.Background()
+func (h *Helper) restartDaemon(ctx context.Context, gadget bool) {
 	rc := func(args ...string) {
 		if _, err := h.os.Run(ctx, nil, "/sbin/rc-service", args...); err != nil {
 			h.log.Error("rc-service", "args", args, "err", err)
@@ -463,11 +471,11 @@ func (h *Helper) power(ctx context.Context, a ConfirmArgs, cmd string) (func(), 
 		return nil, invalidf("confirmation required")
 	}
 	h.log.Warn("power request from the web UI", "command", cmd)
-	return func() {
-		if _, err := h.os.Run(context.Background(), nil, cmd); err != nil {
+	return later(ctx, func(ctx context.Context) {
+		if _, err := h.os.Run(ctx, nil, cmd); err != nil {
 			h.log.Error(cmd, "err", err)
 		}
-	}, nil
+	}), nil
 }
 
 // factoryReset marks /data for formatting at the next boot and reboots.
@@ -499,11 +507,11 @@ func (h *Helper) factoryReset(ctx context.Context, a FactoryResetArgs) (func(), 
 		return nil, err
 	}
 	h.log.Warn("factory reset requested; /data is formatted at the next boot")
-	return func() {
-		if _, err := h.os.Run(context.Background(), nil, "/sbin/reboot"); err != nil {
+	return later(ctx, func(ctx context.Context) {
+		if _, err := h.os.Run(ctx, nil, "/sbin/reboot"); err != nil {
 			h.log.Error("reboot", "err", err)
 		}
-	}, nil
+	}), nil
 }
 
 func decodeArgs(raw json.RawMessage, v any) error {

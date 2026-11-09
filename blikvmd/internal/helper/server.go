@@ -138,7 +138,7 @@ func (h *Helper) dispatch(ctx context.Context, req Request, file *os.File) (any,
 		if err := decodeArgs(req.Args, &struct{}{}); err != nil {
 			return nil, nil, err
 		}
-		apply, err := h.revertNetwork()
+		apply, err := h.revertNetwork(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -171,14 +171,14 @@ func (h *Helper) dispatch(ctx context.Context, req Request, file *os.File) (any,
 		if err := decodeArgs(req.Args, &a); err != nil {
 			return nil, nil, err
 		}
-		r, after, err := h.setDevice(a)
+		r, after, err := h.setDevice(ctx, a)
 		return r, after, err
 	case OpSetAdvanced:
 		var a SetAdvancedArgs
 		if err := decodeArgs(req.Args, &a); err != nil {
 			return nil, nil, err
 		}
-		r, after, err := h.setAdvanced(a)
+		r, after, err := h.setAdvanced(ctx, a)
 		return r, after, err
 	case OpUpdateInstall:
 		var a Password

@@ -142,40 +142,42 @@ func (h *Helper) setNetwork(ctx context.Context, a SetNetworkArgs) (*Pending, fu
 	h.pending = p
 	h.netGen++
 	gen := h.netGen
-	h.armRevert(p)
+	h.armRevert(ctx, p)
 	h.log.Info("network change saved, waiting for confirmation", "deadline", p.Deadline.Format(time.RFC3339), "mode", a.Network.Mode, "address", a.Network.Address)
-	apply := func() {
+	apply := later(ctx, func(ctx context.Context) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.pending != p || h.netGen != gen {
 			return
 		}
-		if err := h.applyNetwork(context.Background(), p.Previous, p.Next); err != nil {
+		if err := h.applyNetwork(ctx, p.Previous, p.Next); err != nil {
 			h.log.Warn("network change applied with errors; it reverts unless confirmed", "err", err)
 		}
-	}
+	})
 	return p, apply, nil
 }
 
-func (h *Helper) armRevert(p *Pending) {
+// armRevert starts the timer that reverts p at its deadline. The revert
+// keeps the values of ctx but not its cancellation.
+func (h *Helper) armRevert(ctx context.Context, p *Pending) {
 	if h.revertTimer != nil {
 		h.revertTimer.Stop()
 	}
 	d := max(0, p.Deadline.Sub(h.now()))
-	h.revertTimer = h.afterFunc(d, func() {
+	h.revertTimer = h.afterFunc(d, later(ctx, func(ctx context.Context) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.pending != p {
 			return
 		}
 		h.log.Warn("network change was not confirmed in time; reverting")
-		apply, err := h.revertNetwork()
+		apply, err := h.revertNetwork(ctx)
 		if err == nil {
 			apply()
 		} else {
 			h.log.Error("network revert failed", "err", err)
 		}
-	})
+	}))
 }
 
 func (h *Helper) confirmNetwork() error {
@@ -195,7 +197,7 @@ func (h *Helper) confirmNetwork() error {
 
 // revertNetwork restores the previous settings and returns a function that
 // applies them; h.mu must be held for both.
-func (h *Helper) revertNetwork() (func(), error) {
+func (h *Helper) revertNetwork(ctx context.Context) (func(), error) {
 	p := h.pending
 	if p == nil {
 		return nil, notFoundf("no network change is waiting for confirmation")
@@ -218,19 +220,19 @@ func (h *Helper) revertNetwork() (func(), error) {
 	h.netGen++
 	gen := h.netGen
 	h.log.Info("network settings reverted")
-	return func() {
+	return later(ctx, func(ctx context.Context) {
 		if h.netGen != gen {
 			return
 		}
-		if err := h.applyNetwork(context.Background(), p.Next, p.Previous); err != nil {
+		if err := h.applyNetwork(ctx, p.Next, p.Previous); err != nil {
 			h.log.Error("applying the reverted network settings", "err", err)
 		}
-	}, nil
+	}), nil
 }
 
 // resumePending re-arms the revert timer for a change that was pending when
 // the helper restarted.
-func (h *Helper) resumePending() {
+func (h *Helper) resumePending(ctx context.Context) {
 	p, err := h.loadPending()
 	if err != nil {
 		h.log.Error("unreadable pending network change; removing it", "err", err)
@@ -241,5 +243,5 @@ func (h *Helper) resumePending() {
 		return
 	}
 	h.pending = p
-	h.armRevert(p)
+	h.armRevert(ctx, p)
 }

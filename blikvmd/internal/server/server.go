@@ -135,7 +135,7 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 
 	sessions := d.openSessions(ctx)
 	defer sessions.Flush()
-	srv := web.New(d.webDeps(certs, sessions))
+	srv := web.New(d.webDeps(ctx, certs, sessions))
 	defer srv.Close()
 	d.web.Store(srv)
 	srv.SetupCode(ctx)
@@ -398,7 +398,7 @@ func (d *daemon) openSessions(ctx context.Context) *auth.Sessions {
 	return sessions
 }
 
-func (d *daemon) webDeps(certs *tlscert.Store, sessions *auth.Sessions) web.Deps {
+func (d *daemon) webDeps(ctx context.Context, certs *tlscert.Store, sessions *auth.Sessions) web.Deps {
 	c := d.c
 	deps := web.Deps{
 		SetupChanged: func() {
@@ -406,7 +406,7 @@ func (d *daemon) webDeps(certs *tlscert.Store, sessions *auth.Sessions) web.Deps
 				scr.Poke()
 			}
 		},
-		Log: d.log.With("sub", "web"), Helper: system.SettingsHelper(d.log), TLS: certs, DataDir: c.DataDir,
+		Log: d.log.With("sub", "web"), Helper: system.SettingsHelper(ctx, d.log), TLS: certs, DataDir: c.DataDir,
 		SettingsFile: config.SettingsFile, Sessions: sessions,
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow, c.Auth.LoginLockout),
 		SessionMax: c.Auth.SessionMax, Video: d.broker, VideoInfo: d.videoInfo,

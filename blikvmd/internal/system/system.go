@@ -128,7 +128,7 @@ func RunHelper(ctx context.Context, sock string, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	h.Start()
+	h.Start(ctx)
 	logger.Info("settings helper listening", "socket", sock, "allowed_uid", uid)
 	return (&helper.Server{H: h, AllowUID: []int{uid}}).Serve(ctx, ln)
 }
@@ -158,14 +158,14 @@ func ImportKeys(file string, logger *slog.Logger) error {
 
 // SettingsHelper returns the caller for the root settings helper: the
 // socket for a daemon without root, or an in-process helper for root.
-func SettingsHelper(logger *slog.Logger) helper.Caller {
+func SettingsHelper(ctx context.Context, logger *slog.Logger) helper.Caller {
 	if os.Geteuid() == 0 {
 		if h, _, _, err := NewRootHelper(logger.With("sub", "helper")); err == nil {
-			h.Start()
+			h.Start(ctx)
 			return helper.Local{H: h}
 		}
 		h := helper.New(helper.Paths{}, helper.RealOS{}, logger.With("sub", "helper"))
-		h.Start()
+		h.Start(ctx)
 		return helper.Local{H: h}
 	}
 	return &helper.Client{Path: helper.SocketPath}

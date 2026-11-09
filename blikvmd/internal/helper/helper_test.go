@@ -41,6 +41,9 @@ type fakeOS struct {
 	cmds     []string
 	hostname string
 	fail     map[string]error
+	// canceled lists the commands that were run with a context that had
+	// already ended.
+	canceled []string
 }
 
 func fakeHash(pw string) string {
@@ -48,11 +51,14 @@ func fakeHash(pw string) string {
 	return "$6$saltsalt$" + hex.EncodeToString(s[:])
 }
 
-func (f *fakeOS) Run(_ context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
+func (f *fakeOS) Run(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cmd := strings.Join(append([]string{filepath.Base(name)}, args...), " ")
 	f.cmds = append(f.cmds, cmd)
+	if ctx.Err() != nil {
+		f.canceled = append(f.canceled, cmd)
+	}
 	if err := f.fail[filepath.Base(name)]; err != nil {
 		return nil, err
 	}
@@ -425,7 +431,7 @@ func TestResumePending(t *testing.T) {
 	h2 := New(Paths{Root: e.root}, e.os, quiet)
 	var fired func()
 	h2.afterFunc = func(d time.Duration, f func()) stopper { fired = f; return &fakeTimer{} }
-	h2.Start()
+	h2.Start(context.Background())
 	if h2.pending == nil || fired == nil {
 		t.Fatal("pending change not resumed")
 	}
@@ -525,6 +531,20 @@ func TestDeviceAndPower(t *testing.T) {
 	}
 	e.fails("rm-rf", nil, CodeInvalid)
 	e.fails(OpReboot, json.RawMessage(`{"confirm":true,"extra":1}`), CodeInvalid)
+}
+
+func TestAfterOutlivesRequest(t *testing.T) {
+	e := newEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	resp, after := e.h.Handle(ctx, Request{Op: OpReboot, Args: json.RawMessage(`{"confirm":true}`)}, nil)
+	if !resp.OK || after == nil {
+		t.Fatal(resp.Error)
+	}
+	cancel()
+	after()
+	if !e.os.took("reboot") || len(e.os.canceled) != 0 {
+		t.Errorf("ran %v, with an ended context %v", e.os.cmds, e.os.canceled)
+	}
 }
 
 func TestFactoryReset(t *testing.T) {
