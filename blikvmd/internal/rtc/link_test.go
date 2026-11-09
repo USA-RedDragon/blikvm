@@ -57,101 +57,80 @@ func reachAt(ss []sample, from time.Duration, frac float64) time.Duration {
 	return -1
 }
 
-// TestWebRTCLink streams over real UDP with pion's GCC through a loopback
-// link shaped by netem: 8 Mbit/s with 5 ms one-way delay and a 300 packet
-// queue, 4 Mbit/s from 15 s to 25 s, then 8 Mbit/s again. The client
-// measures the queue ahead of each frame from the arrival of its first
-// packet against its RTP timestamp, relative to the smallest such delay.
-func TestWebRTCLink(t *testing.T) {
-	if raceEnabled {
-		t.Skip("real-time test; the race detector distorts the timing")
-	}
-	if testing.Short() {
-		t.Skip("40 s real-time test")
-	}
-	if !netsim.Enter(t) {
-		return
-	}
-	shape := func(rate int, first bool) {
-		netsim.Shape(t, netsim.Link{RateBps: rate, DelayMs: 5, LimitPackets: 300}, first)
-	}
-	shape(8_000_000, true)
-	src := &source{subs: make(chan *sub, 4)}
-	model := &vetest.Model{Complexity: 4.8e6}
-	hub := h264enc.NewHub(src.open, func() (ve.Engine, error) { return model, nil },
-		h264enc.Options{Entropy: h264.CABAC, Queue: 16, MinBitrate: 500_000, MaxBitrate: 40_000_000}, quiet)
-	srv, err := New(Config{Loopback: true, Log: quiet, MinBitrate: 500_000, MaxBitrate: 40_000_000})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer srv.Close()
-	c := newClient(t, "4d001f")
-	var mu sync.Mutex
-	windowMin := time.Duration(1 << 62)
-	c.pc.OnTrack(func(tr *webrtc.TrackRemote, rcv *webrtc.RTPReceiver) {
-		go drainRTCP(rcv)
-		var ts0 uint32
-		var t0 time.Time
-		var last uint32
-		first := true
-		for {
-			p, _, err := tr.ReadRTP()
-			if err != nil {
-				return
-			}
-			now := time.Now()
-			if first {
-				ts0, t0, first, last = p.Timestamp, now, false, p.Timestamp-1
-			}
-			if p.Timestamp == last {
-				continue
-			}
-			last = p.Timestamp
-			media := time.Duration(int64(p.Timestamp-ts0)) * time.Second / 90000
-			d := now.Sub(t0) - media
-			mu.Lock()
-			windowMin = min(windowMin, d)
-			mu.Unlock()
+// minWindow holds the smallest frame delay since the last take.
+type minWindow struct {
+	mu sync.Mutex
+	d  time.Duration
+}
+
+const noDelay = time.Duration(1 << 62)
+
+func (w *minWindow) observe(d time.Duration) {
+	w.mu.Lock()
+	w.d = min(w.d, d)
+	w.mu.Unlock()
+}
+
+func (w *minWindow) take() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	d := w.d
+	w.d = noDelay
+	return d
+}
+
+// readFrameDelays records the delay of the first packet of each frame
+// against its RTP timestamp, relative to the first frame.
+func readFrameDelays(tr *webrtc.TrackRemote, rcv *webrtc.RTPReceiver, w *minWindow) {
+	go drainRTCP(rcv)
+	var ts0 uint32
+	var t0 time.Time
+	var last uint32
+	first := true
+	for {
+		p, _, err := tr.ReadRTP()
+		if err != nil {
+			return
 		}
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	sess, answer, err := srv.Answer(ctx, c.offer(t), Hubs{Main: hub}, Rates{Ceiling: 40_000_000, Start: 3_000_000, Preset: "max"})
-	if err != nil {
-		t.Fatal(err)
+		now := time.Now()
+		if first {
+			ts0, t0, first, last = p.Timestamp, now, false, p.Timestamp-1
+		}
+		if p.Timestamp == last {
+			continue
+		}
+		last = p.Timestamp
+		media := time.Duration(int64(p.Timestamp-ts0)) * time.Second / 90000
+		w.observe(now.Sub(t0) - media)
 	}
-	defer sess.Close()
-	if err := c.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer}); err != nil {
-		t.Fatal(err)
-	}
-	var s *sub
-	select {
-	case s = <-src.subs:
-	case <-time.After(10 * time.Second):
-		t.Fatal("encoder did not start")
-	}
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		img := h264test.JPEG(nil, 64, 48, 1)
-		tick := time.NewTicker(time.Second / 30)
-		defer tick.Stop()
-		for {
+}
+
+// feedFrames sends one JPEG frame each 1/30 s until stop or the
+// subscriber leaves.
+func feedFrames(s *sub, stop <-chan struct{}) {
+	img := h264test.JPEG(nil, 64, 48, 1)
+	tick := time.NewTicker(time.Second / 30)
+	defer tick.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case now := <-tick.C:
 			select {
-			case <-stop:
+			case s.ch <- &stream.Frame{Data: img, Time: now}:
+			case <-s.gone:
 				return
-			case now := <-tick.C:
-				select {
-				case s.ch <- &stream.Frame{Data: img, Time: now}:
-				case <-s.gone:
-					return
-				}
 			}
 		}
-	}()
+	}
+}
+
+// sampleLink runs the 40 s capacity schedule and samples the estimate and
+// the queue every 100 ms.
+func sampleLink(hub *h264enc.Hub, w *minWindow, shape func(int, bool)) []sample {
 	start := time.Now()
 	capacity := 8_000_000
-	base := time.Duration(1 << 62)
+	base := noDelay
 	var samples []sample
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
@@ -168,12 +147,9 @@ func TestWebRTCLink(t *testing.T) {
 			capacity = want
 			shape(capacity, false)
 		}
-		mu.Lock()
-		wm := windowMin
-		windowMin = 1 << 62
-		mu.Unlock()
+		wm := w.take()
 		q := time.Duration(0)
-		if wm < 1<<62 {
+		if wm < noDelay {
 			base = min(base, wm)
 			q = wm - base
 		}
@@ -184,6 +160,13 @@ func TestWebRTCLink(t *testing.T) {
 		}
 		samples = append(samples, x)
 	}
+	return samples
+}
+
+// checkLink logs the samples and checks the ramp-up, the step down and
+// the standing queue.
+func checkLink(t *testing.T, samples []sample) {
+	t.Helper()
 	var qs []time.Duration
 	for _, x := range samples {
 		if (x.at >= 3*time.Second && x.at < 15*time.Second) || (x.at >= 18*time.Second && x.at < 25*time.Second) || x.at >= 28*time.Second {
@@ -194,7 +177,7 @@ func TestWebRTCLink(t *testing.T) {
 				float64(x.estimate)/1e6, float64(x.linkRate)/1e6, x.queue.Milliseconds(), x.reason)
 		}
 	}
-	var down time.Duration = -1
+	down := time.Duration(-1)
 	for _, x := range samples {
 		if x.at >= 15*time.Second && x.at < 25*time.Second && x.estimate <= x.capacity && x.queue < 10*time.Millisecond {
 			down = x.at - 15*time.Second
@@ -217,4 +200,57 @@ func TestWebRTCLink(t *testing.T) {
 	if m := pct(qs, 1); m > 150*time.Millisecond {
 		t.Errorf("standing queue max %v in steady state", m)
 	}
+}
+
+// TestWebRTCLink streams over real UDP with pion's GCC through a loopback
+// link shaped by netem: 8 Mbit/s with 5 ms one-way delay and a 300 packet
+// queue, 4 Mbit/s from 15 s to 25 s, then 8 Mbit/s again. The client
+// measures the queue ahead of each frame from the arrival of its first
+// packet against its RTP timestamp, relative to the smallest such delay.
+func TestWebRTCLink(t *testing.T) {
+	if raceEnabled {
+		t.Skip("real-time test; the race detector distorts the timing")
+	}
+	if testing.Short() {
+		t.Skip("40 s real-time test")
+	}
+	if !netsim.Enter(t) {
+		return
+	}
+	shape := func(rate int, first bool) {
+		netsim.Shape(t, netsim.Link{RateBps: rate, DelayMs: 5, LimitPackets: 300}, first)
+	}
+	shape(8_000_000, true)
+	src := &source{subs: make(chan *sub, 4)}
+	model := &vetest.Model{Complexity: 4.8e6}
+	hub := h264enc.NewHub(src.open, func() (ve.Engine, error) { return model, nil },
+		h264enc.Options{Entropy: h264.CABAC, Queue: 16, MinBitrate: 500_000, MaxBitrate: 40_000_000}, quiet())
+	srv, err := New(Config{Loopback: true, Log: quiet(), MinBitrate: 500_000, MaxBitrate: 40_000_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	c := newClient(t, "4d001f")
+	w := &minWindow{d: noDelay}
+	c.pc.OnTrack(func(tr *webrtc.TrackRemote, rcv *webrtc.RTPReceiver) { readFrameDelays(tr, rcv, w) })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sess, answer, err := srv.Answer(ctx, c.offer(t), Hubs{Main: hub}, Rates{Ceiling: 40_000_000, Start: 3_000_000, Preset: "max"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	if err := c.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: answer}); err != nil {
+		t.Fatal(err)
+	}
+	var s *sub
+	select {
+	case s = <-src.subs:
+	case <-time.After(10 * time.Second):
+		t.Fatal("encoder did not start")
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go feedFrames(s, stop)
+	checkLink(t, sampleLink(hub, w, shape))
 }
