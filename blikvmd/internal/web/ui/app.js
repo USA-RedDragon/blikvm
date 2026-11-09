@@ -886,6 +886,9 @@ const videoChoice = {
     let timer = 0;
     this.probes.push(performance.now());
     if (this.probes.length > 50) this.probes.shift();
+    // A full resource timing buffer (250 entries) drops the probe's entry,
+    // so clear it first.
+    performance.clearResourceTimings();
     try {
       if (spec.warm) {
         const w = await fetch(`/api/snapshot.jpg?warm=${this.probeN}`, {
@@ -903,13 +906,13 @@ const videoChoice = {
       timer = setTimeout(() => ctl.abort(), Math.max(20, (n * 8 * 1000) / spec.minRate));
       const got = (await r.arrayBuffer()).byteLength;
       const e = performance.getEntriesByName(new URL(url, location.href).href).pop();
-      performance.clearResourceTimings();
       if (!e || !e.responseStart) return;
       this.probeRate = (got * 8) / (Math.max(1, e.responseEnd - e.responseStart) / 1000);
     } catch (_) {
       if (ctl.signal.aborted) this.probeRate = 0;
     } finally {
       clearTimeout(timer);
+      performance.clearResourceTimings();
     }
   },
   menu() {

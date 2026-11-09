@@ -70,3 +70,22 @@ test("the video socket marks the stream when the board answers", () => {
   all[0].onmessage({ data: JSON.stringify({ t: "hello", presets: {}, preset: "default" }) });
   assert.strictEqual(st.hello, true);
 });
+
+test("a probe works when the resource timing buffer is full", async () => {
+  const entries = [];
+  const perf = {
+    timeOrigin: 0, now: () => 0,
+    getEntriesByName: (n) => entries.filter((e) => e.name === n),
+    clearResourceTimings: () => { entries.length = 0; },
+  };
+  const add = (name) => { if (entries.length < 250) entries.push({ name, responseStart: 1, responseEnd: 11 }); };
+  const fetch = async (url) => ({
+    ok: true, headers: { get: () => "20000" },
+    arrayBuffer: async () => { add(new URL(url, "https://kvm/").href); return new ArrayBuffer(20000); },
+  });
+  const ev = load({ performance: perf, fetch });
+  for (let i = 0; i < 250; i++) add("https://kvm/api/session?" + i);
+  const vc = ev("videoChoice");
+  await vc.probe({ minRate: 1e6 });
+  assert.strictEqual(vc.probeRate, 16e6);
+});
