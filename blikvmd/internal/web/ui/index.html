@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="settings.css">
 <script src="videoauto.js" defer></script>
 <script src="app.js" defer></script>
+<script src="mobile.js" defer></script>
 <script src="settings.js" defer></script>
 <script src="audio.js" defer></script>
 </head>
@@ -66,10 +67,12 @@
     <button data-panel="media">Media</button>
     <button data-panel="power">Power</button>
     <button data-panel="info">Info</button>
+    <button id="btn-touch-help" hidden>Touch gestures</button>
     <button id="settings-open">Settings</button>
     <button id="btn-full" title="Fullscreen">Fullscreen</button>
     <button id="btn-logout">Log out</button>
     </span>
+    <button id="btn-touch-mode" class="ib active" type="button" title="Mouse: trackpad" aria-label="Mouse: trackpad" hidden><svg class="icon-pad" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 15h18M12 15v5" stroke="currentColor" stroke-width="2"/></svg><svg class="icon-tap" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V11l5 1.2a2 2 0 0 1 1.5 2.3L17.6 20H10l-4-5.2a1.4 1.4 0 0 1 2-2L9 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
     <span id="more" class="more" hidden>
       <button id="btn-more" type="button" aria-label="More controls" title="More controls" aria-haspopup="true" aria-expanded="false" aria-controls="more-menu"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8" cy="3" r="1.6"/><circle cx="8" cy="8" r="1.6"/><circle cx="8" cy="13" r="1.6"/></svg></button>
       <div id="more-menu" class="more-menu" role="group" aria-label="More controls" hidden></div>
@@ -82,6 +85,23 @@
       <video id="rtc-video" muted playsinline autoplay disablepictureinpicture hidden></video>
       <div id="video-msg" class="video-msg">Connecting...</div>
       <div id="lat-debug" class="lat-debug" hidden></div>
+      <div id="touch-cursor" class="touch-cursor" hidden><svg viewBox="0 0 18 22" width="18" height="22" aria-hidden="true" focusable="false"><path d="M2 2v16l4.2-4 3 6.5 2.6-1.2-3-6.3H15z" fill="#fff" stroke="#000" stroke-width="1.3"/></svg></div>
+      <div id="zoom-pill" class="zoom-pill" hidden></div>
+    </div>
+
+    <div id="touch-modes" class="touch-modes" hidden>
+      <div class="hint">Touch mouse</div>
+      <div class="row">
+        <button type="button" data-touch-mode="trackpad"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 15h18M12 15v5" stroke="currentColor" stroke-width="2"/></svg>Trackpad</button>
+        <button type="button" data-touch-mode="direct"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" focusable="false"><path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V11l5 1.2a2 2 0 0 1 1.5 2.3L17.6 20H10l-4-5.2a1.4 1.4 0 0 1 2-2L9 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>Direct touch</button>
+      </div>
+      <div id="touch-modes-text" class="hint"></div>
+    </div>
+
+    <div id="touch-help" class="touch-help" role="dialog" aria-labelledby="touch-help-title" hidden>
+      <b id="touch-help-title"></b>
+      <table id="touch-help-rows"></table>
+      <div class="hint">Tap this card to close it.</div>
     </div>
 
     <aside id="panel-paste" class="panel" hidden>

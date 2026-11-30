@@ -1,0 +1,518 @@
+"use strict";
+
+// Touch screens and phone keyboards. Mouse and desktop keyboard input stay
+// in app.js; everything here starts from pointer events whose pointerType
+// is "touch", or from the hidden text field that opens the phone keyboard.
+
+/* Gestures */
+
+const TAP_MS = 300;
+const TAP_SLOP = 10;
+const DOUBLE_MS = 300;
+const HOLD_MS = 500;
+const MULTI_TAP_MS = 400;
+const SCROLL_STEP = 24;
+const PINCH_SLOP = 16;
+
+// trackpadGain is the pointer speed-up for a finger moving at speed px/ms:
+// 1 for slow, careful moves, up to 2.5 for quick flicks.
+function trackpadGain(speed) {
+  return 1 + 1.5 * Math.max(0, Math.min(1, (speed - 0.1) / 0.9));
+}
+
+// makeGestures turns touch points into actions for out(action):
+//   {a: "move", dx, dy, dt}  trackpad: the finger moved by dx, dy px in dt ms
+//   {a: "point", x, y}       direct touch: put the pointer at client x, y
+//   {a: "click", b}          press and release buttons b (1 left, 2 right, 4 middle)
+//   {a: "press", b} / {a: "release"}
+//   {a: "scroll", dy, dx}    wheel steps, positive is up and right
+//   {a: "pinch", k, x, y, dx, dy}  zoom by k around client x, y, moved by dx, dy
+//   {a: "pinchEnd"}, {a: "fit"}, {a: "end"} (the last finger lifted)
+// opt.mode() is "trackpad" or "direct", opt.zoomed() tells whether the
+// picture is zoomed in, opt.timer(fn, ms) and opt.cancel(id) run timers.
+function makeGestures(opt) {
+  const g = {
+    pts: new Map(),
+    kind: null,
+    max: 0,
+    t0: 0,
+    lt: 0,
+    last: null,
+    tapDrag: false,
+    hold: 0,
+    twoTimer: 0,
+    multi: null,
+  };
+  const out = opt.out;
+  const centroid = () => {
+    let x = 0, y = 0;
+    for (const p of g.pts.values()) { x += p.x; y += p.y; }
+    return { x: x / g.pts.size, y: y / g.pts.size };
+  };
+  const spread = (c) => {
+    let d = 0;
+    for (const p of g.pts.values()) d += Math.hypot(p.x - c.x, p.y - c.y);
+    return Math.max(1, d / g.pts.size);
+  };
+  const cancelHold = () => {
+    if (g.hold) opt.cancel(g.hold);
+    g.hold = 0;
+  };
+  const rebase = () => {
+    const m = g.multi;
+    m.c = centroid();
+    m.s = spread(m.c);
+  };
+  const startMulti = () => {
+    cancelHold();
+    const c = centroid();
+    g.kind = "multi";
+    g.multi = { kind: null, c0: c, c, s0: spread(c), s: spread(c), acc: { x: 0, y: 0 }, far: false };
+  };
+  const multiMove = () => {
+    const m = g.multi;
+    if (g.pts.size < 2) return;
+    const c = centroid();
+    const s = spread(c);
+    if (m.kind === null) {
+      if (Math.abs(s - m.s0) > PINCH_SLOP) m.kind = "pinch";
+      else if (Math.hypot(c.x - m.c0.x, c.y - m.c0.y) > TAP_SLOP) m.kind = "scroll";
+      else return;
+    }
+    if (m.kind === "three") {
+      if (Math.hypot(c.x - m.c0.x, c.y - m.c0.y) > TAP_SLOP) m.far = true;
+    } else if (m.kind === "pinch") {
+      out({ a: "pinch", k: s / m.s, x: c.x, y: c.y, dx: c.x - m.c.x, dy: c.y - m.c.y });
+    } else {
+      m.acc.x += c.x - m.c.x;
+      m.acc.y += c.y - m.c.y;
+      const sy = Math.trunc(m.acc.y / SCROLL_STEP);
+      const sx = Math.trunc(m.acc.x / SCROLL_STEP);
+      if (sy || sx) {
+        m.acc.y -= sy * SCROLL_STEP;
+        m.acc.x -= sx * SCROLL_STEP;
+        out({ a: "scroll", dy: sy, dx: -sx });
+      }
+    }
+    m.c = c;
+    m.s = s;
+  };
+  const tapAt = (b) => {
+    if (opt.mode() === "direct") out({ a: "point", x: g.multi.c.x, y: g.multi.c.y });
+    out({ a: "click", b });
+  };
+  const multiEnd = (t) => {
+    const m = g.multi;
+    if (m.kind === "pinch") out({ a: "pinchEnd" });
+    const dur = t - g.t0;
+    if (m.kind === "three" && !m.far && dur <= MULTI_TAP_MS + 100) tapAt(4);
+    if (m.kind !== null || g.max !== 2 || dur > MULTI_TAP_MS) return;
+    if (!opt.zoomed()) { tapAt(2); return; }
+    if (g.twoTimer) {
+      opt.cancel(g.twoTimer);
+      g.twoTimer = 0;
+      out({ a: "fit" });
+      return;
+    }
+    const direct = opt.mode() === "direct";
+    const c = m.c;
+    g.twoTimer = opt.timer(() => {
+      g.twoTimer = 0;
+      if (direct) out({ a: "point", x: c.x, y: c.y });
+      out({ a: "click", b: 2 });
+    }, DOUBLE_MS);
+  };
+  const onHold = () => {
+    g.hold = 0;
+    if (g.kind !== null || g.pts.size !== 1) return;
+    const p = g.pts.values().next().value;
+    out({ a: "point", x: p.x, y: p.y });
+    out({ a: "click", b: 2 });
+    g.kind = "done";
+  };
+  const finish = () => {
+    out({ a: "end" });
+    g.kind = null;
+    g.multi = null;
+  };
+
+  return {
+    down(id, x, y, t) {
+      if (!g.pts.size) {
+        g.kind = null;
+        g.max = 0;
+        g.t0 = t;
+        g.lt = t;
+        g.multi = null;
+      }
+      g.pts.set(id, { x, y, x0: x, y0: y });
+      g.max = Math.max(g.max, g.pts.size);
+      if (g.pts.size === 1) {
+        if (opt.mode() === "direct") {
+          g.hold = opt.timer(onHold, HOLD_MS);
+        } else {
+          g.tapDrag = !!g.last && t - g.last.t < DOUBLE_MS && Math.hypot(x - g.last.x, y - g.last.y) < 40;
+        }
+        return;
+      }
+      if (g.kind === null || g.kind === "move") {
+        startMulti();
+      } else if (g.kind === "multi") {
+        rebase();
+        if (g.pts.size >= 3 && g.multi.kind === null) g.multi.kind = "three";
+      }
+    },
+    move(id, x, y, t) {
+      const p = g.pts.get(id);
+      if (!p) return;
+      const px = p.x, py = p.y;
+      p.x = x;
+      p.y = y;
+      if (g.kind === "multi") { multiMove(); return; }
+      if (g.pts.size > 1 || g.kind === "done") return;
+      if (g.kind === null) {
+        if (Math.hypot(x - p.x0, y - p.y0) <= TAP_SLOP) return;
+        cancelHold();
+        if (opt.mode() === "direct") {
+          g.kind = "press";
+          out({ a: "point", x: p.x0, y: p.y0 });
+          out({ a: "press", b: 1 });
+          out({ a: "point", x, y });
+          return;
+        }
+        g.kind = g.tapDrag ? "drag" : "move";
+        if (g.kind === "drag") out({ a: "press", b: 1 });
+        out({ a: "move", dx: x - p.x0, dy: y - p.y0, dt: t - g.t0 });
+        g.lt = t;
+        return;
+      }
+      if (g.kind === "press") { out({ a: "point", x, y }); return; }
+      out({ a: "move", dx: x - px, dy: y - py, dt: t - g.lt });
+      g.lt = t;
+    },
+    up(id, x, y, t) {
+      const p = g.pts.get(id);
+      if (!p) return;
+      g.pts.delete(id);
+      if (g.kind === "multi" && g.pts.size) { rebase(); return; }
+      if (g.pts.size) return;
+      cancelHold();
+      const k = g.kind;
+      if (k === null) {
+        const direct = opt.mode() === "direct";
+        if (direct || t - g.t0 <= TAP_MS) {
+          if (direct) out({ a: "point", x: p.x0, y: p.y0 });
+          out({ a: "click", b: 1 });
+          g.last = g.tapDrag ? null : { t, x: p.x0, y: p.y0 };
+        }
+      } else if (k === "drag" || k === "press") {
+        out({ a: "release" });
+      } else if (k === "multi") {
+        multiEnd(t);
+      }
+      if (k !== null) g.last = null;
+      finish();
+    },
+    cancel(id) {
+      if (!g.pts.delete(id) || g.pts.size) return;
+      cancelHold();
+      if (g.kind === "drag" || g.kind === "press") out({ a: "release" });
+      if (g.kind === "multi" && g.multi.kind === "pinch") out({ a: "pinchEnd" });
+      finish();
+    },
+    reset() {
+      cancelHold();
+      if (g.twoTimer) opt.cancel(g.twoTimer);
+      g.twoTimer = 0;
+      g.pts.clear();
+      g.last = null;
+      g.kind = null;
+      g.multi = null;
+    },
+  };
+}
+
+/* Zoom */
+
+const zoom = {
+  s: 1,
+  x: 0,
+  y: 0,
+  shown: 1,
+  apply() {
+    this.shown = this.s;
+    const t = this.s === 1 ? "" : `translate(${this.x}px, ${this.y}px) scale(${this.s})`;
+    video.style.transform = t;
+    rtcVideo.style.transform = t;
+    $("zoom-pill").hidden = this.s === 1;
+    $("zoom-pill").textContent = this.s.toFixed(1) + "x";
+    touchCursor.place();
+  },
+  // clamp keeps the picture over the whole screen, or centered on an
+  // axis where it is smaller than the screen.
+  clamp() {
+    const r = screenEl.getBoundingClientRect();
+    const p = picRect();
+    const fit = (pos, size, shown) => {
+      const pic0 = shown / this.shown;
+      const pic = pic0 * this.s;
+      const start = (size - pic0) / 2 * this.s;
+      if (pic <= size) return (size - pic) / 2 - start;
+      return Math.min(-start, Math.max(size - pic - start, pos));
+    };
+    this.x = fit(this.x, r.width, p.w);
+    this.y = fit(this.y, r.height, p.h);
+  },
+  // pinch zooms by k so that the picture point that was under the
+  // fingers at (cx - dx, cy - dy) is under them at (cx, cy) again.
+  pinch(k, cx, cy, dx, dy) {
+    const r = screenEl.getBoundingClientRect();
+    const x = cx - r.left, y = cy - r.top;
+    const s = Math.max(1, Math.min(6, this.s * k));
+    const f = s / this.s;
+    this.x = x - (x - dx - this.x) * f;
+    this.y = y - (y - dy - this.y) * f;
+    this.s = s;
+    this.clamp();
+    this.apply();
+  },
+  settle() { if (this.s < 1.05) this.fit(); },
+  fit() {
+    this.s = 1;
+    this.x = this.y = 0;
+    this.apply();
+  },
+  // follow pans the zoomed picture so that the point x, y (relative to the
+  // screen) keeps a margin from the edges.
+  follow(x, y) {
+    if (this.s === 1) return;
+    const r = screenEl.getBoundingClientRect();
+    const mx = r.width * 0.15, my = r.height * 0.15;
+    const ox = this.x, oy = this.y;
+    if (x < mx) this.x += mx - x;
+    else if (x > r.width - mx) this.x -= x - (r.width - mx);
+    if (y < my) this.y += my - y;
+    else if (y > r.height - my) this.y -= y - (r.height - my);
+    this.clamp();
+    if (this.x !== ox || this.y !== oy) this.apply();
+  },
+};
+
+/* Touch mouse */
+
+const touch = {
+  mode: load("touch-mode") === "direct" ? "direct" : "trackpad",
+  pos: { x: 0.5, y: 0.5 },
+  on: false,
+};
+
+const touchCursor = {
+  el: $("touch-cursor"),
+  fade: 0,
+  // where returns the trackpad pointer relative to the screen.
+  where() {
+    const p = picRect();
+    const s = screenEl.getBoundingClientRect();
+    return { x: p.r.left + (p.r.width - p.w) / 2 + touch.pos.x * p.w - s.left, y: p.r.top + (p.r.height - p.h) / 2 + touch.pos.y * p.h - s.top };
+  },
+  place() {
+    if (this.el.hidden) return;
+    const w = this.where();
+    this.el.style.transform = `translate(${w.x}px, ${w.y}px)`;
+  },
+  show() {
+    clearTimeout(this.fade);
+    this.el.hidden = false;
+    this.el.classList.remove("faded");
+    this.place();
+  },
+  lift() {
+    clearTimeout(this.fade);
+    this.fade = setTimeout(() => this.el.classList.add("faded"), 1000);
+  },
+};
+
+function fracAbs(p) {
+  const c = (v) => Math.max(0, Math.min(32767, Math.round(v * 32767)));
+  return { x: c(p.x), y: c(p.y) };
+}
+
+function touchClick(b) {
+  flush();
+  if (touch.mode === "trackpad") send({ t: "m", ...fracAbs(touch.pos) });
+  send({ t: "b", b });
+  send({ t: "b", b: 0 });
+  buttons = 0;
+}
+
+function touchAction(m) {
+  switch (m.a) {
+    case "move": {
+      const p = picRect();
+      const gain = trackpadGain(Math.hypot(m.dx, m.dy) / Math.max(1, m.dt));
+      touch.pos.x = Math.max(0, Math.min(1, touch.pos.x + (m.dx * gain) / p.w));
+      touch.pos.y = Math.max(0, Math.min(1, touch.pos.y + (m.dy * gain) / p.h));
+      touchCursor.show();
+      const w = touchCursor.where();
+      zoom.follow(w.x, w.y);
+      pendingMove = fracAbs(touch.pos);
+      queue();
+      break;
+    }
+    case "point": {
+      pendingMove = absPos({ clientX: m.x, clientY: m.y });
+      touch.pos = { x: pendingMove.x / 32767, y: pendingMove.y / 32767 };
+      queue();
+      break;
+    }
+    case "click":
+      touchClick(m.b);
+      break;
+    case "press":
+      flush();
+      if (touch.mode === "trackpad") send({ t: "m", ...fracAbs(touch.pos) });
+      buttons = m.b;
+      send({ t: "b", b: buttons });
+      break;
+    case "release":
+      flush();
+      buttons = 0;
+      send({ t: "b", b: 0 });
+      break;
+    case "scroll":
+      send({ t: "w", dy: Math.max(-8, Math.min(8, m.dy)), dx: Math.max(-8, Math.min(8, m.dx)) });
+      break;
+    case "pinch":
+      zoom.pinch(m.k, m.x, m.y, m.dx, m.dy);
+      break;
+    case "pinchEnd":
+      zoom.settle();
+      break;
+    case "fit":
+      zoom.fit();
+      break;
+    case "end":
+      if (touch.mode === "trackpad" && !touchCursor.el.hidden) touchCursor.lift();
+      break;
+  }
+}
+
+const gestures = makeGestures({
+  mode: () => touch.mode,
+  zoomed: () => zoom.s > 1,
+  timer: (f, ms) => setTimeout(f, ms),
+  cancel: (id) => clearTimeout(id),
+  out: touchAction,
+});
+
+function onTouchPointer(e, fn) {
+  if (e.pointerType !== "touch") return;
+  e.preventDefault();
+  fn(e.pointerId, e.clientX, e.clientY, e.timeStamp);
+}
+
+screenEl.addEventListener("pointerdown", (e) => {
+  if (e.pointerType !== "touch") return;
+  setTouchUI();
+  try { screenEl.setPointerCapture(e.pointerId); } catch (_) { /* gone */ }
+  onTouchPointer(e, gestures.down);
+});
+screenEl.addEventListener("pointermove", (e) => onTouchPointer(e, gestures.move));
+screenEl.addEventListener("pointerup", (e) => onTouchPointer(e, gestures.up));
+screenEl.addEventListener("pointercancel", (e) => onTouchPointer(e, gestures.cancel));
+// Without this the browser also sends mouse events for each tap.
+screenEl.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+
+const MODE_TEXT = {
+  trackpad: "Trackpad: drag a finger to move the pointer, tap to click. Tap 2 fingers for a right click. Drag 2 fingers to scroll.",
+  direct: "Direct touch: tap clicks where you tap. Hold for a right click. Drag 2 fingers to scroll.",
+};
+
+let modesTimer = 0;
+
+function setTouchMode(mode) {
+  touch.mode = mode;
+  store("touch-mode", mode);
+  gestures.reset();
+  touchCursor.el.hidden = true;
+  const b = $("btn-touch-mode");
+  b.classList.toggle("active", mode === "trackpad");
+  b.classList.toggle("direct", mode === "direct");
+  const label = mode === "trackpad" ? "Mouse: trackpad" : "Mouse: direct touch";
+  b.title = label;
+  b.setAttribute("aria-label", label);
+  for (const o of document.querySelectorAll("[data-touch-mode]")) o.classList.toggle("active", o.dataset.touchMode === mode);
+  $("touch-modes-text").textContent = MODE_TEXT[mode];
+}
+
+function showModes() {
+  $("touch-modes").hidden = false;
+  clearTimeout(modesTimer);
+  modesTimer = setTimeout(() => { $("touch-modes").hidden = true; }, 4000);
+}
+
+$("btn-touch-mode").addEventListener("click", () => {
+  setTouchMode(touch.mode === "trackpad" ? "direct" : "trackpad");
+  showModes();
+});
+for (const o of document.querySelectorAll("[data-touch-mode]")) {
+  o.addEventListener("click", () => {
+    setTouchMode(o.dataset.touchMode);
+    showModes();
+  });
+}
+
+const HELP_ROWS = {
+  trackpad: [
+    ["Drag 1 finger", "move the pointer"],
+    ["Tap", "left click"],
+    ["Tap 2 fingers", "right click"],
+    ["Drag 2 fingers", "scroll"],
+    ["Tap, then hold and drag", "drag with the button held"],
+    ["Pinch", "zoom the picture"],
+  ],
+  direct: [
+    ["Tap", "left click where you tap"],
+    ["Drag 1 finger", "press and drag"],
+    ["Hold 1 finger", "right click"],
+    ["Tap 2 fingers", "right click"],
+    ["Drag 2 fingers", "scroll"],
+    ["Pinch", "zoom the picture"],
+  ],
+};
+
+function showTouchHelp() {
+  $("touch-help-title").textContent = touch.mode === "trackpad" ? "Trackpad mode" : "Direct touch mode";
+  const t = $("touch-help-rows");
+  t.replaceChildren();
+  for (const [k, v] of HELP_ROWS[touch.mode]) {
+    const tr = t.insertRow();
+    tr.insertCell().textContent = k;
+    tr.insertCell().textContent = v;
+  }
+  $("touch-help").hidden = false;
+}
+
+$("touch-help").addEventListener("click", () => {
+  $("touch-help").hidden = true;
+  store("touch-help", "1");
+});
+$("btn-touch-help").addEventListener("click", showTouchHelp);
+
+// setTouchUI shows the touch controls, on a touch screen or after the
+// first touch on the picture.
+function setTouchUI() {
+  if (touch.on) return;
+  touch.on = true;
+  for (const id of ["btn-touch-mode", "btn-touch-help"]) $(id).hidden = false;
+  touchAppShown();
+}
+
+function touchUI() { return touch.on; }
+
+function touchAppShown() {
+  if (touch.on && !$("app").hidden && load("touch-help") !== "1") showTouchHelp();
+}
+
+setTouchMode(touch.mode);
+if (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches) setTouchUI();

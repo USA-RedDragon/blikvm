@@ -58,7 +58,7 @@ function load(extra = {}) {
   ctx.window = ctx;
   ctx.globalThis = ctx;
   vm.createContext(ctx);
-  for (const f of ["videoauto.js", "app.js", "settings.js", "audio.js"]) {
+  for (const f of ["videoauto.js", "app.js", "mobile.js", "settings.js", "audio.js"]) {
     vm.runInContext(fs.readFileSync(path.join(ui, f), "utf8"), ctx, { filename: f });
   }
   return (expr) => vm.runInContext(expr, ctx);

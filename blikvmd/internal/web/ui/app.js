@@ -48,6 +48,7 @@ function showApp() {
   startVideo();
   connectWS();
   $("screen").focus();
+  touchAppShown();
 }
 
 function stopAll() {
@@ -1492,7 +1493,9 @@ function queue() {
   }
 }
 
-function absPos(e) {
+// picRect returns the box r of the shown video element and the size w, h
+// of the picture centered in it.
+function picRect() {
   const canvas = rtcVideo.hidden || rtcVideo.classList.contains("pending");
   const el = canvas ? video : rtcVideo;
   const iw = canvas ? video.width : rtcVideo.videoWidth;
@@ -1501,8 +1504,11 @@ function absPos(e) {
   const nw = iw > 300 ? iw : (status && status.video.width) || 1920;
   const nh = ih > 150 ? ih : (status && status.video.height) || 1080;
   const scale = Math.min(r.width / nw, r.height / nh);
-  const w = nw * scale;
-  const h = nh * scale;
+  return { r, w: nw * scale, h: nh * scale };
+}
+
+function absPos(e) {
+  const { r, w, h } = picRect();
   const x = (e.clientX - r.left - (r.width - w) / 2) / w;
   const y = (e.clientY - r.top - (r.height - h) / 2) / h;
   const c = (v) => Math.max(0, Math.min(32767, Math.round(v * 32767)));
@@ -1830,6 +1836,7 @@ const barItems = (() => {
     ["#btn-release"],
     ["#btn-rel"],
     ['[data-panel="info"]'],
+    ["#btn-touch-help"],
     ["#settings-open"],
     ["#btn-logout"],
   ].map((sels) => sels.map((s) => barActions.querySelector(s)).filter(Boolean)).filter((g) => g.length);
