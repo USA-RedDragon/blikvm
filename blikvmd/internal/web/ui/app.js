@@ -1458,11 +1458,15 @@ $("btn-release").addEventListener("click", async () => {
   screenEl.focus();
 });
 
-$("btn-cad").addEventListener("click", () => {
+function sendCtrlAltDel() {
   for (const c of ["ControlLeft", "AltLeft", "Delete"]) send({ t: "k", c, d: true });
   setTimeout(() => {
     for (const c of ["Delete", "AltLeft", "ControlLeft"]) send({ t: "k", c, d: false });
   }, 100);
+}
+
+$("btn-cad").addEventListener("click", () => {
+  sendCtrlAltDel();
   screenEl.focus();
 });
 

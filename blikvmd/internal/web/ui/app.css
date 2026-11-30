@@ -306,6 +306,51 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 .touch-help td { padding: 1px 0; vertical-align: top; }
 .touch-help td:first-child { color: var(--muted); padding-right: 10px; white-space: nowrap; }
 .touch-help .hint { margin-top: 6px; font-size: 12px; }
+.keyrow {
+  position: relative;
+  z-index: 5;
+  flex: none;
+  background: #1c212b;
+  border-top: 1px solid var(--line);
+}
+.keys {
+  display: flex;
+  gap: 4px;
+  padding: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.keys.extra { flex-wrap: wrap; padding-top: 0; }
+.keys button {
+  flex: none;
+  min-width: 34px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: #2c3442;
+  border-color: #3a4352;
+  font-size: 12px;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.keys button.on, .keys button.active { background: var(--accent); border-color: var(--accent); }
+.keys button.lock { box-shadow: inset 0 -3px 0 #fff; }
+.kbd-input {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 16px;
+  resize: none;
+  pointer-events: none;
+  caret-color: transparent;
+}
+.app.kbd-open { height: var(--vvh, 100%); top: var(--vvtop, 0); }
 
 #btn-audio { display: inline-flex; align-items: center; justify-content: center; min-width: 2.75em; }
 #btn-audio svg { display: block; }

@@ -158,3 +158,70 @@ test("the trackpad speeds up with the finger", () => {
   assert.ok(gain(0.5) > 1 && gain(0.5) < gain(1));
   assert.strictEqual(gain(5), 2.5);
 });
+
+function hid(ev) {
+  ev("globalThis.__sent = []; ws = { readyState: 1, send: (m) => globalThis.__sent.push(JSON.parse(m)) }");
+  return () => ev("__sent").map((m) => (m.t === "k" ? (m.d ? "+" : "-") + m.c : m.t === "text" ? JSON.stringify(m.s) : m.t)).join(" ");
+}
+
+test("a key row modifier applies to the next key only, a second tap locks it", () => {
+  const ev = load();
+  const sent = hid(ev);
+  ev("keyMods.tap('ControlLeft'); tapKey('KeyC'); tapKey('KeyV')");
+  assert.strictEqual(sent(), "+ControlLeft +KeyC -KeyC -ControlLeft +KeyV -KeyV");
+  ev("__sent.length = 0; keyMods.tap('AltLeft'); keyMods.tap('AltLeft'); tapKey('Tab'); tapKey('Tab')");
+  assert.strictEqual(sent(), "+AltLeft +Tab -Tab -AltLeft +AltLeft +Tab -Tab -AltLeft");
+  ev("__sent.length = 0; keyMods.tap('AltLeft'); tapKey('Tab')");
+  assert.strictEqual(sent(), "+Tab -Tab");
+  assert.strictEqual(ev("keyMods.st.size"), 0);
+});
+
+test("text edits become Backspaces and new text", () => {
+  const ev = load();
+  const edit = (a, b) => { const e = ev("textEdit")(a, b); return [e.back, e.text]; };
+  assert.deepStrictEqual(edit(" hel", " hell"), [0, "l"]);
+  assert.deepStrictEqual(edit(" teh", " the "), [2, "he "]);
+  assert.deepStrictEqual(edit(" ab", " "), [2, ""]);
+  assert.deepStrictEqual(edit(" ", ""), [1, ""]);
+  assert.deepStrictEqual(edit(" \u{1F600}", " \u{1F601}"), [1, "\u{1F601}"]);
+});
+
+test("the phone keyboard types what it inserts, in order", () => {
+  const ev = load();
+  const sent = hid(ev);
+  const field = ev("$('kbd-input')");
+  const type = (v) => { field.value = v; field.dispatch("input", {}); };
+  ev("phoneKbd.reset()");
+  type(" h");
+  type(" hi");
+  type(" h");
+  type(" hello ");
+  assert.strictEqual(field.value, " ");
+  type("");
+  type(" \n");
+  assert.strictEqual(sent(), '"h" "i" +Backspace -Backspace "ello " +Backspace -Backspace +Enter -Enter');
+  ev("__sent.length = 0; keyMods.tap('ControlLeft')");
+  type(" cv");
+  assert.strictEqual(sent(), '+ControlLeft "c" -ControlLeft "v"');
+});
+
+test("a long insert is split into messages the server accepts", () => {
+  const ev = load();
+  hid(ev);
+  ev("typeText('x'.repeat(150))");
+  assert.strictEqual(ev("__sent").map((m) => m.s.length).join(" "), "64 64 22");
+});
+
+test("a key from a hardware keyboard on the text field keeps its modifiers", () => {
+  const ev = load();
+  const sent = hid(ev);
+  const field = ev("$('kbd-input')");
+  let prevented = 0;
+  const key = (e) => field.dispatch("keydown", { keyCode: 0, repeat: false, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, preventDefault() { prevented++; }, ...e });
+  key({ code: "KeyA", key: "a" });
+  key({ code: "Unidentified", key: "Unidentified", keyCode: 229 });
+  key({ code: "ArrowLeft", key: "ArrowLeft", shiftKey: true });
+  key({ code: "KeyC", key: "c", ctrlKey: true });
+  assert.strictEqual(prevented, 2);
+  assert.strictEqual(sent(), "+ShiftLeft +ArrowLeft -ArrowLeft -ShiftLeft +ControlLeft +KeyC -KeyC -ControlLeft");
+});

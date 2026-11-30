@@ -504,14 +504,221 @@ $("btn-touch-help").addEventListener("click", showTouchHelp);
 function setTouchUI() {
   if (touch.on) return;
   touch.on = true;
-  for (const id of ["btn-touch-mode", "btn-touch-help"]) $(id).hidden = false;
+  for (const id of ["btn-touch-mode", "btn-kbd", "btn-touch-help"]) $(id).hidden = false;
   touchAppShown();
+  viewportChanged();
 }
 
 function touchUI() { return touch.on; }
 
 function touchAppShown() {
   if (touch.on && !$("app").hidden && load("touch-help") !== "1") showTouchHelp();
+}
+
+/* Phone keyboard */
+
+const MOD_CODE = /^(Shift|Control|Alt|Meta)(Left|Right)$/;
+
+// keyMods holds the modifiers of the key row: 1 is armed for the next key,
+// 2 is locked until tapped again. They go down only around a key.
+const keyMods = {
+  st: new Map(),
+  tap(code) {
+    const v = ((this.st.get(code) || 0) + 1) % 3;
+    if (v) this.st.set(code, v); else this.st.delete(code);
+    this.show();
+  },
+  wrap(fn) {
+    const mods = [...this.st.keys()];
+    for (const c of mods) send({ t: "k", c, d: true });
+    fn();
+    for (const c of mods.reverse()) send({ t: "k", c, d: false });
+    for (const [c, v] of this.st) if (v === 1) this.st.delete(c);
+    this.show();
+  },
+  clear() {
+    this.st.clear();
+    this.show();
+  },
+  show() {
+    for (const b of document.querySelectorAll("[data-mod]")) {
+      const v = this.st.get(b.dataset.mod) || 0;
+      b.classList.toggle("on", v > 0);
+      b.classList.toggle("lock", v === 2);
+      b.setAttribute("aria-pressed", v ? "true" : "false");
+    }
+  },
+};
+
+function tapKey(code, extra) {
+  const ex = extra || [];
+  keyMods.wrap(() => {
+    for (const c of ex) send({ t: "k", c, d: true });
+    send({ t: "k", c: code, d: true });
+    send({ t: "k", c: code, d: false });
+    for (const c of ex.slice().reverse()) send({ t: "k", c, d: false });
+  });
+}
+
+// textEdit returns how a phone keyboard changed the field from before to
+// after: back characters deleted at the end, then text inserted.
+function textEdit(before, after) {
+  const n = Math.min(before.length, after.length);
+  let i = 0;
+  while (i < n && before[i] === after[i]) i++;
+  if (i > 0 && i < before.length && /[\uD800-\uDBFF]/.test(before[i - 1])) i--;
+  return { back: [...before.slice(i)].length, text: after.slice(i) };
+}
+
+function sendText(s) {
+  const layout = load("paste-layout");
+  const chars = [...s];
+  for (let i = 0; i < chars.length; i += 64) {
+    const m = { t: "text", s: chars.slice(i, i + 64).join("") };
+    if (layout) m.layout = layout;
+    send(m);
+  }
+}
+
+// typeText types text inserted by the phone keyboard. A modifier of the
+// key row applies to the next character, so Ctrl then "c" is Ctrl+C.
+function typeText(text) {
+  let run = "";
+  const done = () => { if (run) sendText(run); run = ""; };
+  for (const ch of text) {
+    if (ch === "\n") {
+      done();
+      tapKey("Enter");
+    } else if (keyMods.st.size) {
+      done();
+      keyMods.wrap(() => sendText(ch));
+    } else {
+      run += ch;
+    }
+  }
+  done();
+}
+
+function applyEdit(ed) {
+  for (let i = 0; i < ed.back; i++) tapKey("Backspace");
+  if (ed.text) typeText(ed.text);
+}
+
+// The field always holds SENTINEL before the current word, so that a
+// Backspace on an empty field still reaches the page, and the keyboard can
+// replace the current word (swipe typing) as Backspaces plus new text.
+const SENTINEL = " ";
+
+const phoneKbd = {
+  el: $("kbd-input"),
+  prev: SENTINEL,
+  composing: false,
+  open: false,
+  seenInset: false,
+  reset() {
+    this.el.value = SENTINEL;
+    this.prev = SENTINEL;
+    try { this.el.setSelectionRange(SENTINEL.length, SENTINEL.length); } catch (_) { /* not focused */ }
+  },
+  input() {
+    const now = this.el.value;
+    const ed = textEdit(this.prev, now);
+    this.prev = now;
+    applyEdit(ed);
+    if (!this.composing && (!now.startsWith(SENTINEL) || /\s$/.test(now.slice(SENTINEL.length)) || now.length > 40)) this.reset();
+  },
+  show(open) {
+    this.open = open;
+    $("keyrow").hidden = !open;
+    $("btn-kbd").classList.toggle("active", open);
+    $("btn-kbd").setAttribute("aria-pressed", open ? "true" : "false");
+    $("app").classList.toggle("kbd-open", open);
+    if (!open) {
+      this.seenInset = false;
+      $("keys-extra").hidden = true;
+      $("keys-more").classList.remove("active");
+    }
+    viewportChanged();
+  },
+};
+
+phoneKbd.el.addEventListener("input", () => phoneKbd.input());
+phoneKbd.el.addEventListener("compositionstart", () => { phoneKbd.composing = true; });
+phoneKbd.el.addEventListener("compositionend", () => {
+  phoneKbd.composing = false;
+  phoneKbd.input();
+});
+phoneKbd.el.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229 || !e.code || e.code === "Unidentified" || MOD_CODE.test(e.code)) return;
+  const combo = e.ctrlKey || e.altKey || e.metaKey;
+  if (!combo && (e.key.length === 1 || e.code === "Backspace" || e.code === "Enter")) return;
+  e.preventDefault();
+  const extra = [];
+  if (e.ctrlKey) extra.push("ControlLeft");
+  if (e.altKey) extra.push("AltLeft");
+  if (e.shiftKey) extra.push("ShiftLeft");
+  if (e.metaKey) extra.push("MetaLeft");
+  tapKey(e.code, extra.filter((c) => !keyMods.st.has(c)));
+});
+phoneKbd.el.addEventListener("blur", () => { if (phoneKbd.open) phoneKbd.show(false); });
+
+$("btn-kbd").addEventListener("click", () => {
+  if (phoneKbd.open) {
+    phoneKbd.show(false);
+    phoneKbd.el.blur();
+    return;
+  }
+  phoneKbd.reset();
+  phoneKbd.el.focus({ preventScroll: true });
+  phoneKbd.reset();
+  phoneKbd.show(true);
+});
+
+// Taps on these controls must not take the focus from the text field, or
+// the phone keyboard closes.
+for (const el of [$("keyrow"), $("btn-kbd"), $("btn-touch-mode")]) {
+  el.addEventListener("pointerdown", (e) => e.preventDefault());
+  el.addEventListener("mousedown", (e) => e.preventDefault());
+}
+
+$("keyrow").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.key) tapKey(b.dataset.key);
+  else if (b.dataset.mod) keyMods.tap(b.dataset.mod);
+  else if (b.id === "keys-more") {
+    $("keys-extra").hidden = !$("keys-extra").hidden;
+    b.classList.toggle("active", !$("keys-extra").hidden);
+    b.setAttribute("aria-expanded", $("keys-extra").hidden ? "false" : "true");
+    viewportChanged();
+  } else if (b.id === "keys-cad") sendCtrlAltDel();
+});
+
+$("btn-release").addEventListener("click", () => keyMods.clear());
+
+/* Phone keyboard layout */
+
+function viewportChanged() {
+  const app = $("app");
+  const vv = window.visualViewport;
+  let inset = 0;
+  if (vv) {
+    inset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    app.style.setProperty("--vvh", vv.height + "px");
+    app.style.setProperty("--vvtop", vv.offsetTop + "px");
+  }
+  app.style.setProperty("--kb", inset + "px");
+  if (phoneKbd.open && inset > 80) phoneKbd.seenInset = true;
+  else if (phoneKbd.open && phoneKbd.seenInset && inset === 0) {
+    phoneKbd.show(false);
+    phoneKbd.el.blur();
+  }
+}
+
+window.addEventListener("resize", viewportChanged);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", viewportChanged);
+  window.visualViewport.addEventListener("scroll", viewportChanged);
 }
 
 setTouchMode(touch.mode);
