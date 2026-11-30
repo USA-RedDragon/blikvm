@@ -143,8 +143,11 @@ type Video struct {
 	Buffers        int           `name:"buffers" description:"V4L2 buffers, 2 to 32" default:"4"`
 	DropSameFrames int           `name:"drop-same-frames" description:"Drop up to this many identical frames in a row; 0 sends every frame" default:"30"`
 	IdleStop       time.Duration `name:"idle-stop" description:"Stop the capture this long after the last viewer leaves" default:"3s"`
-	H264           H264          `name:"h264" description:"H.264 encoder"`
-	WebRTC         WebRTC        `name:"webrtc" description:"WebRTC transport"`
+	// JPEGQuality lets blikvmd raise and lower the capture chip's JPEG
+	// quality to what the MJPEG viewers' links carry (MS2131 only).
+	JPEGQuality bool   `name:"jpeg-quality" description:"Set the capture chip's JPEG quality from the MJPEG viewers' link rates" default:"true"`
+	H264        H264   `name:"h264" description:"H.264 encoder"`
+	WebRTC      WebRTC `name:"webrtc" description:"WebRTC transport"`
 }
 
 // H.264 engines.

@@ -45,6 +45,8 @@ video:
   drop-same-frames: 30
   # Stop the capture this long after the last viewer leaves
   idle-stop: "3s"
+  # Set the capture chip's JPEG quality from the MJPEG viewers' link rates
+  jpeg-quality: true
   # H.264 encoder
   h264:
     # Offer H.264 video (WebCodecs and WebRTC) next to MJPEG

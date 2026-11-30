@@ -10,5 +10,4 @@ This project is an experiment to build the complete software stack from U-Boot t
 
 ## TODOs
 
-- Raise the capture card's JPEG quality to what the link allows
 - Minify kernel

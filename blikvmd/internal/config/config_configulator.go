@@ -70,6 +70,7 @@ type videoShadow struct {
 	Buffers        *int           `json:"buffers"          toml:"buffers"          yaml:"buffers"`
 	DropSameFrames *int           `json:"drop-same-frames" toml:"drop-same-frames" yaml:"drop-same-frames"`
 	IdleStop       *impl.Duration `json:"idle-stop"        toml:"idle-stop"        yaml:"idle-stop"`
+	JPEGQuality    *bool          `json:"jpeg-quality"     toml:"jpeg-quality"     yaml:"jpeg-quality"`
 	H264           *h264Shadow    `json:"h264"             toml:"h264"             yaml:"h264"`
 	WebRTC         *webRTCShadow  `json:"webrtc"           toml:"webrtc"           yaml:"webrtc"`
 }
@@ -187,6 +188,8 @@ func configApplyDefaults(cfg *Config, sep string, set configulator.SetOrigin) er
 	set("video.drop-same-frames", configulator.LayerDefault, "default tag")
 	cfg.Video.IdleStop = time.Duration(int64(3000000000))
 	set("video.idle-stop", configulator.LayerDefault, "default tag")
+	cfg.Video.JPEGQuality = true
+	set("video.jpeg-quality", configulator.LayerDefault, "default tag")
 	cfg.Video.H264.Enabled = true
 	set("video.h264.enabled", configulator.LayerDefault, "default tag")
 	cfg.Video.H264.Engine = "ve"
@@ -415,6 +418,10 @@ func (s *configShadow) applyTo(cfg *Config, _ string, set configulator.SetOrigin
 			}
 			cfg.Video.IdleStop = v
 			set("video.idle-stop", configulator.LayerFile, file)
+		}
+		if s.Video.JPEGQuality != nil {
+			cfg.Video.JPEGQuality = *s.Video.JPEGQuality
+			set("video.jpeg-quality", configulator.LayerFile, file)
 		}
 		if s.Video.H264 != nil {
 			if s.Video.H264.Enabled != nil {
@@ -939,6 +946,19 @@ func configApplyEnv(cfg *Config, ec configulator.EnvContext, set configulator.Se
 		}
 		cfg.Video.IdleStop = d
 		set("video.idle-stop", configulator.LayerEnv, n)
+	}
+	if n, v, ok := impl.LookupEnv(ec.Getenv, ec.Opts.Prefix, ec.Opts.Separator, "video", "jpeg-quality"); ok {
+		p, err := strconv.ParseBool(v)
+		if err != nil {
+			return &configulator.ParseError{
+				Err:    err,
+				Path:   "video.jpeg-quality",
+				Source: n,
+				Value:  v,
+			}
+		}
+		cfg.Video.JPEGQuality = p
+		set("video.jpeg-quality", configulator.LayerEnv, n)
 	}
 	if n, v, ok := impl.LookupEnv(ec.Getenv, ec.Opts.Prefix, ec.Opts.Separator, "video", "h264", "enabled"); ok {
 		p, err := strconv.ParseBool(v)
@@ -1528,6 +1548,7 @@ func configRegisterPFlags(fs *pflag.FlagSet, o *cpflag.Options) error {
 		"video" + o.Separator + "buffers",
 		"video" + o.Separator + "drop-same-frames",
 		"video" + o.Separator + "idle-stop",
+		"video" + o.Separator + "jpeg-quality",
 		"video" + o.Separator + "h264" + o.Separator + "enabled",
 		"video" + o.Separator + "h264" + o.Separator + "engine",
 		"video" + o.Separator + "h264" + o.Separator + "device",
@@ -1622,67 +1643,68 @@ func configRegisterPFlags(fs *pflag.FlagSet, o *cpflag.Options) error {
 	fs.Var(impl.NewInt(4), names[16], "V4L2 buffers, 2 to 32")
 	fs.Var(impl.NewInt(30), names[17], "Drop up to this many identical frames in a row; 0 sends every frame")
 	fs.Duration(names[18], time.Duration(int64(3000000000)), "Stop the capture this long after the last viewer leaves")
-	fs.Bool(names[19], true, "Offer H.264 video (WebCodecs and WebRTC) next to MJPEG")
-	fs.String(names[20], "ve", "ve (the H616 video engine) or soft (a development stand-in)")
-	fs.String(names[21], "", "Video engine node; empty means /dev/sun50i-ve")
-	fs.String(names[22], "main", "main (CABAC) or baseline (Constrained Baseline, CAVLC)")
-	fs.String(names[23], "default", "Preset of a viewer that does not ask for one")
-	fs.Var(impl.NewInt(20000), names[24], "Start of the link estimate of a new viewer, in kbit/s")
-	fs.Duration(names[25], time.Duration(int64(8000000)), "Latency guard: most time one frame takes on the measured link; 0 turns it off")
-	fs.Var(impl.NewInt(500), names[26], "Lowest bit rate in kbit/s")
-	fs.Var(impl.NewInt(50000), names[27], "Highest bit rate in kbit/s")
-	fs.Duration(names[28], time.Duration(int64(500000000)), "Burst allowance of a frame over its share of the bit rate")
-	fs.Var(impl.NewInt(0), names[29], "Lowest QP")
-	fs.Var(impl.NewInt(51), names[30], "Highest QP")
-	fs.Duration(names[31], 0, "Send an IDR frame at least this often; 0 only when a viewer joins or reports loss")
-	fs.Var(impl.NewInt(4), names[32], "Most H.264 viewers at the same time; 0 means no limit")
-	fs.Bool(names[33], true, "Offer WebRTC")
-	fs.Var(impl.NewInt(0), names[34], "UDP port for all WebRTC sessions; 0 uses a random port per session")
-	fs.Bool(names[35], true, "Create the USB gadget")
-	fs.String(names[36], "", "USB device controller; empty means the first in /sys/class/udc")
-	fs.String(names[37], "blikvmd", "configfs gadget name")
-	fs.Uint16(names[38], 7531, "USB vendor ID (7531 is 0x1d6b; YAML also takes 0x1d6b)")
-	fs.Uint16(names[39], 260, "USB product ID (260 is 0x0104)")
-	fs.String(names[40], "blikvmd", "USB manufacturer string")
-	fs.String(names[41], "BliKVM Composite Device", "USB product string")
-	fs.String(names[42], "", "USB serial; empty means one derived from the SoC ID")
-	fs.Bool(names[43], false, "Add a relative mouse (uses the fourth IN endpoint)")
-	fs.Bool(names[44], true, "Unbind another gadget that holds the UDC, and rebind it at exit")
-	fs.Duration(names[45], time.Duration(int64(20000000)), "Delay between pasted keystrokes")
-	fs.String(names[46], "us", "Keyboard layout set on the host, used to type pasted text")
-	fs.Bool(names[47], true, "Declare USB remote wakeup and wake a suspended host on input")
-	fs.Bool(names[48], true, "Offer virtual media")
-	fs.String(names[49], "", "Image directory; empty means <data-dir>/msd")
-	fs.String(names[50], "enabled", "enabled, dry-run (read the LEDs, log button presses, never drive the lines) or disabled")
-	fs.String(names[51], "atx-power-button", "GPIO line of the power button")
-	fs.String(names[52], "atx-reset-button", "GPIO line of the reset button")
-	fs.String(names[53], "atx-power-led", "GPIO line of the power LED")
-	fs.String(names[54], "atx-hdd-led", "GPIO line of the disk LED")
-	fs.Duration(names[55], time.Duration(int64(500000000)), "Short power press")
-	fs.Duration(names[56], time.Duration(int64(5000000000)), "Long power press")
-	fs.Duration(names[57], time.Duration(int64(500000000)), "Reset press")
-	fs.Bool(names[58], true, "Use the front screen")
-	fs.String(names[59], "/dev/fb0", "Framebuffer device")
-	fs.String(names[60], "/sys/class/backlight/backlight", "Backlight sysfs directory")
-	fs.String(names[61], "", "Button input device; empty means the one that sends KEY_DISPLAYTOGGLE")
-	fs.Var(impl.NewInt(270), names[62], "Clockwise rotation of the image: 0, 90, 180 or 270")
-	fs.Duration(names[63], time.Duration(int64(3000000000)), "Refresh interval")
-	fs.String(names[64], "BliKVM v4", "Title line")
-	fs.Duration(names[65], 0, "Turn the screen off this long after the last button press; 0 never does")
-	fs.Var(impl.NewInt(100), names[66], "Backlight level when on, 5 to 100 percent")
-	fs.Bool(names[67], true, "Whether the screen is on when blikvmd starts")
-	fs.String(names[68], "enabled", "Hold-to-reboot on the info button: enabled, dry-run or disabled")
-	fs.StringSlice(names[69], nil, "Command that reboots the box")
-	fs.Lookup(names[69]).DefValue = "[/sbin/reboot]"
-	fs.String(names[70], "/run/blikvm/reboot", "FIFO of the root reboot helper, used instead of reboot-command when it exists")
-	fs.Bool(names[71], true, "Send HDMI audio from the capture chip to viewers that turn audio on")
-	fs.String(names[72], "auto", "PCM capture node such as /dev/snd/pcmC1D0c, or auto for the sound card with usb-id")
-	fs.String(names[73], "345f:2131", "USB ID of the sound card that auto picks")
-	fs.Var(impl.NewInt(128), names[74], "Opus bit rate in kbit/s (stereo, 48 kHz)")
-	fs.Var(impl.NewInt(48), names[75], "Opus bit rate in kbit/s for viewers on the low preset")
-	fs.Duration(names[76], time.Duration(int64(10000000)), "Duration of one packet: 2.5ms, 5ms, 10ms or 20ms")
-	fs.Var(impl.NewInt(10), names[77], "Opus encoder complexity, 0 to 10; lower uses less CPU")
-	fs.Duration(names[78], time.Duration(int64(2000000000)), "Stop the capture this long after the last listener leaves")
+	fs.Bool(names[19], true, "Set the capture chip's JPEG quality from the MJPEG viewers' link rates")
+	fs.Bool(names[20], true, "Offer H.264 video (WebCodecs and WebRTC) next to MJPEG")
+	fs.String(names[21], "ve", "ve (the H616 video engine) or soft (a development stand-in)")
+	fs.String(names[22], "", "Video engine node; empty means /dev/sun50i-ve")
+	fs.String(names[23], "main", "main (CABAC) or baseline (Constrained Baseline, CAVLC)")
+	fs.String(names[24], "default", "Preset of a viewer that does not ask for one")
+	fs.Var(impl.NewInt(20000), names[25], "Start of the link estimate of a new viewer, in kbit/s")
+	fs.Duration(names[26], time.Duration(int64(8000000)), "Latency guard: most time one frame takes on the measured link; 0 turns it off")
+	fs.Var(impl.NewInt(500), names[27], "Lowest bit rate in kbit/s")
+	fs.Var(impl.NewInt(50000), names[28], "Highest bit rate in kbit/s")
+	fs.Duration(names[29], time.Duration(int64(500000000)), "Burst allowance of a frame over its share of the bit rate")
+	fs.Var(impl.NewInt(0), names[30], "Lowest QP")
+	fs.Var(impl.NewInt(51), names[31], "Highest QP")
+	fs.Duration(names[32], 0, "Send an IDR frame at least this often; 0 only when a viewer joins or reports loss")
+	fs.Var(impl.NewInt(4), names[33], "Most H.264 viewers at the same time; 0 means no limit")
+	fs.Bool(names[34], true, "Offer WebRTC")
+	fs.Var(impl.NewInt(0), names[35], "UDP port for all WebRTC sessions; 0 uses a random port per session")
+	fs.Bool(names[36], true, "Create the USB gadget")
+	fs.String(names[37], "", "USB device controller; empty means the first in /sys/class/udc")
+	fs.String(names[38], "blikvmd", "configfs gadget name")
+	fs.Uint16(names[39], 7531, "USB vendor ID (7531 is 0x1d6b; YAML also takes 0x1d6b)")
+	fs.Uint16(names[40], 260, "USB product ID (260 is 0x0104)")
+	fs.String(names[41], "blikvmd", "USB manufacturer string")
+	fs.String(names[42], "BliKVM Composite Device", "USB product string")
+	fs.String(names[43], "", "USB serial; empty means one derived from the SoC ID")
+	fs.Bool(names[44], false, "Add a relative mouse (uses the fourth IN endpoint)")
+	fs.Bool(names[45], true, "Unbind another gadget that holds the UDC, and rebind it at exit")
+	fs.Duration(names[46], time.Duration(int64(20000000)), "Delay between pasted keystrokes")
+	fs.String(names[47], "us", "Keyboard layout set on the host, used to type pasted text")
+	fs.Bool(names[48], true, "Declare USB remote wakeup and wake a suspended host on input")
+	fs.Bool(names[49], true, "Offer virtual media")
+	fs.String(names[50], "", "Image directory; empty means <data-dir>/msd")
+	fs.String(names[51], "enabled", "enabled, dry-run (read the LEDs, log button presses, never drive the lines) or disabled")
+	fs.String(names[52], "atx-power-button", "GPIO line of the power button")
+	fs.String(names[53], "atx-reset-button", "GPIO line of the reset button")
+	fs.String(names[54], "atx-power-led", "GPIO line of the power LED")
+	fs.String(names[55], "atx-hdd-led", "GPIO line of the disk LED")
+	fs.Duration(names[56], time.Duration(int64(500000000)), "Short power press")
+	fs.Duration(names[57], time.Duration(int64(5000000000)), "Long power press")
+	fs.Duration(names[58], time.Duration(int64(500000000)), "Reset press")
+	fs.Bool(names[59], true, "Use the front screen")
+	fs.String(names[60], "/dev/fb0", "Framebuffer device")
+	fs.String(names[61], "/sys/class/backlight/backlight", "Backlight sysfs directory")
+	fs.String(names[62], "", "Button input device; empty means the one that sends KEY_DISPLAYTOGGLE")
+	fs.Var(impl.NewInt(270), names[63], "Clockwise rotation of the image: 0, 90, 180 or 270")
+	fs.Duration(names[64], time.Duration(int64(3000000000)), "Refresh interval")
+	fs.String(names[65], "BliKVM v4", "Title line")
+	fs.Duration(names[66], 0, "Turn the screen off this long after the last button press; 0 never does")
+	fs.Var(impl.NewInt(100), names[67], "Backlight level when on, 5 to 100 percent")
+	fs.Bool(names[68], true, "Whether the screen is on when blikvmd starts")
+	fs.String(names[69], "enabled", "Hold-to-reboot on the info button: enabled, dry-run or disabled")
+	fs.StringSlice(names[70], nil, "Command that reboots the box")
+	fs.Lookup(names[70]).DefValue = "[/sbin/reboot]"
+	fs.String(names[71], "/run/blikvm/reboot", "FIFO of the root reboot helper, used instead of reboot-command when it exists")
+	fs.Bool(names[72], true, "Send HDMI audio from the capture chip to viewers that turn audio on")
+	fs.String(names[73], "auto", "PCM capture node such as /dev/snd/pcmC1D0c, or auto for the sound card with usb-id")
+	fs.String(names[74], "345f:2131", "USB ID of the sound card that auto picks")
+	fs.Var(impl.NewInt(128), names[75], "Opus bit rate in kbit/s (stereo, 48 kHz)")
+	fs.Var(impl.NewInt(48), names[76], "Opus bit rate in kbit/s for viewers on the low preset")
+	fs.Duration(names[77], time.Duration(int64(10000000)), "Duration of one packet: 2.5ms, 5ms, 10ms or 20ms")
+	fs.Var(impl.NewInt(10), names[78], "Opus encoder complexity, 0 to 10; lower uses less CPU")
+	fs.Duration(names[79], time.Duration(int64(2000000000)), "Stop the capture this long after the last listener leaves")
 	return nil
 }
 
@@ -1914,6 +1936,18 @@ func configApplyPFlags(cfg *Config, fs *pflag.FlagSet, o *cpflag.Options, _ stri
 		}
 		cfg.Video.IdleStop = v
 		set("video.idle-stop", configulator.LayerCLI, "--"+n)
+	}
+	if n := "video" + o.Separator + "jpeg-quality"; fs.Changed(n) {
+		v, err := fs.GetBool(n)
+		if err != nil {
+			return &configulator.ParseError{
+				Err:    err,
+				Path:   "video.jpeg-quality",
+				Source: "--" + n,
+			}
+		}
+		cfg.Video.JPEGQuality = v
+		set("video.jpeg-quality", configulator.LayerCLI, "--"+n)
 	}
 	if n := "video" + o.Separator + "h264" + o.Separator + "enabled"; fs.Changed(n) {
 		v, err := fs.GetBool(n)
@@ -3228,6 +3262,19 @@ func (s *videoShadow) decodeJSON(dec *jsontext.Decoder, path string) error {
 			default:
 				return configJSONError(path+".idle-stop", v, fmt.Errorf("expected a text scalar (e.g. \"30s\"), got %v", v.Kind()))
 			}
+		case "jpeg-quality":
+			v, err := dec.ReadToken()
+			if err != nil {
+				return err
+			}
+			switch v.Kind() {
+			case jsontext.KindNull:
+			case jsontext.KindTrue, jsontext.KindFalse:
+				b := v.Bool()
+				s.JPEGQuality = &b
+			default:
+				return configJSONError(path+".jpeg-quality", v, fmt.Errorf("expected a bool, got %v", v.Kind()))
+			}
 		case "h264":
 			if dec.PeekKind() == jsontext.KindNull {
 				if _, err := dec.ReadToken(); err != nil {
@@ -4441,6 +4488,7 @@ func (c *Config) PrintConfig() string {
 	fmt.Fprintf(&b, "video.buffers = %v\n", c.Video.Buffers)
 	fmt.Fprintf(&b, "video.drop-same-frames = %v\n", c.Video.DropSameFrames)
 	fmt.Fprintf(&b, "video.idle-stop = %v\n", c.Video.IdleStop)
+	fmt.Fprintf(&b, "video.jpeg-quality = %v\n", c.Video.JPEGQuality)
 	fmt.Fprintf(&b, "video.h264.enabled = %v\n", c.Video.H264.Enabled)
 	fmt.Fprintf(&b, "video.h264.engine = %v\n", c.Video.H264.Engine)
 	fmt.Fprintf(&b, "video.h264.device = %v\n", c.Video.H264.Device)

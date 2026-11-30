@@ -31,7 +31,9 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/gadget"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/helper"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/jpegq"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/screen"
@@ -85,6 +87,8 @@ type daemon struct {
 	sys     sysinfo.Reader
 
 	broker  *stream.Broker
+	jpeg    *jpegq.Controller
+	helper  helper.Caller
 	vinfoMu sync.Mutex
 	vinfo   web.VideoInfo
 	enc     h264Setup
@@ -145,6 +149,7 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 	if err != nil {
 		return err
 	}
+	d.helper = system.SettingsHelper(ctx, d.log)
 	d.setupVideo()
 	if d.enc, err = setupH264(c, d.broker, logger); err != nil {
 		return err
@@ -166,7 +171,7 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 
 	sessions := d.openSessions(ctx)
 	defer sessions.Flush()
-	srv := web.New(d.webDeps(ctx, certs, sessions))
+	srv := web.New(d.webDeps(certs, sessions))
 	defer srv.Close()
 	d.web.Store(srv)
 	srv.SetupCode(ctx)
@@ -177,6 +182,9 @@ func Run(ctx context.Context, c config.Config, version string, logger *slog.Logg
 	}
 	var parts sync.WaitGroup
 	parts.Go(func() { d.startHardware(ctx, srv) })
+	if d.jpeg != nil {
+		parts.Go(func() { d.jpeg.Run(ctx) })
+	}
 	if c.Screen.Enabled {
 		parts.Go(func() { d.runScreen(ctx) })
 	}
@@ -278,6 +286,22 @@ func (d *daemon) setupVideo() {
 	}
 	d.broker = stream.NewBroker(open, c.DropSameFrames, c.IdleStop, d.log.With("sub", "video"))
 	d.broker.SetMaxFPS(c.FPS)
+	if c.JPEGQuality {
+		d.jpeg = jpegq.New(helperTables{d.helper}, jpegq.Options{
+			FPS:       c.FPS,
+			DeviceFPS: func() int { return d.videoInfo().CaptureFPS },
+			Log:       d.log.With("sub", "jpeg"),
+		})
+		d.broker.OnFrame(d.jpeg.Frame)
+	}
+}
+
+// helperTables writes the capture chip's JPEG tables through the root
+// helper, which owns the chip's HID interface.
+type helperTables struct{ h helper.Caller }
+
+func (t helperTables) Write(ctx context.Context, q int) error {
+	return t.h.Call(ctx, helper.OpJPEGTables, helper.JPEGTablesArgs{Quality: q}, nil, nil)
 }
 
 func (d *daemon) videoInfo() web.VideoInfo {
@@ -515,7 +539,7 @@ func (d *daemon) openSessions(ctx context.Context) *session.Store {
 	return sessions
 }
 
-func (d *daemon) webDeps(ctx context.Context, certs *tlscert.Store, sessions *session.Store) web.Deps {
+func (d *daemon) webDeps(certs *tlscert.Store, sessions *session.Store) web.Deps {
 	c := d.c
 	deps := web.Deps{
 		SetupChanged: func() {
@@ -523,10 +547,10 @@ func (d *daemon) webDeps(ctx context.Context, certs *tlscert.Store, sessions *se
 				scr.Poke()
 			}
 		},
-		Log: d.log.With("sub", "web"), Helper: system.SettingsHelper(ctx, d.log), TLS: certs, DataDir: c.DataDir,
+		Log: d.log.With("sub", "web"), Helper: d.helper, TLS: certs, DataDir: c.DataDir,
 		SettingsFile: config.SettingsFile, Sessions: sessions,
 		Limiter:    auth.NewLimiter(c.Auth.LoginAttempts, c.Auth.LoginWindow),
-		SessionMax: c.Auth.SessionMax, Video: d.broker, VideoInfo: d.videoInfo,
+		SessionMax: c.Auth.SessionMax, Video: d.broker, VideoInfo: d.videoInfo, JPEG: d.jpeg,
 		USBState: d.usbState, PasteLayout: c.HID.PasteLayout, Sys: d.sys, Version: d.version, Startup: d.startup.list,
 		H264: d.enc.hub, H264Baseline: d.enc.baseline, H264Presets: presetRates(c.Video.H264), H264Preset: c.Video.H264.Preset,
 		H264Profile: c.Video.H264.Profile, H264StartBitrate: c.Video.H264.StartRate * 1000,
