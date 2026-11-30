@@ -53,7 +53,8 @@ func WritePart(w io.Writer, f *Frame) error {
 }
 
 // Serve streams frames from b to w until the client leaves or ctx ends.
-func Serve(ctx context.Context, w http.ResponseWriter, b *Broker) {
+// sent, if not nil, is called after each frame is handed to the socket.
+func Serve(ctx context.Context, w http.ResponseWriter, b *Broker, sent func()) {
 	sub := b.Subscribe()
 	defer sub.Close()
 	rc := http.NewResponseController(w)
@@ -74,6 +75,9 @@ func Serve(ctx context.Context, w http.ResponseWriter, b *Broker) {
 			}
 			if err := rc.Flush(); err != nil {
 				return
+			}
+			if sent != nil {
+				sent()
 			}
 		}
 	}

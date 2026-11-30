@@ -187,7 +187,7 @@ func TestServeHTTP(t *testing.T) {
 		return &fakeCap{frames: [][]byte{jpeg(1, 64), jpeg(2, 80)}, closed: &closes}, nil
 	}
 	b := NewBroker(open, 0, 50*time.Millisecond, quiet())
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { Serve(r.Context(), w, b) }))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { Serve(r.Context(), w, b, nil) }))
 	defer srv.Close()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
 	if err != nil {

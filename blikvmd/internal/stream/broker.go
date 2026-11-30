@@ -63,6 +63,7 @@ type Broker struct {
 	log      *slog.Logger
 
 	interval time.Duration
+	onFrame  func([]byte)
 
 	mu      sync.Mutex
 	subs    map[*Sub]struct{}
@@ -113,6 +114,11 @@ func (b *Broker) SetMaxFPS(fps int) {
 	}
 	b.interval = time.Second / time.Duration(fps)
 }
+
+// OnFrame sets a function that gets every frame the device delivers,
+// including the ones that are not sent. It runs on the capture loop and
+// must be quick. Call it before Subscribe.
+func (b *Broker) OnFrame(f func([]byte)) { b.onFrame = f }
 
 // Subscribe registers a viewer and starts the capture if needed.
 func (b *Broker) Subscribe() *Sub { return b.subscribe(false) }
@@ -328,6 +334,9 @@ func (b *Broker) loop(dev Capturer, idleSince *time.Time) bool {
 			b.stats.Broken++
 			b.mu.Unlock()
 			continue
+		}
+		if b.onFrame != nil {
+			b.onFrame(data)
 		}
 		now := time.Now()
 		send, paced, equal := b.decide(&p, data, now)
