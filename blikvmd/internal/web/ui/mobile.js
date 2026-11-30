@@ -357,12 +357,14 @@ function touchAction(m) {
       zoom.follow(w.x, w.y);
       pendingMove = fracAbs(touch.pos);
       queue();
+      keepPointerVisible();
       break;
     }
     case "point": {
       pendingMove = absPos({ clientX: m.x, clientY: m.y });
       touch.pos = { x: pendingMove.x / 32767, y: pendingMove.y / 32767 };
       queue();
+      keepPointerVisible();
       break;
     }
     case "click":
@@ -696,7 +698,28 @@ $("keyrow").addEventListener("click", (e) => {
 
 $("btn-release").addEventListener("click", () => keyMods.clear());
 
-/* Phone keyboard layout */
+/* Layout on phones */
+
+// keepPointerVisible moves the picture up when the key row and the phone
+// keyboard cover the pointer, in the compact layout where they overlay it.
+let pictureShift = 0;
+
+function keepPointerVisible() {
+  const app = $("app");
+  const main = document.querySelector(".main");
+  let shift = 0;
+  if (phoneKbd.open && app.classList.contains("compact")) {
+    const covered = (parseFloat(app.style.getPropertyValue("--kb")) || 0) + $("keyrow").offsetHeight;
+    const p = picRect();
+    const s = screenEl.getBoundingClientRect();
+    const y = main.offsetTop + screenEl.offsetTop + p.r.top + (p.r.height - p.h) / 2 - s.top + touch.pos.y * p.h;
+    shift = Math.round(Math.max(0, Math.min(covered + 40, y + 40 - (app.clientHeight - covered))));
+  }
+  if (shift === pictureShift) return;
+  pictureShift = shift;
+  main.style.transform = shift ? `translateY(${-shift}px)` : "";
+  touchCursor.place();
+}
 
 function viewportChanged() {
   const app = $("app");
@@ -712,10 +735,20 @@ function viewportChanged() {
   else if (phoneKbd.open && phoneKbd.seenInset && inset === 0) {
     phoneKbd.show(false);
     phoneKbd.el.blur();
+    return;
   }
+  const land = window.innerWidth > window.innerHeight && window.innerHeight <= 500;
+  const compact = touch.on && (!!document.fullscreenElement || land);
+  if (compact !== app.classList.contains("compact")) {
+    app.classList.toggle("compact", compact);
+    queueBarLayout();
+  }
+  keepPointerVisible();
+  touchCursor.place();
 }
 
 window.addEventListener("resize", viewportChanged);
+document.addEventListener("fullscreenchange", viewportChanged);
 if (window.visualViewport) {
   window.visualViewport.addEventListener("resize", viewportChanged);
   window.visualViewport.addEventListener("scroll", viewportChanged);

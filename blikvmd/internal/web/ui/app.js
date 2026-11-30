@@ -1590,7 +1590,9 @@ $("btn-full").addEventListener("click", async () => {
     await document.exitFullscreen();
     return;
   }
-  await screenEl.requestFullscreen();
+  // On a touch screen the whole page goes fullscreen, so that its touch
+  // controls stay on screen.
+  await (touchUI() ? $("app") : screenEl).requestFullscreen();
   if (navigator.keyboard && navigator.keyboard.lock) {
     try { await navigator.keyboard.lock(); } catch (_) { /* not supported */ }
   }
@@ -1892,6 +1894,14 @@ function syncMore() {
 
 function layoutBar() {
   barLayoutQueued = false;
+  if ($("app").classList.contains("compact")) {
+    while (barInCount > 0) {
+      barItemWidth[--barInCount] = null;
+      moveBarItem(barInCount, false);
+    }
+    syncMore();
+    return;
+  }
   if (!barActions.getClientRects().length) return;
   const focused = document.activeElement;
   const gap = parseFloat(getComputedStyle(barActions).columnGap) || 0;

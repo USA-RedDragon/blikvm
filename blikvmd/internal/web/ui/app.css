@@ -350,8 +350,24 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
   pointer-events: none;
   caret-color: transparent;
 }
-.app.kbd-open { height: var(--vvh, 100%); top: var(--vvtop, 0); }
-
+.app.kbd-open:not(.compact) { height: var(--vvh, 100%); top: var(--vvtop, 0); }
+.main { transition: transform 0.15s; }
+.app.compact .bar {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+.app.compact .brand, .app.compact .chips, .app.compact .actions { display: none; }
+.app.compact .bar .ib:not(.active), .app.compact #btn-more:not(.active) { background: #171b23cc; }
+.app.compact #btn-more { width: 34px; height: 30px; }
+.app.compact .more-menu { top: 0; right: calc(100% + 6px); max-height: calc(100vh - 16px); }
+.app.compact .keyrow { position: absolute; left: 0; right: 0; bottom: var(--kb, 0); }
+.app.compact .touch-modes { right: 50px; border: 1px solid var(--line); border-radius: 0 0 8px 0; }
 #btn-audio { display: inline-flex; align-items: center; justify-content: center; min-width: 2.75em; }
 #btn-audio svg { display: block; }
 #btn-audio .audio-on, #btn-audio.active .audio-off { display: none; }
