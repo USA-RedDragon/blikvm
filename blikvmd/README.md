@@ -228,7 +228,7 @@ All endpoints are HTTPS. Everything under `/api/` except `/api/login` needs a se
 | `POST /api/system/{reboot,poweroff}` | `{"confirm":true}` |
 | `POST /api/system/factory-reset` | `{"confirm":"RESET","current_password"}` |
 
-WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, `c` = `KeyboardEvent.code`, `d` = down), `m` (absolute move, `x`, `y` in 0..32767), `b` (absolute buttons bitmask), `w` (wheel, `dy` positive is up, `dx`), `r` (relative move `dx`, `dy` with buttons `b`), `release`. When the WebSocket closes, all keys and buttons are released.
+WebSocket messages from the browser are JSON objects with a type `t`: `k` (key, `c` = `KeyboardEvent.code`, `d` = down), `m` (absolute move, `x`, `y` in 0..32767), `b` (absolute buttons bitmask), `w` (wheel, `dy` positive is up, `dx`), `r` (relative move `dx`, `dy` with buttons `b`), `text` (text from a phone keyboard, `s` of up to 64 characters, typed for the target layout `layout` like a paste, on top of the keys that are held), `release`. When the WebSocket closes, all keys and buttons are released.
 
 ### Paste
 

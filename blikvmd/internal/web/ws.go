@@ -22,6 +22,10 @@ type wsIn struct {
 	DY   int    `json:"dy"`
 	B    byte   `json:"b"`
 	ID   uint32 `json:"id"`
+	// S and Layout are the text and the target layout of a "text"
+	// message, the text a phone keyboard inserted.
+	S      string `json:"s"`
+	Layout string `json:"layout"`
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +80,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		if h := s.parts().HID; h != nil {
+		if h := s.parts().HID; h != nil && m.T == "text" {
+			if l, ok := s.pasteLayout(m.Layout); ok {
+				_ = h.Type(ctx, m.S, l)
+			}
+		} else if h != nil {
 			wsHID(h, m)
 		}
 	}

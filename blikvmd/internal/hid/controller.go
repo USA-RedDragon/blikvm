@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // ReportWriter sends one input report to the host. Implementations must not
@@ -314,6 +315,92 @@ func (c *Controller) stroke(ctx context.Context, s Stroke) error {
 	c.mu.Lock()
 	c.kbd.Reset()
 	err = c.sendKbd()
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return sleep(ctx, c.pasteDelay)
+}
+
+// MaxType is the longest text Type accepts, in characters.
+const MaxType = 64
+
+// Type types text for the target layout l, as a phone keyboard inserts
+// it. Unlike Paste it keeps the keys that are held, so that a held Ctrl
+// turns "c" into Ctrl+C, and it returns when the text is typed.
+// Characters that l cannot type are skipped.
+func (c *Controller) Type(ctx context.Context, text string, l *Layout) error {
+	if utf8.RuneCountInString(text) > MaxType {
+		return errors.New("text too long")
+	}
+	c.mu.Lock()
+	if c.pasting {
+		c.mu.Unlock()
+		return ErrPasteBusy
+	}
+	c.pasting = true
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.pasting = false
+		c.mu.Unlock()
+	}()
+	c.wake()
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	for _, r := range text {
+		ss, _ := l.Strokes(r)
+		for _, s := range ss {
+			if err := c.typeStroke(ctx, s); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// typeStroke presses and releases one key on top of the held keys. The
+// Shift or AltGr that the stroke needs goes down first, in a report of its
+// own, as in stroke.
+func (c *Controller) typeStroke(ctx context.Context, s Stroke) error {
+	c.mu.Lock()
+	shift := s.Shift && c.kbd.Press(0xe1)
+	altGr := s.AltGr && c.kbd.Press(0xe6)
+	var err error
+	if shift || altGr {
+		err = c.sendKbd()
+	}
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if shift || altGr {
+		if err := sleep(ctx, c.pasteDelay); err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
+	key := c.kbd.Press(s.Usage)
+	if key {
+		err = c.sendKbd()
+	}
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := sleep(ctx, c.pasteDelay); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	changed := key && c.kbd.Release(s.Usage)
+	if shift {
+		changed = c.kbd.Release(0xe1) || changed
+	}
+	if altGr {
+		changed = c.kbd.Release(0xe6) || changed
+	}
+	if changed {
+		err = c.sendKbd()
+	}
 	c.mu.Unlock()
 	if err != nil {
 		return err

@@ -630,6 +630,49 @@ func TestWebSocket(t *testing.T) {
 	}
 }
 
+func TestWebSocketText(t *testing.T) {
+	e := newEnv(t, true)
+	e.login(t)
+	u, _ := url.Parse(e.srv.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, _, err := websocket.Dial(ctx, "wss://"+u.Host+"/api/ws", &websocket.DialOptions{HTTPClient: e.c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.CloseNow() }()
+	for _, m := range []string{
+		`{"t":"text","s":"z"}`,
+		`{"t":"k","c":"ControlLeft","d":true}`,
+		`{"t":"text","s":"z","layout":"us"}`,
+		`{"t":"k","c":"ControlLeft","d":false}`,
+		`{"t":"text","s":"z","layout":"nonsense"}`,
+	} {
+		if err := c.Write(ctx, websocket.MessageText, []byte(m)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := [][]byte{
+		{0, 0, 0x1c, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
+		{1, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 0x1d, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0, 0, 0, 0},
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(e.kbd.all()) < len(want) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	got := e.kbd.all()
+	if len(got) != len(want) {
+		t.Fatalf("reports %x", got)
+	}
+	for i := range want {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Fatalf("report %d = %x, want %x", i, got[i], want[i])
+		}
+	}
+}
+
 func TestPasteLayouts(t *testing.T) {
 	e := newEnv(t, true)
 	e.login(t)

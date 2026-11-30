@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -216,6 +217,41 @@ func TestPasteLayoutAltGrAndDeadKey(t *testing.T) {
 		{0, 0, 0x08, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
 	}
 	checkReports(t, kb.r, want)
+}
+
+func TestTypeKeepsHeldKeys(t *testing.T) {
+	kb := &rec{}
+	c := NewController(kb, &rec{}, nil, 0)
+	us, _ := LayoutByID("us")
+	must(t, c.Key("ControlLeft", true))
+	must(t, c.Type(context.Background(), "cA", us))
+	must(t, c.Key("ControlLeft", false))
+	want := [][]byte{
+		{1, 0, 0, 0, 0, 0, 0, 0},
+		{1, 0, 6, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0, 0, 0},
+		{3, 0, 0, 0, 0, 0, 0, 0}, {3, 0, 4, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0, 0, 0},
+		{0, 0, 0, 0, 0, 0, 0, 0},
+	}
+	checkReports(t, kb.r, want)
+}
+
+func TestTypeLayoutAndLimits(t *testing.T) {
+	kb := &rec{}
+	c := NewController(kb, &rec{}, nil, 0)
+	de, _ := LayoutByID("de")
+	must(t, c.Type(context.Background(), "z\u2603@", de))
+	want := [][]byte{
+		{0, 0, 0x1c, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
+		{0x40, 0, 0, 0, 0, 0, 0, 0}, {0x40, 0, 0x14, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0},
+	}
+	checkReports(t, kb.r, want)
+	if err := c.Type(context.Background(), strings.Repeat("a", MaxType+1), de); err == nil {
+		t.Fatal("too long text typed")
+	}
+	c.pasting = true
+	if err := c.Type(context.Background(), "a", de); !errors.Is(err, ErrPasteBusy) {
+		t.Fatalf("type during paste: %v", err)
+	}
 }
 
 func must(t *testing.T, err error) {
