@@ -66,6 +66,7 @@ const (
 	OpReboot         = "reboot"
 	OpPoweroff       = "poweroff"
 	OpFactoryReset   = "factory-reset"
+	OpJPEGTables     = "jpeg-tables"
 )
 
 // Password carries the current password for sensitive ops.

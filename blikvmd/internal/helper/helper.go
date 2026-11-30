@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/jpegq"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sshkeys"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/sysconf"
 )
@@ -42,6 +43,11 @@ type Helper struct {
 
 	updMu  sync.Mutex
 	update UpdateStatus
+
+	jpegMu sync.Mutex
+	// OpenJPEGPort opens the capture chip's HID interface; nil opens the
+	// real one. Tests replace it.
+	OpenJPEGPort func() (jpegq.PortCloser, error)
 }
 
 type stopper interface{ Stop() bool }

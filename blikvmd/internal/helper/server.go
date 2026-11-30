@@ -69,6 +69,12 @@ func (h *Helper) dispatch(ctx context.Context, req Request, file *os.File) (any,
 		return st, nil, err
 	case OpUpdateStatus:
 		return h.updateStatus(), nil, nil
+	case OpJPEGTables:
+		var a JPEGTablesArgs
+		if err := decodeArgs(req.Args, &a); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, h.jpegTables(ctx, a)
 	}
 
 	h.mu.Lock()
