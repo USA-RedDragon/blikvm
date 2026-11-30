@@ -25,6 +25,7 @@ import (
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/h264enc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/helper"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/hid"
+	"github.com/USA-RedDragon/blikvm/blikvmd/internal/jpegq"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/msd"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/rtc"
 	"github.com/USA-RedDragon/blikvm/blikvmd/internal/session"
@@ -83,6 +84,9 @@ type Deps struct {
 	SessionMax   time.Duration
 	Video        *stream.Broker
 	VideoInfo    func() VideoInfo
+	// JPEG sets the capture chip's JPEG quality from the MJPEG viewers'
+	// link rates; nil leaves the chip alone.
+	JPEG         *jpegq.Controller
 	HID          *hid.Controller
 	USBState     func() string
 	MSD          *msd.Store
@@ -507,6 +511,8 @@ type videoStatus struct {
 	// H264Baseline is the Constrained Baseline encoder for WebRTC
 	// browsers without Main; it runs only while such a viewer exists.
 	H264Baseline *h264enc.Stats `json:"h264_baseline,omitempty"`
+	// JPEG is the capture chip's JPEG quality control.
+	JPEG *jpegq.Status `json:"jpeg,omitempty"`
 }
 
 type hidStatus struct {
@@ -542,6 +548,10 @@ func (s *Server) status() Status {
 	if s.d.H264Baseline != nil {
 		bs := s.d.H264Baseline.Stats()
 		st.Video.H264Baseline = &bs
+	}
+	if s.d.JPEG != nil {
+		js := s.d.JPEG.Status()
+		st.Video.JPEG = &js
 	}
 	if s.parts().HID != nil {
 		st.HID = hidStatus{Enabled: true, LEDs: s.parts().HID.LEDs(), Relative: s.parts().HID.HasRelative()}
@@ -587,13 +597,20 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "video is disabled")
 		return
 	}
-	if ci, ok := connFrom(r); ok {
-		setSendBuffer(ci.c, StreamSendBuffer)
-	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	var sent func()
+	if ci, ok := connFrom(r); ok {
+		setSendBuffer(ci.c, StreamSendBuffer)
+		if ac := newAckClock(ci.c); ac != nil && s.d.JPEG != nil {
+			link := s.d.JPEG.Join()
+			defer link.Leave()
+			go ac.run(ctx, link.Sample)
+			sent = ac.sent
+		}
+	}
 	go s.endWithSession(ctx, cancel, r, sessionFrom(r))
-	stream.Serve(ctx, w, s.d.Video)
+	stream.Serve(ctx, w, s.d.Video, sent)
 }
 
 // endWithSession calls end when the login session of r stops being valid,
