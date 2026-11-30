@@ -10,6 +10,5 @@ This project is an experiment to build the complete software stack from U-Boot t
 
 ## TODOs
 
-- H.264 video in the web UI (hardware encoder on the H616 video engine)
 - Raise the capture card's JPEG quality to what the link allows
 - Minify kernel
