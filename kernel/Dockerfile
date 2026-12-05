@@ -1,4 +1,4 @@
-FROM alpine AS src
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS src
 
 RUN apk add --no-cache \
     git
@@ -11,7 +11,7 @@ ARG LINUX_VERSION=v7.3.3
 RUN git clone --branch ${LINUX_VERSION} --depth 1 --single-branch git://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
 RUN cd linux && TZ=UTC git show -s --date=format-local:'%Y-%m-%d %H:%M:%S' --format=%cd HEAD > .kernel-version
 
-FROM alpine AS linux-firmware-src
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS linux-firmware-src
 
 # renovate: datasource=git-tags depName=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
 ARG LINUX_FIRMWARE_VERSION=20240811
@@ -23,7 +23,7 @@ WORKDIR /usr/src
 
 RUN git clone --branch ${LINUX_FIRMWARE_VERSION} --depth 1 --single-branch git://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
 
-FROM alpine AS wireless-regdb-src
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS wireless-regdb-src
 
 # renovate: datasource=git-tags depName=https://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git
 ARG WIRELESS_REGDB_VERSION=master-2026-09-03
@@ -35,7 +35,7 @@ WORKDIR /usr/src
 
 RUN git clone --branch ${WIRELESS_REGDB_VERSION} --depth 1 --single-branch git://git.kernel.org/pub/scm/linux/kernel/git/wens/wireless-regdb.git
 
-FROM alpine AS build
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS build
 
 RUN apk add --no-cache \
     make \
@@ -95,7 +95,7 @@ RUN export KBUILD_BUILD_TIMESTAMP=$(cat .kernel-version) \
     && cp .config /out/config \
     && cp arch/arm64/boot/dts/allwinner/sun50i-h616-mangopi-mcore.dtb /out/sun50i-h616-mangopi-mcore.dtb
 
-FROM alpine
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 COPY --from=build /out /built
 

@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine AS toolchain
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS toolchain
 
 RUN apk add --no-cache clang lld llvm make pkgconf
 
@@ -78,7 +78,7 @@ FROM scratch AS rootfs
 
 COPY --from=build /out/blikvmd /usr/sbin/blikvmd
 
-FROM alpine
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 COPY --from=build /out/blikvmd /built/blikvmd
 

@@ -1,4 +1,4 @@
-FROM alpine AS src-trusted-firmware-a
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS src-trusted-firmware-a
 
 RUN apk add --no-cache \
     git
@@ -10,7 +10,7 @@ ARG ARM_TRUSTED_FIRMWARE_VERSION=v2.15.0
 
 RUN git clone --branch ${ARM_TRUSTED_FIRMWARE_VERSION} --depth 1 --single-branch https://review.trustedfirmware.org/TF-A/trusted-firmware-a
 
-FROM alpine AS src-uboot
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS src-uboot
 
 RUN apk add --no-cache \
     git
@@ -22,7 +22,7 @@ ARG UBOOT_VERSION=2026.10
 
 RUN git clone --branch v${UBOOT_VERSION} --depth 1 --single-branch https://github.com/u-boot/u-boot.git
 
-FROM alpine AS build-trusted-firmware-a
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS build-trusted-firmware-a
 
 RUN apk add --no-cache \
     make \
@@ -38,7 +38,7 @@ RUN make -j$(nproc) PLAT=sun50i_h616 bl31
 
 RUN mkdir -p /out && cp build/sun50i_h616/release/bl31.bin /out/bl31.bin
 
-FROM alpine AS build-uboot
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS build-uboot
 
 RUN apk add --no-cache \
     make \
@@ -74,7 +74,7 @@ RUN make -j$(nproc)
 
 RUN mkdir -p /out && cp u-boot-sunxi-with-spl.bin /out/u-boot-sunxi-with-spl.bin
 
-FROM alpine
+FROM alpine@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 COPY --from=build-uboot /out/u-boot-sunxi-with-spl.bin /u-boot-sunxi-with-spl.bin
 
