@@ -25,8 +25,8 @@ import (
 type twccObserver struct {
 	interceptor.NoOp
 	mu sync.Mutex
-	// sent is allocated when the video stream starts, so an offer that
-	// never connects costs no table.
+	// Stream binding can happen during signaling. Allocate sent only when
+	// writing the first video packet carrying a TWCC sequence number.
 	sent   *[1 << 16]twccSent
 	report func(twccReport)
 	rates  bwe.RateWindow
@@ -71,15 +71,13 @@ func (o *twccObserver) BindLocalStream(info *interceptor.StreamInfo, writer inte
 	if id == 0 {
 		return writer
 	}
-	o.mu.Lock()
-	if o.sent == nil {
-		o.sent = new([1 << 16]twccSent)
-	}
-	o.mu.Unlock()
 	return interceptor.RTPWriterFunc(func(h *rtp.Header, payload []byte, a interceptor.Attributes) (int, error) {
 		if ext := h.GetExtension(id); len(ext) >= 2 {
 			seq := binary.BigEndian.Uint16(ext)
 			o.mu.Lock()
+			if o.sent == nil {
+				o.sent = new([1 << 16]twccSent)
+			}
 			o.sent[seq] = twccSent{at: clock.NowMicros(), size: int32(h.MarshalSize() + len(payload)), ts: h.Timestamp} //nolint:gosec // an RTP packet is far below 2 GiB
 			o.mu.Unlock()
 		}
